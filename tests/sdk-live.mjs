@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
 
 const origin = process.env.SDK_BASE_URL;
@@ -69,6 +70,9 @@ if (process.argv[2] === "create") {
   await assert.rejects(memory.get({ userId, id: nodeId }), isHttp(404, "not_found"));
   await assert.rejects(memory.previous({ userId, id: nodeId }), isHttp(404, "not_found"));
   confirm({ node_id: nodeId, python_id: pythonId });
+} else if (process.argv[2] === "page") {
+  const { items, nextCursor } = await memory.list(JSON.parse(readFileSync(0, "utf8")));
+  confirm({ items: items.map(({ id, createdAt }) => [id, createdAt]), next_cursor: nextCursor });
 } else {
   throw new Error("Unknown installed SDK exercise.");
 }

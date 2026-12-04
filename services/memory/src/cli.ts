@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
@@ -18,47 +18,63 @@ function pool(connectionString: string) {
   return database;
 }
 
-async function serve() {
-  const settings = readSettings(process.env);
-  const database = pool(settings.connectionString);
+type ClosingServer = Pick<Server, "close" | "closeAllConnections">;
+type ShutdownEffects = { log: (event: object) => void; fail: () => void; hardExit: () => void };
+
+export function createShutdown(database: Pick<pg.Pool, "end">, effects: ShutdownEffects) {
   let stopping = false;
-  const app = createMemoryApp({
-    pool: database, principals: [{ key: settings.apiKey, workspace: settings.workspace }],
-    cursorSecret: settings.cursorSecret, accepting: () => !stopping, log,
-  });
-  const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
-  async function stop() {
+  async function drain(server: ClosingServer) {
     if (stopping) return;
     stopping = true;
-    log({ event: "service_stopping" });
+    effects.log({ event: "service_stopping" });
     const deadline = setTimeout(() => {
       server.closeAllConnections();
-      process.exitCode = 1;
+      effects.fail();
     }, 5_000);
-    const hardLimit = setTimeout(() => process.exit(1), 7_000);
+    const hardLimit = setTimeout(effects.hardExit, 7_000);
     deadline.unref();
     hardLimit.unref();
     try {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
       await database.end();
-      log({ event: "service_stopped" });
+      effects.log({ event: "service_stopped" });
     } finally {
       clearTimeout(deadline);
       clearTimeout(hardLimit);
     }
   }
-  try {
-    server.listen(settings.port, settings.host);
-    await once(server, "listening");
-  } catch {
+  return {
+    accepting: () => !stopping,
+    stop: (server: ClosingServer) => drain(server).catch(() => {
+      effects.log({ event: "service_shutdown_failed" });
+      effects.fail();
+    }),
+  };
+}
+
+async function bind(server: Server, port: number, host: string) {
+  server.listen(port, host);
+  await once(server, "listening");
+}
+
+async function serve() {
+  const settings = readSettings(process.env);
+  const database = pool(settings.connectionString);
+  const shutdown = createShutdown(database, {
+    log, fail: () => { process.exitCode = 1; }, hardExit: () => process.exit(1),
+  });
+  const app = createMemoryApp({
+    pool: database, principals: [{ key: settings.apiKey, workspace: settings.workspace }],
+    cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log,
+  });
+  const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
+  const listening = await bind(server, settings.port, settings.host).then(() => true, () => false);
+  if (!listening) {
     await database.end();
     throw new Error("Service could not bind the configured address.");
   }
   function signal() {
-    void stop().catch(() => {
-      log({ event: "service_shutdown_failed" });
-      process.exitCode = 1;
-    });
+    void shutdown.stop(server);
   }
   process.once("SIGTERM", signal);
   process.once("SIGINT", signal);
@@ -89,9 +105,15 @@ export async function main(command: string | undefined) {
   }
 }
 
+export function commandFailure(error: unknown): string {
+  let message = "Memory command failed.";
+  if (error instanceof Error && /^(?:Set |Service could not bind |Migration failed|Supply )/.test(error.message)) {
+    message = error.message;
+  }
+  return message;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main(process.argv[2]).catch((error: unknown) => {
-  const message = error instanceof Error && /^(?:Set |Service could not bind |Migration failed|Supply )/.test(error.message)
-    ? error.message : "Memory command failed.";
-  process.stderr.write(message + "\n");
+  process.stderr.write(commandFailure(error) + "\n");
   process.exitCode = 1;
 });

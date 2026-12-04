@@ -4,33 +4,34 @@ Use this runbook to build the HTTP service and installed SDKs on a private machi
 
 ## Prerequisites
 
-Use Node.js 24 and npm for a source build, PostgreSQL 16 in a dedicated local UTF-8 database, and Python 3.12 for the Python example. Use Docker Engine with the Compose plugin for the containerized path. The service needs no hosted Memory account or model key for Phase 1.
+Use Node.js 24 and npm for a source build, PostgreSQL 16 in a dedicated local UTF-8 database, and curl for the HTTP smoke check. The [containerized path](operations.md#local-compose-install) uses Docker Engine with the Compose plugin and OpenSSL. Use Python 3.12 with `venv` and pip for the installed Python SDK. The service needs no hosted Memory account or model key for Phase 1.
 
 ## Install and start from source
 
 1. From the repository root run `npm ci --include=dev --ignore-scripts --no-audit --no-fund`, then `npm run build`.
-2. Start a fresh PostgreSQL 16 instance or create an empty dedicated database with an operator-controlled migration role. Keep it private. Supply your own distinct high-entropy service and cursor secrets and configure the [documented environment settings](../services/memory/README.md).
-3. Run `npm run db:status`. An empty database reports `unmigrated` and exits 1. Run `npm run db:migrate` explicitly and recheck status.
-4. Run `npm run service:start`; the local endpoint is `http://127.0.0.1:8787`. Check liveness and readiness in another terminal.
-5. Keep the service and PostgreSQL running for the HTTP smoke test.
+2. Prepare a fresh, private PostgreSQL 16 database with separate migration and runtime roles. The [Compose role setup](operations.md#local-compose-install) shows the bootstrap and grant inputs. Set `MEMORY_DATABASE_URL` to connect as the migration role.
+3. Run `npm run db:status`. An empty database reports `unmigrated` and exits 1. Run `npm run db:migrate` explicitly, recheck status, and then apply the [runtime grants](../ops/postgres/grant-runtime.sql) as a database administrator. The supplied SQL uses the role names `memory_migrator` and `memory_runtime`.
+4. Set `MEMORY_DATABASE_URL` to connect as the runtime role. Supply a stable workspace ID and distinct high-entropy API and cursor secrets through the [documented environment settings](../services/memory/README.md). Run `npm run service:start`.
+5. In another terminal, check liveness and readiness. Substitute the service's configured loopback address if you changed the port. Keep the service and PostgreSQL running for the HTTP smoke test.
 
 ```sh
-curl --fail-with-body http://127.0.0.1:8787/health
-curl --fail-with-body http://127.0.0.1:8787/ready
+export MEMORY_BASE_URL="http://127.0.0.1:8787"
+curl --fail-with-body "$MEMORY_BASE_URL/health"
+curl --fail-with-body "$MEMORY_BASE_URL/ready"
 ```
 
 ## Check the service with HTTP
 
-Use a dedicated local deployment with synthetic inputs. Set `MEMORY_API_KEY` in the calling shell without putting it into a script or a repository file.
+Use a dedicated local deployment with synthetic inputs. Set `MEMORY_BASE_URL` to the address verified above or by the [Compose readiness check](operations.md#local-compose-install). Set `MEMORY_API_KEY` in the calling shell without putting it into a script or a repository file.
 
 ```sh
-curl --fail-with-body -X POST http://127.0.0.1:8787/v1/memories \
+curl --fail-with-body -X POST "$MEMORY_BASE_URL/v1/memories" \
   -H "Authorization: Bearer ${MEMORY_API_KEY:?Set MEMORY_API_KEY}" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: local-smoke-demo-user-1' \
   --data '{"user_id":"demo-user","text":"Prefers morning meetings.","metadata":{"source":"local-smoke"}}'
 
-curl --fail-with-body -X POST http://127.0.0.1:8787/v1/memories/search \
+curl --fail-with-body -X POST "$MEMORY_BASE_URL/v1/memories/search" \
   -H "Authorization: Bearer ${MEMORY_API_KEY:?Set MEMORY_API_KEY}" \
   -H 'Content-Type: application/json' \
   --data '{"user_id":"demo-user","query":"morning"}'
@@ -52,15 +53,23 @@ Use `bash scripts/autodev-verify 1D` to build, install and stage the seven verif
 
 ## Install candidate packages
 
-In a new consumer directory, set `MEMORY_ARTIFACT_DIR` to the absolute path of the supplied package set. Compare its `SHA256SUMS` with the release handoff before installing. The commands below install the Node client and Python wheel. Package managers need access to the registries for third-party dependencies. Run the Python commands with Python 3.12 and the npm command with Node.js 24.
+After building the packages locally, run this from the source checkout to verify all seven staged archives. Stop if a checksum fails.
 
 ```sh
-(cd "${MEMORY_ARTIFACT_DIR:?Set the artifact directory}" && sha256sum -c SHA256SUMS)
+export MEMORY_ARTIFACT_DIR="$PWD/dist/autodev-release"
+(cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check ../.autodev-release.sha256)
+```
+
+For a supplied package set that ships `SHA256SUMS`, set `MEMORY_ARTIFACT_DIR` to its absolute directory, compare the manifest with the release handoff, and run `(cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)`.
+
+In clean consumer directories outside the source checkout, install the Node client and Python wheel using Node.js 24 and Python 3.12. The filenames below match the current local dev14 candidate. Use the verified filenames for your package set. Package managers need access to the registries for third-party dependencies.
+
+```sh
 npm install --ignore-scripts \
-  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-contracts-0.1.0-dev.13.tgz" \
-  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-0.1.0-dev.13.tgz"
+  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-contracts-0.1.0-dev.14.tgz" \
+  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-0.1.0-dev.14.tgz"
 python3.12 -m venv .venv
-.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidnodes_memory-0.1.0.dev13-py3-none-any.whl"
+.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidnodes_memory-0.1.0.dev14-py3-none-any.whl"
 ```
 
 To install from source, use the `.tar.gz` in a separate Python environment. The TypeScript and Python SDK guides show how to configure your local service URL and perform a scoped write and read.

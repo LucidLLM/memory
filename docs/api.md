@@ -1,4 +1,4 @@
-# Memory v1 HTTP API
+# LucidLLM Memory v1 HTTP API
 
 The Phase 1A service implements this v1 HTTP surface. The [runtime contracts and generated schemas](contracts.md) define executable shapes and document the additional limits enforced by the service.
 
@@ -22,6 +22,8 @@ Use JSON for JSON requests, reject unknown request fields and validate responses
 | `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?}` with text or metadata | `200`, updated Memory record |
 | `DELETE /v1/memories/{id}` | Query `user_id` | `204`, empty response |
 
+Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
+
 A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when the caller provided a reference at creation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
 
 ## Validation and ordering
@@ -32,7 +34,7 @@ A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updat
 - PATCH preserves omitted fields and replaces supplied fields, with full replacement of metadata. Reject `null` and an empty patch. Apply the change atomically to the scoped row. Concurrent valid writes have last committed update semantics. Supply `if_revision` to guard the edit against later changes. Use `retain_previous: true` on a guarded edit to retain the previous version.
 - The body size ceiling is 64 KiB for UTF-8 JSON. Return a stable error if it is exceeded. Use a default list and search limit of 20 and allow integers from 1 to 100. Reject duplicate query parameters or values that fail parsing.
 - Require a nonblank query of up to 1,024 UTF-8 bytes. Phase 1 uses PostgreSQL `plainto_tsquery` with `simple` tokenization on memory text and orders by `ts_rank_cd DESC, created_at DESC, id DESC`. A tokenless accepted query returns an empty collection. Search returns one bounded page and does not expose internal relevance scores.
-- List sorts by `created_at DESC, id DESC`. Its opaque, versioned HMAC-signed cursor contains the exact position, scope binding and enough information to reject reuse under another list scope. The cursor encodes the minimal position and a keyed scope digest. Treat it as opaque and keep it out of logs. Tie the cursor to path and scope, excluding limit so the page size can change. Use a stable key across restarts. A key rotation can invalidate earlier cursors. Document that writes between pages can change what a traversal sees.
+- List sorts by `created_at DESC, id DESC`. Its opaque, versioned HMAC-signed cursor contains the exact position, scope binding and enough information to reject reuse under another list scope. The cursor encodes the minimal position and a keyed scope digest. Treat it as opaque and keep it out of logs. Cursor strings must contain 1 to 1,024 Unicode code points and exclude U+0000 and unpaired surrogates. Tie the cursor to path and scope, excluding limit so the page size can change. Keep the cursor-signing secret stable across restarts. Rotating only the API bearer for the same workspace preserves a cursor in its original user scope. Rotating the cursor-signing secret invalidates earlier continuations. Writes between pages can change what a traversal sees.
 
 ## Source reference
 
@@ -79,6 +81,8 @@ New SDKs accept older record responses with no revision. Older services reject a
 ## One previous version
 
 PATCH can retain one immediate predecessor with `retain_previous: true`. Supply `if_revision` and at least one of `text` and `metadata`. A successful opted-in edit replaces any older predecessor with the prior live text, metadata, revision and last-update time. An accepted edit with the flag absent or false clears the predecessor. A rejected edit leaves both the live record and the predecessor intact.
+
+If PostgreSQL reaches its lock timeout during a guarded edit, the service returns `503 unavailable` and leaves the edit unapplied. After the lock clears, retry with the original `if_revision`. If another caller edited the record, the precondition still returns `409 revision_conflict`.
 
 Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or a previous object with `revision`, `text`, `metadata` and `updated_at`. Missing, deleted and out-of-scope records return the existing 404 response. Ordinary record reads, lists, search and creation receipts contain only their existing fields. Search indexes live text.
 

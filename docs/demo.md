@@ -99,7 +99,7 @@ The edit form lets you opt in to keeping the current text and metadata as one pr
 
 Open **Show previous version** and choose **Use previous text in draft**. The action is available when the displayed predecessor has different text and the draft matches the saved text. The dashboard rechecks the displayed revision and its retained predecessor through the current session, then puts the confirmed text into the edit field. Review or edit it and choose **Save changes** to commit a text-only guarded edit. Choose the retention checkbox again if you want to keep the currently saved text and metadata.
 
-A changed or unavailable record leaves the draft intact. If the record has changed, review the latest version before trying again. A concurrent edit in the same scope between preparing and saving the draft triggers the ordinary conflict flow. The source reference, live metadata and committed context stay intact while preparing the draft. Switching identity ends the draft and its pending reads.
+A changed or unavailable record leaves the draft intact. If the current revision changed, choose **Review latest** before trying again. If the previous version changed or disappeared while the current revision stayed the same, choose **Show previous version** again. A concurrent edit in the same scope between preparing and saving the draft triggers the ordinary conflict flow. The source reference, live metadata and committed context stay intact while preparing the draft. Switching identity ends the draft and its pending reads.
 
 ## Assemble an agent context preview
 

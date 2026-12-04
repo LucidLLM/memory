@@ -1,0 +1,314 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { readdir, readFile } from "node:fs/promises";
+import test from "node:test";
+import { addFingerprint } from "@lucidnodes/memory-core";
+import { databaseStatus, migrate } from "@lucidnodes/memory-server";
+import { transaction } from "../packages/server/dist/database.js";
+import { MemoryStore } from "../packages/server/dist/storage.js";
+
+const begin = "BEGIN ISOLATION LEVEL READ COMMITTED";
+const engineFields = "current_setting('server_version_num')::integer AS version, current_setting('server_encoding') AS encoding";
+const statusProbe = "SELECT to_regclass('lucid_memory.schema_migrations') IS NOT NULL AS present, " + engineFields;
+const migrationProbe = "SELECT " + engineFields;
+const ledgerProbe = "SELECT version, checksum FROM lucid_memory.schema_migrations ORDER BY version";
+const incompatibleEngine = "PostgreSQL 16 with UTF-8 encoding is required.";
+const rejectedEngines = [
+  { name: "PostgreSQL 15", rows: [{ version: 159_999, encoding: "UTF8" }] },
+  { name: "PostgreSQL 17", rows: [{ version: 170_000, encoding: "UTF8" }] },
+  { name: "PostgreSQL 16 with LATIN1", rows: [{ version: 160_000, encoding: "LATIN1" }] },
+  { name: "a missing engine row", rows: [] },
+];
+
+function checkout({ rollbackFailure, respond = () => undefined } = {}) {
+  const client = new EventEmitter();
+  const commands = [];
+  const releases = [];
+  client.query = async (command, values) => {
+    commands.push(command);
+    if (command === "ROLLBACK" && rollbackFailure) throw rollbackFailure;
+    return respond(command, values);
+  };
+  client.release = (discard) => releases.push(discard);
+  return { client, pool: { connect: async () => client }, commands, releases };
+}
+
+test("transaction commits and detaches only its listener", async () => {
+  const { client, pool, commands, releases } = checkout();
+  const externalListener = () => {};
+  client.on("error", externalListener);
+  assert.equal(await transaction(pool, async (checkedOut) => {
+    assert.equal(checkedOut, client);
+    return "committed";
+  }), "committed");
+  assert.deepEqual(commands, [begin, "COMMIT"]);
+  assert.deepEqual(releases, [false]);
+  assert.deepEqual(client.listeners("error"), [externalListener], "Checkout restores the original listeners");
+});
+
+for (const { name, rejectsCommit, finalCommands } of [
+  {
+    name: "transaction returns the acknowledged COMMIT outcome and discards a connection that emits an error",
+    rejectsCommit: false,
+    finalCommands: [begin, "COMMIT"],
+  },
+  {
+    name: "transaction preserves a rejected COMMIT error and discards a connection that emits an error",
+    rejectsCommit: true,
+    finalCommands: [begin, "COMMIT", "ROLLBACK"],
+  },
+]) {
+  test(name, { timeout: 2_000 }, async () => {
+    const submitted = Promise.withResolvers();
+    const acknowledgement = Promise.withResolvers();
+    const { client, pool, commands, releases } = checkout({
+      respond(command) {
+        if (command === "COMMIT") {
+          submitted.resolve(true);
+          return acknowledgement.promise;
+        }
+      },
+    });
+    const received = [];
+    const externalListener = (failure) => received.push(failure);
+    client.on("error", externalListener);
+    const outcome = { receipt: "synthetic-receipt" };
+    const commitFailure = new Error("synthetic COMMIT rejection");
+    const connectionFailure = new Error("synthetic connection error during COMMIT");
+    const completed = transaction(pool, async () => outcome).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    );
+    try {
+      assert.equal(await Promise.race([submitted.promise, completed.then(() => false)]), true,
+        "COMMIT must be submitted before the transaction settles");
+      assert.deepEqual(commands, [begin, "COMMIT"]);
+      assert.deepEqual(releases, [], "The checkout stays active while COMMIT is pending");
+      // Keep the event in the same turn so it reaches the checkout before the await resumes.
+      if (rejectsCommit) acknowledgement.reject(commitFailure);
+      else acknowledgement.resolve();
+      client.emit("error", connectionFailure);
+    } finally {
+      acknowledgement.resolve();
+    }
+    const result = await completed;
+    if (rejectsCommit) assert.equal(result.error, commitFailure);
+    else assert.equal(result.value, outcome);
+    assert.deepEqual(commands, finalCommands);
+    assert.equal(received.length, 1);
+    assert.equal(received[0], connectionFailure);
+    assert.deepEqual(client.listeners("error"), [externalListener], "Checkout restores the original listeners");
+    assert.deepEqual(releases, [true], "A connection error at COMMIT discards the checkout");
+  });
+}
+
+test("transaction handles repeated connection errors while checked out", { timeout: 2_000 }, async () => {
+  const { client, pool, commands, releases } = checkout();
+  const started = Promise.withResolvers();
+  const work = Promise.withResolvers();
+  const original = new Error("synthetic interrupted work");
+  const active = transaction(pool, () => {
+    started.resolve();
+    return work.promise;
+  });
+  const failed = assert.rejects(active, (failure) => failure === original);
+  await started.promise;
+  let handled = true;
+  try {
+    client.emit("error", new Error("synthetic connection loss"));
+    client.emit("error", new Error("synthetic connection end"));
+  } catch {
+    handled = false;
+  } finally {
+    work.reject(original);
+  }
+  await failed;
+  assert.deepEqual(commands, [begin, "ROLLBACK"]);
+  assert.equal(handled, true, "Active checkout handles repeated connection errors");
+  assert.deepEqual(releases, [true], "A connection error discards the checkout after rollback");
+});
+
+for (const { name, rollbackFailure, discard } of [
+  { name: "transaction reuses a client after rolling back an ordinary failure", discard: false },
+  { name: "transaction discards a client when rollback fails", rollbackFailure: new Error("synthetic rollback failure"), discard: true },
+]) {
+  test(name, async () => {
+    const { pool, commands, releases } = checkout({ rollbackFailure });
+    const original = new Error("synthetic work failure");
+    await assert.rejects(transaction(pool, async () => { throw original; }), (failure) => failure === original);
+    assert.deepEqual(commands, [begin, "ROLLBACK"]);
+    assert.deepEqual(releases, [discard]);
+  });
+}
+
+test("database status checks the PostgreSQL engine before reading migration rows", async () => {
+  const cases = [
+    ...rejectedEngines.map((engine) => ({ ...engine, expected: "incompatible" })),
+    { name: "the lower PostgreSQL 16 boundary", rows: [{ version: 160_000, encoding: "UTF8" }], expected: "unmigrated" },
+    { name: "the upper PostgreSQL 16 boundary", rows: [{ version: 169_999, encoding: "UTF8" }], expected: "unmigrated" },
+  ];
+  for (const { name, rows, expected } of cases) {
+    const commands = [];
+    const pool = {
+      query: async (command) => {
+        commands.push(command);
+        assert.equal(command, statusProbe);
+        return { rows: rows.map((engine) => ({ ...engine, present: false })) };
+      },
+    };
+    assert.equal(await databaseStatus(pool), expected, `Status must report ${expected} for ${name}`);
+    assert.deepEqual(commands, [statusProbe], `Status must stop after its first probe for ${name}`);
+  }
+});
+
+test("migration rolls back unsupported PostgreSQL engines before changing the database", async () => {
+  for (const { name, rows } of rejectedEngines) {
+    const fixture = checkout({
+      respond: (command) => {
+        if (command === migrationProbe) return { rows };
+        if (command === begin || command === "ROLLBACK") return;
+        throw new Error(`Unexpected migration query: ${command}`);
+      },
+    });
+    const listener = () => {};
+    fixture.client.on("error", listener);
+    const rejection = await migrate(fixture.pool).then(() => undefined, (error) => error);
+    assert.equal(rejection?.message, incompatibleEngine, `Migration must reject ${name} before changing the database`);
+    assert.deepEqual(fixture.commands, [begin, migrationProbe, "ROLLBACK"]);
+    assert.deepEqual(fixture.releases, [false]);
+    assert.deepEqual(fixture.client.listeners("error"), [listener]);
+  }
+});
+
+async function installedMigrations() {
+  const migrations = new URL("../packages/server/migrations/", import.meta.url);
+  const files = (await readdir(migrations)).filter((file) => file.endsWith(".sql")).sort();
+  return Promise.all(files.map(async (file) => {
+    const sql = await readFile(new URL(file, migrations), "utf8");
+    return { sql, version: Number(file.split("_")[0]), checksum: createHash("sha256").update(sql).digest("hex") };
+  }));
+}
+
+test("database status checks the migration ledger and read capability on supported PostgreSQL", async () => {
+  const ledger = (await installedMigrations()).map(({ version, checksum }) => ({ version, checksum }));
+  assert.ok(ledger.length > 1);
+  const [first] = ledger;
+  const cases = [
+    { name: "wrong version", rows: [{ ...first, version: first.version + 1 }], expected: "incompatible", probes: 2 },
+    { name: "wrong checksum", rows: [{ ...first, checksum: "f".repeat(64) }], expected: "incompatible", probes: 2 },
+    { name: "valid prefix", rows: [first], expected: "unmigrated", probes: 2 },
+    { name: "read-only session", rows: ledger, usable: false, expected: "unavailable", probes: 3 },
+    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 5 },
+  ];
+  for (const { name, rows, usable, expected, probes } of cases) {
+    const planned = [
+      [statusProbe, [{ present: true, version: 160_000, encoding: "UTF8" }]],
+      [ledgerProbe, rows],
+      [/^SELECT current_setting\('transaction_read_only'\) = 'off'/, [{ usable }]],
+      [/FROM lucid_memory\.memories LIMIT 0$/, []],
+      [/FROM lucid_memory\.add_receipts LIMIT 0$/, []],
+    ].slice(0, probes);
+    const commands = [];
+    const pool = {
+      query: async (command) => {
+        const [query, result] = planned[commands.length] ?? [];
+        commands.push(command);
+        if (query === undefined) throw new Error(`Unexpected status query: ${command}`);
+        return { rows: result };
+      },
+    };
+    assert.equal(await databaseStatus(pool), expected, `Status must report ${expected} for ${name}`);
+    assert.equal(commands.length, planned.length, `Probe count for ${name}`);
+    for (const [index, [query]] of planned.entries()) {
+      if (typeof query === "string") assert.equal(commands[index], query);
+      else assert.match(commands[index], query);
+    }
+  }
+});
+
+test("migration applies only the next revision on supported PostgreSQL", async () => {
+  const migrations = await installedMigrations();
+  const pending = migrations.pop();
+  assert.ok(pending && migrations.length > 0);
+  const ledger = migrations.map(({ version, checksum }) => ({ version, checksum }));
+  const insert = "INSERT INTO lucid_memory.schema_migrations (version, checksum) VALUES ($1, $2)";
+  const fixture = checkout({
+    respond: (command, values) => {
+      if (command === migrationProbe) return { rows: [{ version: 160_000, encoding: "UTF8" }] };
+      if (command === ledgerProbe) return { rows: ledger };
+      if (command === insert) assert.deepEqual(values, [pending.version, pending.checksum]);
+    },
+  });
+  await migrate(fixture.pool);
+  assert.equal(fixture.commands.length, 9);
+  assert.deepEqual(fixture.commands.slice(0, 4), [
+    begin, migrationProbe, "SELECT pg_advisory_xact_lock(806501, 1)", "CREATE SCHEMA IF NOT EXISTS lucid_memory",
+  ]);
+  assert.match(fixture.commands[4], /^CREATE TABLE IF NOT EXISTS lucid_memory\.schema_migrations \(/);
+  assert.deepEqual(fixture.commands.slice(5), [ledgerProbe, pending.sql, insert, "COMMIT"]);
+  assert.deepEqual(fixture.releases, [false]);
+});
+
+test("migration rolls back a checksum mismatch before applying a pending revision", async () => {
+  const [first, pending] = await installedMigrations();
+  assert.ok(first && pending);
+  const checksum = "f".repeat(64);
+  assert.notEqual(checksum, first.checksum);
+  const fixture = checkout({
+    respond: (command) => {
+      if (command === migrationProbe) return { rows: [{ version: 160_000, encoding: "UTF8" }] };
+      if (command === ledgerProbe) return { rows: [{ version: first.version, checksum }] };
+      if (command === pending.sql) throw new Error("Unexpected attempt to apply the first pending migration.");
+    },
+  });
+  const listener = () => {};
+  fixture.client.on("error", listener);
+  const rejection = await migrate(fixture.pool).then(() => undefined, (error) => error);
+  assert.equal(rejection?.message, "Unsupported migration ledger.",
+    "Migration must reject a stored checksum mismatch before applying a pending revision");
+  assert.equal(fixture.commands.length, 7);
+  assert.deepEqual(fixture.commands.slice(0, 4), [
+    begin, migrationProbe, "SELECT pg_advisory_xact_lock(806501, 1)", "CREATE SCHEMA IF NOT EXISTS lucid_memory",
+  ]);
+  assert.match(fixture.commands[4], /^CREATE TABLE IF NOT EXISTS lucid_memory\.schema_migrations \(/);
+  assert.deepEqual(fixture.commands.slice(5), [ledgerProbe, "ROLLBACK"]);
+  assert.deepEqual(fixture.releases, [false]);
+  assert.deepEqual(fixture.client.listeners("error"), [listener]);
+});
+
+test("create rolls back when the conflicting scoped receipt is missing", async () => {
+  const scope = { workspace: "fixture-missing-receipt-workspace", user: "fixture-missing-receipt-user" };
+  const key = "fixture-missing-receipt-key";
+  const input = { user_id: scope.user, text: "Synthetic missing receipt" };
+  const normalize = (sql) => sql.trim().replace(/\s+/g, " ");
+  const insertReceipt = "INSERT INTO lucid_memory.add_receipts " +
+    "(workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at) " +
+    "VALUES ($1, $2, $3, $4, $5, transaction_timestamp()) " +
+    "ON CONFLICT (workspace_id, user_id, idempotency_key) DO NOTHING RETURNING memory_id, created_at, fingerprint";
+  const readReceipt = "SELECT memory_id, created_at, fingerprint FROM lucid_memory.add_receipts " +
+    "WHERE workspace_id = $1 AND user_id = $2 AND idempotency_key = $3";
+  const parameters = [];
+  const { client, pool, commands, releases } = checkout({
+    respond(command, values) {
+      const statement = normalize(command);
+      if (statement === insertReceipt || statement === readReceipt) {
+        parameters.push(values);
+        return { rows: [] };
+      }
+    },
+  });
+  const listener = () => {};
+  client.on("error", listener);
+
+  await assert.rejects(new MemoryStore(pool).add(scope, key, input),
+    { name: "Error", message: "The conflicting receipt was unavailable." },
+    "Missing receipt must reject instead of reporting an ordinary conflict");
+  assert.deepEqual(commands.map(normalize), [begin, insertReceipt, readReceipt, "ROLLBACK"]);
+  assert.equal(parameters[0].length, 5);
+  assert.deepEqual(parameters[0].slice(0, 4), [scope.workspace, scope.user, key, addFingerprint(input)]);
+  assert.match(parameters[0][4], /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  assert.deepEqual(parameters[1], [scope.workspace, scope.user, key]);
+  assert.deepEqual(releases, [false]);
+  assert.deepEqual(client.listeners("error"), [listener]);
+});

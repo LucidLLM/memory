@@ -1,4 +1,4 @@
-"""Public TypeScript-compatible HTTP models and clients for Lucid Nodes Memory."""
+"""Public TypeScript-compatible HTTP models and clients for LucidLLM Memory."""
 
 from typing import Final, Literal
 

@@ -1,6 +1,7 @@
 {
   "name": "@lucidnodes/memory-contracts",
-  "version": "0.1.0-dev.13",
+  "version": "0.1.0-dev.14",
+  "description": "Shared HTTP v1 schemas and TypeScript types for LucidLLM Memory.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {

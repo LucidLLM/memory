@@ -95,6 +95,11 @@ export type MemoryAppOptions = {
 
 const hash = (key: string) => createHash("sha256").update(key, "utf8").digest();
 
+export function requireAuthority(value: unknown): string {
+  if (typeof value !== "string" || !value) throw authFailure();
+  return value;
+}
+
 export function createMemoryApp(options: MemoryAppOptions) {
   const app = express();
   const store = new MemoryStore(options.pool);
@@ -168,7 +173,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
       }
       response.locals.route = operation.path;
       async function respond() {
-        const authority = typeof response.locals.workspace === "string" ? response.locals.workspace : undefined;
+        const workspaceValue: unknown = response.locals.workspace;
         const query = queryValues(request);
         if (!("query" in operation) && Object.keys(query).length) throw badRequest();
 
@@ -177,7 +182,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
           response.status(200).json({ status: "ok" });
           return;
         }
-        if (!authority) throw authFailure();
+        const authority = requireAuthority(workspaceValue);
         switch (operation.id) {
           case "addMemory": {
             const keyValues = headers(request, "idempotency-key");
@@ -251,26 +256,27 @@ export function createMemoryApp(options: MemoryAppOptions) {
   }
   app.use((_request: Request, _response: Response, next: NextFunction) => next(missing()));
 
-  const onError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
-    if (response.headersSent) {
-      next(new Error("The response could not be completed."));
-      return;
-    }
-    let failure = error instanceof HttpError ? error : new HttpError(500, "internal_error");
-    if (error instanceof URIError) failure = badRequest();
-    if (typeof error === "object" && error !== null && "type" in error) {
-      if (error.type === "entity.too.large") failure = new HttpError(413, "payload_too_large");
-      if (error.type === "encoding.unsupported") failure = unsupported();
-      if (error.type === "request.aborted" || error.type === "request.size.invalid") failure = badRequest();
-    }
-    if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" &&
-        /^(?:08|57P|ECONN|ETIMEDOUT)/.test(error.code)) failure = unavailable();
-    response.locals.errorCode = failure.code;
-    if (failure.status === 401) response.setHeader("WWW-Authenticate", "Bearer");
-    response.status(failure.status).json({
-      error: { code: failure.code, message: failure.message, request_id: response.getHeader("X-Request-Id") },
-    });
-  };
-  app.use(onError);
+  app.use(handleRequestError);
   return app;
 }
+
+export const handleRequestError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
+  if (response.headersSent) {
+    next(new Error("The response could not be completed."));
+    return;
+  }
+  let failure = error instanceof HttpError ? error : new HttpError(500, "internal_error");
+  if (error instanceof URIError) failure = badRequest();
+  if (typeof error === "object" && error !== null && "type" in error) {
+    if (error.type === "entity.too.large") failure = new HttpError(413, "payload_too_large");
+    if (error.type === "encoding.unsupported") failure = unsupported();
+    if (error.type === "request.aborted" || error.type === "request.size.invalid") failure = badRequest();
+  }
+  if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" &&
+      (error.code === "55P03" || /^(?:08|57P|ECONN|ETIMEDOUT)/.test(error.code))) failure = unavailable();
+  response.locals.errorCode = failure.code;
+  if (failure.status === 401) response.setHeader("WWW-Authenticate", "Bearer");
+  response.status(failure.status).json({
+    error: { code: failure.code, message: failure.message, request_id: response.getHeader("X-Request-Id") },
+  });
+};

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+reporters=(--test-reporter=tap)
+if [[ -n "${LUCID_NODE_LCOV:-}" ]]; then
+  reporters+=(--test-reporter-destination=stdout --test-reporter=lcov
+    "--test-reporter-destination=$LUCID_NODE_LCOV")
+fi
+
+exec node --test "${reporters[@]}" --experimental-test-coverage \
+  --test-coverage-include='**/dist/**/*.js' --test-coverage-exclude='**/node_modules/**' tests/*.test.mjs "$@"

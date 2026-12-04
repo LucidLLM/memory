@@ -171,6 +171,7 @@ def _items(data: JsonObject) -> list[Memory]:
 def _cursor(value: object) -> str:
     _require(isinstance(value, str) and 1 <= len(value) <= 1_024)
     assert isinstance(value, str)
+    _encoded(value)
     return value
 
 

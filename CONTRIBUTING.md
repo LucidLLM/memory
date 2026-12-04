@@ -1,6 +1,12 @@
-# Contributing to Lucid Nodes Memory
+# Contributing to LucidLLM Memory
 
-Start with the [README](README.md), the [documentation index](docs/README.md) and the [development guide](docs/development.md).
+Start with the [install and build steps](docs/development.md#install-and-build) on Linux with Node.js 24, Python 3.12 and uv. From the repository root, run the locked quality gate to check the tools, workspace, tests and guides.
+
+~~~sh
+bash scripts/autodev-verify quality
+~~~
+
+Use the [self-hosted walkthrough](docs/getting-started.md) for the service and installed SDKs on disposable PostgreSQL 16. Use the [development guide](docs/development.md) when preparing a change.
 
 ## Before changing anything
 
@@ -18,9 +24,14 @@ Start with the [README](README.md), the [documentation index](docs/README.md) an
 | Database | Test new and existing schema states on PostgreSQL 16, verify workspace and user isolation, and document the explicit migration and recovery path |
 | Demo and examples | Use the public SDK, keep application policy in the sample host, and demonstrate success, blank state and safe failure with synthetic data |
 | Dependencies | Explain the reason and effect, update locks and notice inventory, and verify the affected runtime and artifact boundaries |
+| Third-party material | Record its upstream source, version and license. Preserve its attribution and applicable [notices](notices/THIRD_PARTY_NOTICES.md) in affected distributions |
 | Docs | Keep navigation paths and command working directories accurate and report lifecycle and release status accurately |
 
 Keep scope focused. Favor the existing helpers and typed boundaries when they preserve behavior. Add targeted regression coverage for changes that could otherwise regress. When adding shell instructions, test them from a clean checkout after the relevant code exists. Keep generated files aligned with their generator inputs.
+
+## Report an ordinary issue
+
+Use the project's issue tracker when available or a contact shared by a maintainer. Include the exact commit or package version, runtime and deployment type, commands, expected and observed behavior, and a small synthetic example. For service failures, include the health and readiness status and a request ID when available. Share only redacted diagnostics. Use the [private reporting instructions](SECURITY.md) for security issues.
 
 ## Review and handoff
 

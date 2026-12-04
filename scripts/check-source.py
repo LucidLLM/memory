@@ -133,7 +133,7 @@ def main():
         print(f"Compared {len(tested)} tested source files to the unchanged checkout.")
         return
     if not paths:
-        raise SystemExit("No source paths found. Run the verifier in the Lucid Memory checkout.")
+        raise SystemExit("No source paths found. Run the verifier in the LucidLLM Memory checkout.")
     for name in paths:
         if not allowed(name):
             raise SystemExit(f"Unsafe or missing source path: {name}. Inspect Git status and the source allowlist.")

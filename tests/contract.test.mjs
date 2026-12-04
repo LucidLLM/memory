@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import SwaggerParser from "@apidevtools/swagger-parser";
@@ -6,9 +7,9 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { limits, operations, schemas } from "@lucidnodes/memory-contracts";
 import { addFingerprint, canonicalJson } from "@lucidnodes/memory-core";
-import { readSettings } from "../services/memory/dist/config.js";
+import { databaseUrl, readSettings } from "../services/memory/dist/config.js";
 import { main } from "../services/memory/dist/cli.js";
-import { listCursors } from "../packages/server/dist/cursor.js";
+import { listCursors, readCursorPosition } from "../packages/server/dist/cursor.js";
 
 const load = async (path) => JSON.parse(await readFile(path, "utf8"));
 const fixtures = await load("tests/fixtures/contracts/phase-1a.json");
@@ -63,10 +64,56 @@ test("validation counts bytes, bounds depth and preserves metadata keys as data"
   assert.equal(schemas.Add.safeParse({ ...special, metadata: { value: deep } }).success, false);
 });
 
+test("runtime metadata validation preserves JSON values and rejects incompatible nested values", () => {
+  const base = { user_id: "fixture-scope", text: "synthetic metadata" };
+  const accepted = [
+    ["finite fraction", () => 1.25],
+    ["maximum safe integer", () => Number.MAX_SAFE_INTEGER],
+    ["minimum safe integer", () => Number.MIN_SAFE_INTEGER],
+    ["ordinary record", () => ({ name: "fixture", flags: [true, null] })],
+    ["null-prototype record", () => Object.assign(Object.create(null), { name: "fixture", count: 1 })],
+  ];
+  for (const [label, makeValue] of accepted) {
+    const input = { ...base, metadata: { value: makeValue() } };
+    const expected = { ...base, metadata: { value: makeValue() } };
+    const parsed = schemas.Add.safeParse(input);
+    assert.equal(parsed.success, true, label);
+    assert.deepEqual(parsed.data, expected, label);
+    assert.deepEqual(input, expected, label);
+  }
+
+  const rejected = [
+    ["nested undefined", undefined],
+    ["nested symbol", Symbol("fixture")],
+    ["date prototype", new Date("2026-01-02T03:04:05.678Z")],
+    ["custom record prototype", Object.assign(Object.create({ inherited: true }), { own: 1 })],
+    ["positive infinity", Infinity],
+    ["negative infinity", -Infinity],
+    ["NaN", NaN],
+    ["above maximum safe integer", Number.MAX_SAFE_INTEGER + 1],
+    ["below minimum safe integer", Number.MIN_SAFE_INTEGER - 1],
+    ["unsafe value inside an array record", [{ nested: Number.MAX_SAFE_INTEGER + 1 }]],
+  ];
+  for (const [label, value] of rejected) {
+    const parsed = schemas.Add.safeParse({ ...base, metadata: { value } });
+    assert.equal(parsed.success, false, label);
+    assert.deepEqual(parsed.error.issues.map(({ path }) => path), [["metadata"]], label);
+  }
+});
+
 test("canonical fingerprint applies defaults, sorts objects and keeps array order", () => {
   const base = { user_id: "Fixture", text: "fact" };
   assert.equal(addFingerprint(base), addFingerprint({ ...base, metadata: {} }));
   assert.equal(addFingerprint(base), "fbb12e0e633420f2503f783631eab7b1bdbbc50f94c769a48d89582849319107");
+
+  const sourced = { user_id: "fixture-user", text: "synthetic receipt", source_ref: "Fixture.CaseSensitive-1" };
+  const v2 = "28c7c063a66da74664ceb157bb7f49d5f2525667ca92067ab95f4be2b5f80f2e";
+  assert.equal(addFingerprint(sourced), v2, "source-reference receipts keep the literal v2 domain fingerprint");
+  assert.equal(addFingerprint({ ...sourced, metadata: {} }), v2, "omitted metadata uses the exact empty-object fingerprint");
+  assert.equal(addFingerprint({ ...sourced, source_ref: "fixture.CaseSensitive-1" }),
+    "7bf66d93995e218e69d2a3c232478ac280dc5dd10c08364f5b33e547d27b7414",
+    "a case change in the source reference changes the fingerprint");
+
   assert.equal(canonicalJson({ b: [2, 1], a: { z: null, a: true } }), '{"a":{"a":true,"z":null},"b":[2,1]}');
   assert.notEqual(addFingerprint({ ...base, metadata: { tags: [1, 2] } }),
     addFingerprint({ ...base, metadata: { tags: [2, 1] } }));
@@ -82,8 +129,58 @@ test("cursor authenticates the exact position and scope", () => {
   assert.equal(cursors.decode(scope, "bad"), undefined);
   assert.equal(cursors.decode(scope, "a".repeat(53) + "." + "a".repeat(43)), undefined);
   assert.equal(cursors.decode({ ...scope, user: "other" }, token), undefined);
-  assert.equal(listCursors("rotated").decode(scope, token), undefined);
+  assert.equal(cursors.decode({ ...scope, workspace: "other" }, token), undefined);
+  let workspaceReads = 0;
+  const unconsultedScope = { ...scope, get workspace() { workspaceReads += 1; return scope.workspace; } };
+  assert.equal(listCursors("rotated").decode(unconsultedScope, token), undefined);
+  assert.equal(workspaceReads, 0, "Cursor authentication precedes scope evaluation");
   assert.ok(!Buffer.from(token.split(".")[0], "base64url").toString().includes(scope.user));
+});
+
+const internalCursor = {
+  v: 1,
+  scope: "synthetic-binding",
+  id: "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+  created_at: "2026-01-02T03:04:05.678Z",
+};
+
+test("cursor parses the exact internal v1 position", () => {
+  const { id, created_at } = internalCursor;
+  const order = [];
+  const position = readCursorPosition(() => {
+    order.push("payload");
+    return JSON.stringify(internalCursor);
+  }, () => {
+    order.push("scope");
+    return internalCursor.scope;
+  });
+  assert.deepEqual(position, { id, created_at }, "Cursor retains the exact record position and millisecond timestamp");
+  assert.deepEqual(order, ["payload", "scope"]);
+});
+
+test("cursor rejects unsupported and invalid internal positions", () => {
+  for (const [label, payload, scopeReads] of [
+    ["unsupported version", JSON.stringify({ ...internalCursor, v: 2 }), 0],
+    ["wrong scope binding", JSON.stringify({ ...internalCursor, scope: "other-synthetic-binding" }), 1],
+    ["invalid ID", JSON.stringify({ ...internalCursor, id: "invalid" }), 1],
+    ["invalid timestamp", JSON.stringify({ ...internalCursor, created_at: "invalid" }), 1],
+    ["malformed JSON", "{", 0],
+    ["null payload", "null", 0],
+  ]) {
+    let reads = 0;
+    let decoded;
+    assert.doesNotThrow(() => {
+      decoded = readCursorPosition(() => payload, () => {
+        reads += 1;
+        return internalCursor.scope;
+      });
+    }, `Cursor handles ${label} without throwing`);
+    assert.equal(decoded, undefined, `Cursor rejects ${label}`);
+    assert.equal(reads, scopeReads, `Cursor evaluates scope only for supported decoded payloads: ${label}`);
+  }
+  const broken = () => { throw new Error("synthetic internal resolution failure"); };
+  assert.equal(readCursorPosition(broken, () => internalCursor.scope), undefined, "Cursor guards payload resolution");
+  assert.equal(readCursorPosition(() => JSON.stringify(internalCursor), broken), undefined, "Cursor guards scope resolution");
 });
 
 test("standalone configuration is explicit, bounded and import-safe", async () => {
@@ -106,5 +203,38 @@ test("standalone configuration is explicit, bounded and import-safe", async () =
     ["MEMORY_HOST", "hostname with space"],
   ]) {
     assert.throws(() => readSettings({ ...baseline, [field]: invalid }), new RegExp(field));
+  }
+});
+
+const malformedDatabaseUrl = "postgresql://fixture:synthetic-config-marker@127.0.0.1:not-a-port/disposable";
+const databaseUrlDiagnostic = "Set MEMORY_DATABASE_URL to a PostgreSQL connection URL.";
+
+test("standalone configuration redacts the malformed PostgreSQL URL parser error", () => {
+  assert.throws(() => new URL(malformedDatabaseUrl), { code: "ERR_INVALID_URL" });
+  assert.throws(() => databaseUrl({ MEMORY_DATABASE_URL: malformedDatabaseUrl }), (error) => {
+    assert.ok(error instanceof Error && error.message === databaseUrlDiagnostic,
+      "malformed PostgreSQL URL must return the fixed settings error");
+    assert.ok(!("input" in error) && !("cause" in error) && !error.stack?.includes("synthetic-config-marker"),
+      "settings errors must omit parser input, cause and the synthetic credential marker");
+    return true;
+  });
+});
+
+test("standalone commands exit safely on a malformed PostgreSQL URL", () => {
+  const env = {
+    MEMORY_DATABASE_URL: malformedDatabaseUrl,
+    MEMORY_WORKSPACE_ID: "fixture",
+    MEMORY_API_KEY: "A".repeat(32),
+    MEMORY_CURSOR_SECRET: "B".repeat(32),
+    ...(process.env.NODE_V8_COVERAGE && { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE }),
+  };
+  for (const command of ["start", "status", "migrate"]) {
+    const result = spawnSync(process.execPath, ["services/memory/dist/cli.js", command], {
+      env, encoding: "utf8", timeout: 8_000, killSignal: "SIGKILL", maxBuffer: 4_096,
+    });
+    assert.ok(!result.error && result.status === 1 && result.signal === null,
+      `${command} must exit 1 within the deadline without a signal`);
+    assert.ok(result.stdout === "" && result.stderr === `${databaseUrlDiagnostic}\n`,
+      `${command} must emit only the fixed database URL diagnostic`);
   }
 });

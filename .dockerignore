@@ -5,6 +5,9 @@
 !LICENSE
 !notices/
 !notices/memory-service.txt
+!notices/postgres-packaging/
+!notices/postgres-packaging/LICENSE
+!notices/postgres-packaging/AUTHORS
 !packages/
 !packages/contracts/
 !packages/core/
@@ -31,5 +34,6 @@
 !services/memory/src/*.ts
 !ops/
 !ops/Memory.Dockerfile
+!ops/Postgres.Dockerfile
 !ops/assemble-runtime.mjs
 !notices/memory-service-npm.json

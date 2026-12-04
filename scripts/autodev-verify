@@ -20,14 +20,24 @@ run() {
   fi
 }
 
-if [[ $# -ne 1 ]]; then
+if [[ ${1:-} == changed ]]; then
+  if [[ $# -lt 2 || $# -gt 3 || ( $# -eq 3 && "$3" != --live ) ]]; then
+    printf 'Usage: bash scripts/autodev-verify changed BASE_SHA [--live]\n' >&2
+    exit 2
+  fi
+elif [[ ${1:-} == mutation ]]; then
+  if [[ $# -gt 2 || ! "${2:-all}" =~ ^(all|typescript|python)$ ]]; then
+    printf 'Usage: bash scripts/autodev-verify mutation [all|typescript|python]\n' >&2
+    exit 2
+  fi
+elif [[ $# -ne 1 ]]; then
   printf 'Usage: bash scripts/autodev-verify PHASE\n' >&2
   exit 2
 fi
 case $1 in
-  0|1A|1B|1C|1D|E01|E02|E03|E04|E05|E06|E07|E08|E09|E10|E11|E12) phase=$1 ;;
+  changed|mutation|rollback|quality|0|1A|1B|1C|1D|E01|E02|E03|E04|E05|E06|E07|E08|E09|E10|E11|E12) phase=$1 ;;
   *)
-    printf 'FAIL (exit 2). Supply 0, 1A–1D, or E01–E12.\n' >&2
+    printf 'FAIL (exit 2). Supply changed, mutation, rollback, quality, 0, 1A–1D, or E01–E12.\n' >&2
     exit 2 ;;
 esac
 if [[ ! -f package.json || ! -f scripts/autodev-verify || ! -f package-lock.json ]]; then
@@ -37,6 +47,8 @@ fi
 
 baseline=$phase
 if [[ "$phase" == E* ]]; then baseline=1D; fi
+quality=false
+if [[ "$phase" == "quality" || "$phase" == "1C" ]]; then quality=true; fi
 
 checkout=$(pwd -P)
 configured_browser=${CHROME_BIN:-}
@@ -44,12 +56,49 @@ workspace=$(mktemp -d /tmp/lucid-memory-verify.XXXXXXXX)
 trap 'rm -rf -- "$workspace"' EXIT
 mkdir "$workspace/home" "$workspace/artifacts"
 touch "$workspace/home/global.npmrc"
+if [[ "$phase" == changed || "$phase" == mutation || "$phase" == rollback ]]; then
+  changed_manifest="$workspace/artifacts/changed-source.json"
+  comparison_base=${2:-}
+  if [[ "$phase" != changed ]]; then comparison_base=$(git --no-replace-objects rev-parse HEAD); fi
+  run 'Use a clean Git checkout and a verified ancestor commit.' \
+    env GIT_NO_REPLACE_OBJECTS=1 python3.12 -I scripts/check-changed-coverage.py capture \
+    "$comparison_base" "$changed_manifest" "$workspace/candidate.tar"
+fi
+if [[ "$phase" == rollback ]]; then
+  earlier_revision=9cf08dd536e08c1913afe16b90e1b0cae9140b9e
+  earlier_source="$workspace/earlier"
+  mkdir "$earlier_source"
+  run 'Use a checkout containing the pinned earlier commit and its history.' \
+    env GIT_NO_REPLACE_OBJECTS=1 bash -euc '
+      earlier=$1
+      candidate=$2
+      scratch=$3
+      if ! git cat-file -e "$earlier^{commit}" 2>/dev/null; then
+        printf "Pinned earlier commit %s is missing from this checkout.\n" "$earlier" >&2
+        exit 1
+      fi
+      git merge-base --is-ancestor "$earlier" "$candidate"
+      git archive --format=tar --output="$scratch/earlier.tar" "$earlier"
+      [[ "$(git get-tar-commit-id < "$scratch/earlier.tar")" == "$earlier" ]]
+      [[ "$(git get-tar-commit-id < "$scratch/candidate.tar")" == "$candidate" ]]
+      printf "Earlier source %s tree %s.\n" "$earlier" "$(git rev-parse "$earlier^{tree}")"
+      printf "Candidate source %s tree %s.\n" "$candidate" "$(git rev-parse "$candidate^{tree}")"
+    ' _ "$earlier_revision" "$comparison_base" "$workspace"
+  run 'Inspect the pinned earlier archive.' tar --extract --file "$workspace/earlier.tar" \
+    --directory "$earlier_source" --no-same-owner --no-same-permissions
+fi
 release='Preserve unknown outputs and inspect the reported archive entry before retrying.'
 if [[ "$baseline" == "1D" ]]; then
   run "$release" python3.12 -I scripts/release-artifacts.py prepare "$checkout"
 fi
-run 'Inspect source status and the distribution rules before retrying.' \
-  python3.12 -I scripts/check-source.py snapshot "$workspace/source"
+if [[ "$phase" == changed || "$phase" == mutation || "$phase" == rollback ]]; then
+  mkdir "$workspace/source"
+  run 'Inspect the committed candidate archive.' \
+    tar --extract --file "$workspace/candidate.tar" --directory "$workspace/source" --no-same-owner --no-same-permissions
+else
+  run 'Inspect source status and the distribution rules before retrying.' \
+    python3.12 -I scripts/check-source.py snapshot "$workspace/source"
+fi
 cd "$workspace/source"
 artifact_dir="$workspace/artifacts"
 toolchain='Use Node.js 24, Python 3.12 and uv as described in docs/development.md.'
@@ -64,26 +113,84 @@ run "$toolchain" npm --version
 run "$toolchain" python3.12 --version
 run "$toolchain" uv --version
 run "$checks" python3.12 -I scripts/check-source.py distribution
+if [[ "$phase" == changed || "$phase" == mutation || "$phase" == rollback ]]; then
+  changed_socket=
+  if [[ "$phase" == rollback || ( "$phase" == mutation && ${2:-all} != python ) || ( "$phase" == changed && ${3:-} == --live ) ]]; then
+    changed_socket="/run/user/$(id -u)/docker.sock"
+    if [[ ! -S "$changed_socket" ]]; then changed_socket=/var/run/docker.sock; fi
+  fi
+  case "$phase" in
+    changed)
+      run 'Inspect the changed source counters and named coverage evidence.' \
+        bash scripts/run-changed-coverage "$changed_manifest" "$artifact_dir" "$changed_socket"
+      ;;
+    mutation)
+      run 'Inspect the pristine suite and bounded mutation outcomes.' \
+        python3.12 -I scripts/check-mutations.py "${2:-all}" "$artifact_dir" "$changed_socket"
+      ;;
+    rollback)
+      run 'Inspect the earlier image, isolated schema, and rollback checks.' \
+        node tests/integration/compose-release.mjs "$changed_socket" --earlier-image-rollback \
+        "$earlier_source" "$earlier_revision" "$comparison_base"
+      ;;
+  esac
+  run "$checks" python3.12 -I scripts/check-source.py compare "$checkout"
+  run 'The tested Git candidate must remain clean.' \
+    env GIT_NO_REPLACE_OBJECTS=1 python3.12 -I scripts/check-changed-coverage.py verify-checkout \
+      "$checkout" "$changed_manifest" "$comparison_base"
+  if [[ "$phase" == changed ]]; then
+    printf 'Changed-source coverage verified in an isolated source copy.\n'
+  elif [[ "$phase" == mutation ]]; then
+    printf 'Bounded mutation checks verified in an isolated source copy.\n'
+  else
+    printf 'Earlier-image rollback verified in isolated source copies.\n'
+  fi
+  exit 0
+fi
 run "$dependencies" npm ci --include=dev --ignore-scripts --no-audit --no-fund
 run "$build" npm run build
-run "$build" bash -o pipefail -c 'npm test | tee "$1"' _ "$artifact_dir/node-tests.tap"
+if "$quality"; then
+  run "$build" env LUCID_NODE_LCOV="$artifact_dir/node-coverage.lcov" \
+    bash -o pipefail -c 'npm test | tee "$1"' _ "$artifact_dir/node-tests.tap"
+else
+  run "$build" bash -o pipefail -c 'npm test | tee "$1"' _ "$artifact_dir/node-tests.tap"
+fi
 run "$build" python3.12 scripts/check-test-report.py node "$artifact_dir/node-tests.tap"
+if "$quality" || [[ "$phase" == E12 ]]; then
+  run "$build" node --enable-source-maps --test --test-isolation=none --test-reporter=tap \
+    tests/integration/dashboard-save.test.mjs
+fi
 run "$checks" npm run check:contracts
 run "$checks" npm run check:docs
 run "$checks" npm run check:distribution
 run "$checks" npm run check:notices
-run "$packaging" node scripts/check-npm-packages.mjs "$artifact_dir"
+if ! "$quality"; then
+  run "$packaging" node scripts/check-npm-packages.mjs "$artifact_dir"
+fi
 
 project=packages/python
 python_version=$(python3.12 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' "$project/pyproject.toml")
 python_archive="lucidnodes_memory-$python_version"
 venv="$PWD/$project/.venv"
 run "$dependencies" uv sync --project "$project" --python 3.12 --locked
+coverage_config=()
+if "$quality"; then coverage_config=(--cov-config="$project/pyproject.toml"); fi
 run "$build" uv run --project "$project" --locked pytest -c "$project/pyproject.toml" "$project/tests" \
   --junitxml="$artifact_dir/python-tests.xml" --cov=lucidnodes_memory --cov=examples/python --cov-branch \
-  --cov-report=term-missing --cov-report=json:"$artifact_dir/python-coverage.json"
+  "${coverage_config[@]}" --cov-report=term-missing --cov-report=json:"$artifact_dir/python-coverage.json"
 run "$build" python3.12 scripts/check-test-report.py python \
   "$artifact_dir/python-tests.xml" "$artifact_dir/python-coverage.json"
+if "$quality"; then
+  run "$build" npm run test:acceptance:strict
+  run 'Inspect the package coverage inventories and dev13 ratios before retrying.' \
+    python3.12 -I scripts/check-package-coverage.py "$artifact_dir/node-coverage.lcov" "$artifact_dir/python-coverage.json"
+  run "$checks" python3.12 -I scripts/check-source.py compare "$checkout"
+  printf 'Fast quality checks passed in an isolated source copy.\n'
+  if [[ "$phase" == "quality" ]]; then
+    exit 0
+  fi
+  run "$packaging" node scripts/check-npm-packages.mjs "$artifact_dir"
+fi
 run "$packaging" uv build --project "$project" --python "$venv/bin/python" --no-build-isolation --offline --out-dir "$artifact_dir"
 run "$packaging" python3.12 scripts/check-python-packages.py \
   "$artifact_dir/$python_archive-py3-none-any.whl" "$artifact_dir/$python_archive.tar.gz"
@@ -144,8 +251,10 @@ if [[ "$phase" != "0" ]]; then
 fi
 if [[ "$baseline" == "1D" ]]; then
   operations='Inspect the disposable Compose command outcomes. Preserve existing operator projects and volumes.'
-  run "$operations" bash -o pipefail -c 'node tests/integration/compose-release.mjs "$1" | tee "$2"' \
-    _ "$socket" "$artifact_dir/compose.log"
+  restore_args=()
+  if [[ "$phase" == "E12" ]]; then restore_args=(--verify-restore-rollback); fi
+  run "$operations" bash -o pipefail -c 'node tests/integration/compose-release.mjs "$1" "${@:3}" | tee "$2"' \
+    _ "$socket" "$artifact_dir/compose.log" "${restore_args[@]}"
   if [[ "$phase" == E* ]]; then
     run "$operations" python3.12 scripts/check-test-report.py compose "$artifact_dir/compose.log" "$phase"
   fi

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepared local candidate versions npm `0.1.0-dev.14` and Python `0.1.0.dev14` with refreshed notices and package metadata verification.
+
 - Updated the contracts runtime to Zod 4.6.7 to address [a resource-exhaustion advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5). Updated the Ajv contract-test and Vite development tools to patched releases.
 - Prepared candidate versions npm `0.1.0-dev.13` and Python `0.1.0.dev13` for HTTP v1 and PostgreSQL schema revision 4.
 

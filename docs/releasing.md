@@ -30,7 +30,13 @@ Run `bash scripts/autodev-verify 1D` at the repository root. Run `bash scripts/a
 
 The service uses PostgreSQL 16 and requires schema revision 4 for readiness. Use explicit migrations for earlier compatible schemas. Build from the exact checkout and review the prepared packages before distribution.
 
-## Candidate package set
+## Current local candidate
+
+The coordinated npm packages use `0.1.0-dev.14` and the Python wheel and source distribution use `0.1.0.dev14`. They use HTTP v1 and PostgreSQL schema revision 4. Stage each candidate in its own verified output directory and record its source and archive hashes. The updated dependency notices changed the distribution bytes, so this candidate has distinct versioned filenames from the earlier dev13 package set.
+
+Check packed and installed identity, dependency metadata, license and notice bytes. The npm check ties the clean-consumer lockfile integrity to each packed archive. The Python check compares the wheel and source distribution headers against the project metadata. Select and verify any public repository, issue tracker or support links before adding them to release metadata.
+
+## Earlier candidate package set
 
 | Surface | Candidate target |
 | --- | --- |
@@ -38,7 +44,7 @@ The service uses PostgreSQL 16 and requires schema revision 4 for readiness. Use
 | Python wheel and source distribution | `0.1.0.dev13`, Python 3.12 |
 | Self-hosted service | Source-built Node.js 24 service and PostgreSQL 16, HTTP v1, schema revision 4 for readiness |
 
-Explicit forward migrations accept checksummed schema revision 1, 2 or 3 ledgers. See the [operations guide](operations.md#local-compose-install) for backup and rollback requirements. The [self-hosted preview evidence](commercial-readiness.md) describes historical verification.
+Explicit forward migrations accept checksummed schema revision 1, 2 or 3 ledgers. See the [operations guide](operations.md#local-compose-install) for backup and rollback requirements. The [commercial readiness guide](commercial-readiness.md) records the supported profile and points to source verification evidence.
 
 ## npm artifacts
 
@@ -49,6 +55,53 @@ In a fresh consumer directory outside the source checkout, install the required 
 ## Python artifacts
 
 The release verifier builds an sdist and a wheel using the locked uv backend. It checks both file inventories for modules, the type marker and approved license and dependency notices. Use a fresh Python 3.12 virtual environment outside the checkout for wheel installation and import. Build and install the sdist in a separate fresh environment. Run the installed package's quickstart against the same credential-free local fixture service as the npm candidate. Ensure that the imports resolve to the installed distributions. The sdist source must include the inputs needed to build a wheel without downloading repository source or relying on an editable install. [Python packaging flow](https://packaging.python.org/en/latest/flow/) and [uv build constraints](https://docs.astral.sh/uv/concepts/projects/build/).
+
+## Local dependency evidence
+
+Build from the exact clean candidate and record UTC, the source revision, tool versions and the hashes of both lockfiles. Check the source and archive notices against the locks. Review dated advisory results for the application runtime, contributor/build tools and the Linux packages in each pinned image. Record affected installed versions and any verified fix or profile-specific disposition.
+
+Generate local lock-derived inventories from the repository root. Supply an existing private directory outside the checkout as `MEMORY_RELEASE_EVIDENCE`.
+
+```sh
+: "${MEMORY_RELEASE_EVIDENCE:?Choose a private evidence directory}"
+npm sbom --package-lock-only --omit=dev --sbom-format=spdx \
+  --workspace packages/contracts --workspace packages/core --workspace packages/server \
+  --workspace packages/client --workspace packages/react \
+  > "$MEMORY_RELEASE_EVIDENCE/npm-lock.spdx.json"
+uv export --project packages/python --locked --offline --no-dev --format cyclonedx1.5 \
+  > "$MEMORY_RELEASE_EVIDENCE/python-lock.cdx.json"
+```
+
+These unsigned inventories describe the five packaged npm workspaces and the locked Python SDK runtime. The npm graph may include optional platform dependencies. Inspect the exact assembled package files and platform images for release-level evidence. Record the inventory hashes alongside the archive hashes. [npm SBOM command](https://docs.npmjs.com/cli/v11/commands/npm-sbom/) [uv export](https://docs.astral.sh/uv/reference/cli/#uv-export)
+
+For a local Linux amd64 image check, use a fresh, clean checkout of the exact candidate and a new Buildx builder backed by the pinned BuildKit image. Use a private output directory outside the checkout and set aside a separate directory and builder for each independent rebuild.
+
+```sh
+: "${MEMORY_RELEASE_EVIDENCE:?Choose a private evidence directory}"
+: "${MEMORY_OCI_BUILDER:?Choose an unused local Buildx builder name}"
+(
+  set -eu
+  test -z "$(git status --porcelain)"
+  test ! -e "$MEMORY_RELEASE_EVIDENCE/Memory.oci.tar"
+  test ! -e "$MEMORY_RELEASE_EVIDENCE/Postgres.oci.tar"
+  source_epoch=$(git show -s --format=%ct HEAD)
+  docker buildx create --name "$MEMORY_OCI_BUILDER" --driver docker-container \
+    --driver-opt image=docker.io/moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+  trap 'docker buildx rm "$MEMORY_OCI_BUILDER"' 0
+  for image in Memory Postgres; do
+    docker buildx build --builder "$MEMORY_OCI_BUILDER" --no-cache --platform linux/amd64 \
+      --build-arg "SOURCE_DATE_EPOCH=$source_epoch" --tag "localhost/lucid-memory:audit-$image" \
+      --provenance=mode=min \
+      --attest type=sbom,generator=docker.io/docker/buildkit-syft-scanner@sha256:42f83d12c07dd51215962750b46707d4b3af5d96d2ff608bb8566e2d5fba9b2c \
+      --output "type=oci,dest=$MEMORY_RELEASE_EVIDENCE/$image.oci.tar,compression=gzip,rewrite-timestamp=true" \
+      --file "ops/$image.Dockerfile" .
+  done
+)
+```
+
+Use the same commit, committed build context, platform, builder and scanner versions, and exporter settings for both builds. The recipes discard build-time package-manager logs and the auxiliary loader cache. Keep the useful build diagnostics in the private build record. The PostgreSQL recipe ships a fresh filesystem layer without the inherited gosu executable. It carries the upstream packaging license and authors file under `/usr/share/doc/docker-library-postgres/`. Verify both files against the tracked [packaging notices](../THIRD_PARTY_NOTICES.md#postgresql-image). When updating the PostgreSQL base, recheck the pinned Debian helper and both entrypoint hashes, account context, volume behavior, and the final image's actual package and notice inventory for each target platform. The package inventory, primary loader cache and runtime logging settings remain part of the images. APT still uses live signed repositories. Record the resolved package inputs and scope any repeatability claim to the observed builds and inputs.
+
+Select the runnable platform manifest through each archive's `index.json`. Rehash both manifest and config, all compressed layers and the uncompressed layer diff IDs. Compare each image's two runnable digests. Record each complete archive's checksum separately. Verify the attestation manifest and layer digests, and check that the unsigned SPDX SBOM and SLSA provenance independently name that archive's exact runnable digest. Build-specific attestation timestamps and invocation data can make the complete archives differ even when the runnable image is identical. Verify signer identity and the final distribution's digest through the chosen attestation channel when publishing is authorized. [BuildKit reproducible build options](https://github.com/moby/buildkit/blob/v0.35.1/docs/build-repro.md) · [Docker build attestations](https://docs.docker.com/build/metadata/attestations/)
 
 ## CI provenance and reporting
 

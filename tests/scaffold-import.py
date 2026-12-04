@@ -35,6 +35,8 @@ module_path = Path(lucidnodes_memory.__file__)
 assert module_path.is_relative_to(Path(sys.prefix))
 assert module_path.with_name("py.typed").is_file()
 metadata = distribution("lucidnodes-memory").metadata
+assert metadata["Name"] == "lucidnodes-memory"
 assert metadata["Version"] == sys.argv[1]
+assert metadata["Summary"]
 assert metadata["Requires-Python"] == ">=3.12"
 assert metadata["License-Expression"] == "Apache-2.0"

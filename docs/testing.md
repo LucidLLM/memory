@@ -20,9 +20,123 @@ Use the smallest boundary needed to reproduce a failure. Test the reference depl
 
 Run `bash scripts/autodev-verify 0` at the repository root. Credential-free CI runs the latest cumulative gate, including these checks. The gate includes native Node tests over compiled workspace entries, TypeScript declaration resolution, pytest metadata and import checks, documentation links, source inventory and package inventories. The clean npm consumer installs all five local tarballs, checks the public and browser imports and compiles against their types. A clean Python environment installs the wheel built from the source distribution. The gate rejects missing or skipped unit suites and requires coverage for the runnable modules. Both import checks run outside the workspace without service credentials and check for network and lifecycle side effects during initialization.
 
-Node reports line and branch coverage for emitted JavaScript from runnable TypeScript workspace sources. Type-only declarations, the test harness, scripts and third-party packages are outside that inventory. The emitted JavaScript is the coverage target for TypeScript and TSX modules. Duplicate Vite production bundles in `web-dist/` and their JavaScript browser bootstraps are outside the Node coverage inventory. Their actual runtime paths are exercised by the Chromium acceptance suite. V8 counts executed top-level ranges as branches even when a module has no conditional logic. Python reports covered and total executable lines and branches for `lucidnodes_memory` and reports a separate total for the standalone example. Python tests, build tools and third-party modules are excluded. The CLI coverage comes from focused tests of export and offline verification behavior. The live CLI subprocess runs against the service from a clean wheel installation outside those coverage totals. `0/0` branches means there are no branch points.
+Node reports line and branch coverage for emitted JavaScript from runnable TypeScript workspace sources. Type-only declarations, the test harness, scripts and third-party packages are outside that inventory. The emitted JavaScript is the coverage target for TypeScript and TSX modules. Duplicate Vite production bundles in `web-dist/` and their JavaScript browser bootstraps are outside the Node coverage inventory. Their actual runtime paths are exercised by the Chromium acceptance suite. V8 counts executed top-level ranges as branches even when a module has no conditional logic. Python reports covered and total executable lines and branches for `lucidnodes_memory` and reports a separate total for the standalone example. Python tests, build tools and third-party modules are excluded. The CLI coverage comes from focused tests of scoped HTTP requests through the public SDK, explicit content display, export and offline verification. The live CLI subprocess runs against the service from a clean wheel installation outside those coverage totals. `0/0` branches means there are no branch points.
 
 The live PostgreSQL suite runs from Phase 1A. Phase 1B adds installed SDK and browser bundle checks. Phase 1C runs the browser journey through the real application host and service. Phase 1D adds the clean Compose and operational release gate. Requests for a later phase fail until its required suite is available.
+
+## Software quality checks
+
+The [QA runbook](quality-qa.md) maps the highest-risk behaviors to their live checks and describes disposable fixtures, keyboard acceptance, recovery and evidence capture.
+
+Run the fast contributor gate from the repository root.
+
+```sh
+bash scripts/autodev-verify quality
+```
+
+The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only PR workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
+
+For a behavior change, record the oldest supported caller or stored state, add a matching regression or acceptance check, and include the focused and cumulative results against the tested commit. Record coverage for changed executable code and name the test that proves each changed critical branch. Preserve first-failure evidence before retrying and record the reason for any exclusion and its compensating check.
+
+Use Node's native LCOV reporter for exact emitted line and branch counts alongside TAP. Use pytest coverage JSON for executable Python source counts. After the locked install and build, run from the repository root.
+
+```sh
+mkdir -p coverage
+LUCID_NODE_LCOV="$PWD/coverage/node-unit.lcov" npm test > coverage/node-unit.tap
+python3.12 scripts/check-test-report.py node coverage/node-unit.tap
+uv run --project packages/python --locked pytest -c packages/python/pyproject.toml \
+  packages/python/tests --junitxml=coverage/python-unit.xml --cov=lucidnodes_memory \
+  --cov=examples/python --cov-branch --cov-config=packages/python/pyproject.toml \
+  --cov-report=json:coverage/python-unit.json
+python3.12 scripts/check-test-report.py python coverage/python-unit.xml coverage/python-unit.json
+python3.12 -I scripts/check-package-coverage.py coverage/node-unit.lcov coverage/python-unit.json
+```
+
+The plain TypeScript CLI suite keeps the compiled child checks for exact stdout, stderr, exit and scoped dispatch. The same loopback recorder also calls the compiled main function directly in one process. That covers the paired command outcomes, local validation, UUID generation and exact safe diagnostic format without launching a child for each branch. Status and list retain their existing handling of surplus arguments.
+
+The gate checks every emitted workspace `.js` file and every Python coverage target against the native report inventories. It groups hits and denominators by workspace and compares exact ratios with the [dev13 baseline](../tests/fixtures/dev13-package-coverage.json). It reports the hit and total counts for each package. A new workspace has no prior ratio. The standalone Python example's type-checking imports are the existing exclusion. The gate rejects added Node coverage directives and Python line or branch exclusions. Record the specific reason and compensating evidence before changing those rules. Chromium bundles and installed consumers retain their separate acceptance evidence. For TypeScript edits, use source coordinates for changed lines and branches. The package check uses emitted-file coordinates for the comparable unit baseline.
+
+### Changed source coverage
+
+From a clean Git checkout of the candidate, pass the full SHA of the comparison ancestor. For a service change, include the disposable PostgreSQL checks.
+
+```sh
+bash scripts/autodev-verify changed BASE_SHA --live
+```
+
+Omit `--live` for changes covered entirely by the native unit suites. The read-only PR job checks the GitHub merge result against its verified first parent and enables the service suite. The command prints the base, tested commit and tree, then applies 95% changed-line and 90% changed-branch thresholds to exact counts for each language. Git selects candidate coordinates before archiving the exact candidate into scratch. Renames are treated as removals and new source. A deletion within a surviving file includes adjacent candidate lines and the surviving Python logical statement when available.
+
+The TypeScript check compiles source maps only in scratch and collects one Node coverage report from the selected suites. The TypeScript syntax tree identifies erased declarations and enclosing decisions. V8 LCOV reports one anchor per range. A source-mapped branch with an `undefined` coordinate contributes to the native summary and counts as uncovered whenever its file is measured. Emitted package coverage requires numeric coordinates. When a decision contains a changed line, record its owner, native anchors, expected counter counts and named checks in the [branch evidence fixture](../tests/fixtures/changed-coverage-branches.json). Bind the review to the file's SHA-256. Include the unchanged anchor when the body or a multiline condition changes. Missing source, counters or owner evidence and uncovered reviewed branches fail the check.
+
+When different comparisons select different owners in a file with the same SHA-256, use a `reviews` list under that digest. Give each review its own `owners`, `anchors` and `checks`. The verifier requires exactly one review for the selected owner set, then checks its spans and native counters. A missing or duplicate owner set fails the check. The React example has separate reviews for the dev13 and starter `main` comparisons.
+
+The reviewed demo CLI startup diagnostic pairs three separately named native subprocess cases. When pooled LCOV has no branch position for that exact decision, the verifier checks the byte-identical compiled program and source map and compares the native branch ranges from the observed children. Every arm needs a positive case and an opposite case with an explicit zero. The proof supplies owner evidence only. The existing LCOV rows, uncovered entries and thresholds still determine coverage. A positioned counter in that decision's span still requires the ordinary anchor review.
+
+For TypeScript files Git marks as added, the command also prints a diagnostic using every native branch row in each added file. Distinct rows on the same line each count. Zero and undefined-position rows are misses. An executable addition requires its native file report and selected line counters. The diagnostic reports the whole-file denominator while the official gate still requires the reviewed owner evidence and applies its thresholds to the measured changes.
+
+The same Node invocation produces a test identity report next to TAP and LCOV. The verifier binds it to the changed-source manifest and reconciles its totals with TAP. When the dashboard is added, its [context cancellation requirement](../tests/fixtures/changed-dashboard-context.json) requires one ordinary passing result for the exact test file and name. A file wrapper, nested result, skip, todo or expected failure cannot satisfy that requirement. This proves one behavior alongside the existing branch review.
+
+The full-file [canonical source review](../tests/fixtures/changed-coverage-branches.json) pairs the [contract test's literal v1 and v2 digests](../tests/contract.test.mjs) with PostgreSQL replay checks. The v2 assertion detects a missing domain or source reference. The live checks preserve old receipt field values across migration and verify that changing or removing the source on a fresh create conflicts on replay.
+
+The storage addition review binds all 15 owners to the exact source digest and native report. The missing-receipt control checks the defensive guard. The live service checks cover normal receipt arbitration and replay, current and retained reads, scoped pagination and search, guarded edits and content-free deletion.
+
+The full standalone configuration review binds all 11 owners to the source digest and retains the native catch counter. For a malformed PostgreSQL URL, the native configuration test verifies that the bounded error omits parser input and cause. The compiled `start`, `status` and `migrate` commands must exit 1 with only the fixed setting diagnostic on stderr. A scratch control rethrows the parser error and fails both diagnostic assertions. The live service fixture verifies startup and recovery with valid settings on disposable PostgreSQL 16.
+
+The full TypeScript SDK client review binds all 17 owners to the exact source digest. A failed generator returns a safe validation error before fetch. A supplied key still sends one exact create. Omitted and false explanation settings send the same ordinary search and reject an unsolicited explanation with a correlated response error. The same response succeeds after explicit opt-in. The whole-file diagnostic retains the positive native closing-brace row at line 23. The approved owner selection has one fewer row because the brace is outside all executable lines and owner spans.
+
+The full Node SDK constructor review covers seven owners. Native tests reject malformed base URLs with a fixed validation error that omits parser input and cause. A non-string value is refused before conversion to a string. Both checks observe zero fetch calls. The two scratch controls fail at the fixed-error and zero-coercion assertions. The existing valid-client and real loopback redirect cases exercise the working constructor.
+
+The browser SDK factory review covers eight owners. Native cases verify that non-string paths are rejected before their methods run. A throwing CSRF callback and invalid token values return fixed validation errors before fetch. Correcting the token source produces one exact same-origin scoped create with the CSRF header and no bearer header. Three scratch controls independently check the path, callback and token assertions.
+
+The full database review covers 18 owners across engine eligibility, migration ledgers, transaction cleanup and writable readiness. The native report retains the zero counter at the structural `finally` boundary on line 39 in the broad denominator. Earlier isolated V8 profiles located an unexecuted whitespace range there. The named native listener and release tests, mutation control and live PostgreSQL replay checks establish cleanup behavior. The dev13 comparison keeps its separate two-owner selection.
+
+The full React SDK review covers 29 owners. The native renderer checks the public missing-provider diagnostic, exact limit forwarding on a limit-only rerender and suppression of the superseded result. A raw failure from the current HostMemoryClient request produces the fixed network error. A typed cancellation renders cancelled with no error or items. Explicit disable and re-enable retries the same input once and restores results. After building, run `node --test --test-isolation=none tests/react-sdk.test.mjs`. Separate scratch controls exercise the provider guard, both limit behaviors, the safe error and typed cancellation.
+
+The full contract review covers 15 owners. Native `Add` validation preserves fractional numbers, both safe integer limits, and plain and null-prototype records. It rejects nonfinite and unsafe numbers, unsupported nested values, and non-JSON object prototypes. The TypeScript client sends zero requests for invalid metadata and sends one exact scoped create with the original key after correction. Four isolated controls fail at both the runtime contract and SDK dispatch assertions. The generated OpenAPI and JSON Schema are checked for drift.
+
+The `MemoryApiError` review maps the executed instance initializer to the explicit `kind` field. The locked compiler emits byte-identical JavaScript and declarations for the parameter property and the explicit field. Compare the named V8 initializer and both source maps to locate the old backward range and the corrected forward range. The full-file diagnostic retains all four native rows, and the dev13 review retains the newly selected field and constructor. Native tests check the Node and browser exports with default validation and correlated HTTP failures.
+
+The TypeScript transport review covers bounded timeout configuration, a callable fetch implementation, safe failures before headers, and cleanup of request timers and listeners. The native SDK tests compare retry eligibility for POST search and POST create, preserving exactly one request on each failure. They reject a successful response without a JSON media type before decoding. They stage a reentrant network interruption, cancellation while a completed response is being delivered, and a completed response that has reached its monotonic deadline before its timer runs. Nine isolated scratch controls reach the named assertions.
+
+The native demo startup tests run the compiled CLI in a child process and inherit the V8 coverage directory. They confirm exact loopback configuration, fixed diagnostics for invalid configuration and an occupied port, and a generic diagnostic when a synthetic dependency fails during start. A healthy child serves its real health endpoint against an owned loopback upstream. The driver verifies both public upstream requests and observes one SIGTERM, the stopped event and a clean exit. After building, run `node --test --test-name-pattern='^demo configuration |^compiled demo CLI ' tests/demo.test.mjs`.
+
+The full demo configuration review binds nine owners to its unchanged digest. The CLI tests exercise startup, ordinary shutdown and a [forced deadline on an incomplete create](quality-qa.md#demo-bff-deadline-on-an-incomplete-create). The demo fixture closes its own active socket, observes no upstream dispatch, and starts a fresh session after restart. The standalone service has a separate forced-exit status contract.
+
+The plain TypeScript CLI acceptance uses real compiled subprocesses and an owned loopback request recorder. Empty or unknown commands and malformed arguments to the argument-taking commands produce one exact usage diagnostic and send no requests. Missing settings and invalid SDK configuration produce their fixed JSON error envelopes. A synthetic dependency bootstrap error produces only the generic example diagnostic. After building, run `node --test tests/plain-cli.test.mjs`.
+
+The Python check measures executable source and outgoing arcs in touched logical statements, including multiline conditions. A standalone function-local annotation of a simple name without a value has no runtime statement in Python 3.12. The verifier recognizes that syntax and still requires native counters for executable statements on the same line. Name the tests that cover changed critical outcomes, including short-circuit operands that share a native branch coordinate. For removed source, migrations, and browser entry or style changes, add the source SHA-256, test path, acceptance assertion and fault control to the [integration evidence fixture](../tests/fixtures/changed-coverage-boundaries.json). Measure the named acceptance and fault controls in their owning gate. Missing evidence fails the source check. Real Chromium behavior and executable code in its bundle still need the browser gate. Review any syntax or instrumentation boundary together with compensating evidence.
+
+The live PostgreSQL fixture verifies the standalone HTTP v1 readiness method contract on one healthy listener. HEAD /ready returns a correlated, non-cacheable 404 with no body and zero PostgreSQL probes. GET /ready on the same listener returns ready JSON after its PostgreSQL probes complete. The [readiness QA procedure](quality-qa.md#readiness-request-methods) records the method-guard control.
+
+The same live fixture covers a malformed create receipt between the service and BFF. It validates the committed service receipt before replacing its creation timestamp for one response. The BFF sends a safe correlated 503 without automatic replay. An identical explicit retry returns the exact receipt, and SQL shows one linked memory and receipt before and afterward. See the [malformed receipt QA procedure](quality-qa.md#malformed-upstream-create-receipt).
+
+The standalone service also exercises forced drain with an incomplete create in the [live PostgreSQL suite](#service-and-postgresql-tests). The client receives HTTP 100 Continue and sends valid JSON with one advertised whitespace byte withheld. One SIGTERM closes the active socket before the hard limit and produces exit status 1. The request leaves no scoped record or receipt before or after restart. The [forced shutdown QA procedure](quality-qa.md#forced-shutdown-with-an-incomplete-create) includes the opposing exit-status control. The separate graceful test proves HTTP 201 and durable same-key replay.
+
+### Bounded mutation checks
+
+Run from a clean Git checkout with the development toolchain.
+
+```sh
+bash scripts/autodev-verify mutation
+bash scripts/autodev-verify mutation typescript
+bash scripts/autodev-verify mutation python
+```
+
+The full gate reports seven scopes for the same candidate and tree. The TypeScript selection uses a locked workspace build and requires local Docker and PostgreSQL 16 for guarded writes and writable readiness. Cursor and focus checks run in the native Node runner. The Python selection uses the locked SDK development environment and public sync and async clients with `MockTransport`. It needs no Docker or Chromium.
+
+| Scope | Variants | Evidence required for a kill |
+| --- | ---: | --- |
+| TypeScript guarded writes | 2 | The named live HTTP assertion and exact SQLSTATE status inversion |
+| TypeScript writable PostgreSQL readiness | 1 | The named readiness status assertion after observing read-only sessions with valid runtime grants |
+| TypeScript checkout connection errors | 4 | Named assertions for repeated errors, listener cleanup and early detachment before commit acknowledgement |
+| TypeScript cursor characters | 3 | Exact malformed case IDs in both request and response assertions, with the unrelated error-response test passing |
+| TypeScript dashboard focus helper | 6 | The named ownership or destination assertion in the native focus test |
+| Python wire correlation and read retries | 6 | The exact selected request and retry cases and their assertion messages in JUnit |
+| Python cursor characters | 3 | The exact affected request or response cases in JUnit, with opaque punctuation preserved |
+
+Every scope requires a passing pristine suite and native source coverage at the mutation sites. Each variant changes one source anchor in the isolated copy. The runner checks that TypeScript changes the compiled target and restores its JavaScript, source map and declarations after each variant. Python uses fresh bytecode paths. The runner restores the source after each variant and verifies cleanup of each live test process group and its owned database.
+
+Keep the candidate SHA and tree, runtime versions, sanitized `Mutation result` JSON and exit code. The JSON reports killed, survived, uncovered, equivalent, timeout and error counts. Divide killed by killed plus survived plus uncovered. Require at least 90% for each scope, with no critical survivors, tool errors or timeouts. All 25 variants have exact distinguishing assertions. There are no equivalence exclusions. Expand or rotate the scope when critical behavior changes.
 
 ## Shared fixtures and parity
 
@@ -43,11 +157,51 @@ Place language-neutral fixtures in `tests/fixtures/contracts`. Pin synthetic ide
 
 Verify both languages send the same wire shape for equivalent public method inputs. Include optional field omission, unsupported fields under the API rules, invalid request encodings where applicable, Unicode, an empty result, unexpected response content type and request cancellation. Run error fixtures at least once through each language's public import. Commit fixture values safe for public distribution.
 
+The versioned [Unicode matrix](../tests/fixtures/contracts/unicode-v1.json) constructs exact boundary sizes for one-, two-, three- and four-byte scalars and includes named literal cases. Run `node --test tests/unicode.test.mjs` after the workspace build and use `uv run --project packages/python --locked pytest packages/python/tests/test_unicode.py` for both Python facades. Accepted values must arrive unchanged in the decoded request. Invalid values must fail before transport, and malformed response cursors must fail during decoding. Cursor and error-envelope length cases count Unicode code points. Memory fields and metadata filters use their documented UTF-8 byte bounds.
+
 ## Service and PostgreSQL tests
+
+The [server startup and request guard checks](quality-qa.md#server-startup-and-request-guards) exercise operator configuration before database access, native error adaptation and the oldest HTTP caller's omitted page limit. The live fixture checks safe 400 responses for a missing query value and absent JSON, the exact ordered PostgreSQL continuation, and removal of all seeded rows.
+
+The [standalone command matrix](quality-qa.md#standalone-cli-command-matrix) calls the compiled CLI in one child process against owned PostgreSQL 16 databases. It verifies the unmigrated and ready states, repeated migration, incompatible storage, occupied bind and clean single-signal shutdown. Native adapter checks cover listener and pool failures, repeated stop, deadline boundaries and fixed diagnostics.
 
 Run `bash scripts/autodev-verify 1A` from the repository root to run the workspace checks, independently validate generated contracts and exercise the compiled HTTP service through a real PostgreSQL 16 instance. Use a local Docker daemon. The verifier selects the user's rootless socket or the system socket and the harness owns the disposable database, generated credentials and loopback port. It does not use environment database URLs.
 
 For a focused run after building, set `LUCID_TEST_DOCKER_SOCKET` to the local Unix socket path and run `npm run test:demo:db`. The startup, migration, restart and outage scenarios are in the same live suite. Node reports line and branch coverage for the compiled workspace, and reports the live suite's exercised code and acceptance groups separately.
+
+The [native engine eligibility tests](../tests/transaction.test.mjs) use query doubles for the PostgreSQL 16 UTF-8 version boundaries, PostgreSQL 15 and 17, LATIN1 and a missing engine result. Status issues one probe for the unsupported engines and for a supported database with no migration ledger. Migration rejects unsupported results, rolls back and releases the client without attempting an advisory lock, schema write or ledger operation. The live PostgreSQL 16 fixture checks that a rejected LATIN1 migration leaves no application schema and that the UTF-8 database reaches readiness after migration.
+
+For an eligible engine, the native status test checks the ordered migration ledger and runtime read probes. Invalid ledger rows are incompatible, a valid partial ledger is unmigrated and a read-only session is unavailable. A current ledger and writable session must pass both schema read probes before status reports ready.
+
+The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.
+
+The checksum rejection case starts with the correct stored revision-1 version and a different checksum. Migration rolls back directly after reading the ledger and releases its client. The focused control omits only the checksum comparison and fails when the first pending SQL reaches the fixture. The live revision-1 database fixture checks that both status and migration reject the mismatch, the ledger and rows are unchanged and the revision-2 column remains absent. It then restores the original fixture checksum and checks normal upgrade and receipt replay.
+
+The native transaction cases hold the `COMMIT` acknowledgement pending and deliver a connection error before the transaction resumes. An acknowledged commit returns the original work result without rollback. A rejected acknowledgement preserves the original error and attempts one rollback. Both discard the connection and preserve the caller's error listener. A scratch control detaches only the transaction listener before `COMMIT` and fails both discard assertions. The live tests separately check replay after a lost HTTP response and recovery from a PostgreSQL backend loss before commit.
+
+The guarded-write lock-timeout regression holds a synthetic row from a separate PostgreSQL transaction and waits for the restarted standalone HTTP service to return a generic, correlated `503 unavailable`. The saved revision and retained predecessor survive the failed write. The same guard succeeds after release and retains the pre-edit record. An injected different PostgreSQL error in the same SQLSTATE class still produces a generic `500 internal_error`.
+
+The concurrent create regression waits for two PostgreSQL connections to contend for the same key with different payloads. The committed winner and conflict can arrive in either order. Verify one scoped memory joined to its original receipt, then check the original replay and the losing conflict again after restart.
+
+The native storage test makes both the receipt insert and its scoped reread return empty results. The store rejects the inconsistent result, rolls back without inserting a memory or committing, and releases the connection. The scratch control returns an ordinary conflict for the empty reread and fails the named rejection assertion. The live fixture separately verifies normal receipt arbitration and exact replay.
+
+The graceful shutdown regression uses the standalone HTTP v1 process and a receipt advisory lock on a dedicated synthetic create. It proves the receipt INSERT is waiting in PostgreSQL, sends one SIGTERM, observes the shutdown event and releases the barrier within the 2.5-second lock timeout. The accepted request must return HTTP 201 and the process must exit cleanly within five seconds. Before any retry, the test checks the same scoped record and receipt in PostgreSQL. After restart it reads that record and replays its original receipt with the same key, then checks there is still one linked pair. E12 requires the named result. See [graceful shutdown and replay](quality-qa.md#graceful-shutdown-and-replay) for the deliberate controls.
+
+The bearer rotation check runs at the end of the standalone suite. On the same PostgreSQL database and cursor-signing secret, it restarts with one replacement bearer, rejects the retired one, and proves exact record, receipt and cursor continuity with redacted diagnostics. See [bearer rotation across restart](quality-qa.md#bearer-rotation-across-restart) for the focused command and deliberate control.
+
+The writable-readiness regression uses the same PostgreSQL 16 database and restricted role with the required grants in both modes. A connection-local setting makes the standalone service's transactions read-only. The process stays live while readiness and memory operations return a generic correlated `503 unavailable`. The CLI status reports `unavailable`, and the synthetic scope has no record or receipt. Reconnecting with a writable session restores readiness. The same key creates one linked record and content-free receipt and subsequent replay returns that receipt. E12 also requires this named result. See [writable PostgreSQL readiness](quality-qa.md#writable-postgresql-readiness).
+
+The interrupted-create regression waits for the standalone HTTP v1 service to stage a synthetic receipt and memory row in one PostgreSQL 16 transaction. The fixture ends the single blocked connection. The original request must return a generic correlated `503 unavailable`, the same process must stay healthy and ready, and both staged rows must roll back. Retry with the original key must return one content-free receipt and one linked record, and replay must return the same receipt. E12 requires the named result. The [checkout tests](../tests/transaction.test.mjs) cover repeated client errors, successful commit, ordinary rollback and failed rollback. The [QA runbook](quality-qa.md#database-connection-loss-during-create) describes the live regression and its controls.
+
+The guarded edit and delete regression runs both commit orders on separate fixture records with retained text. PostgreSQL must show the first HTTP write holding the row and the second blocked by it before the test releases the barrier. An edit that wins returns the updated record and a new revision. An edit that waits behind a delete returns `404 not_found`. Both orders leave one scrubbed tombstone and the original create receipt. E12 requires both named outcomes.
+
+The Unicode persistence check creates under two exactly distinct but canonically equivalent user identifiers. It uses the same create key in each scope, checks distinct records, and rejects a changed text normalization under either original key. Both scopes read the original exact text, metadata keys and receipts after restart. E12 requires this named outcome.
+
+The pagination fixture fixes three millisecond timestamps and orders synthetic UUIDs across those timestamps. A full traversal checks exact IDs and creation times, excludes a deleted item and foreign scopes, and requires a null cursor on a full terminal page. An opaque cursor still continues at the same position after its anchor is deleted and the service restarts. Resuming with a different page size returns the same remaining sequence.
+
+The native cursor contract checks the exact internal v1 record position and millisecond timestamp. Unsupported versions, wrong internal scope bindings and malformed or invalid data yield no position. The public codec checks authenticity before consulting scope, and the installed server keeps the parser internal. The live PostgreSQL fixture uses cursors issued by the service to verify scope boundaries, timestamp order and continuation across restart.
+
+The guarded-delete regression uses a transaction-local stepped clock to prove that one sample populates both stored timestamps. Repeated deletion preserves the first timestamp, including when an older tombstone contains a split pair. The real HTTP overlap also holds a guarded edit with a later stored update time, then verifies that the waiting delete includes the latest committed time in the content-free tombstone.
 
 Use an isolated PostgreSQL 16 database for tests that create, migrate or remove data. The harness must reject database destinations that fail its explicit disposable-database checks and keep fixture identities unique. Use a fresh test database or schema for each parallel suite when the safety and isolation rules allow it. Retain only synthetic values in CI snapshots and logs.
 
@@ -61,17 +215,100 @@ Use an isolated PostgreSQL 16 database for tests that create, migrate or remove 
 
 Use simple fixture terms and a documented text-search configuration so tests do not depend on stemming, locale or a changing provider. Record search query plan and timing only alongside corpus size, configuration and hardware when collecting local benchmark evidence.
 
+## Executable Gherkin
+
+Run the [service feature](../tests/acceptance/service.feature) after the locked npm install and workspace build. Use Node 24 and a local Docker Unix socket. Set `LUCID_TEST_DOCKER_SOCKET` to `/run/user/<uid>/docker.sock` for rootless Docker or `/var/run/docker.sock` for system Docker.
+
+```sh
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+npm run build
+npm run test:acceptance:strict
+npm run test:acceptance:service
+```
+
+The root lockfile pins Cucumber.js. The runner executes scenarios serially with zero retries and publishing disabled. It checks the expected scenario and step counts and requires every step and fixture hook to pass. The strict control command checks that undefined, pending and ambiguous steps, an empty selection, a step-free scenario and a skipped hook each produce exit 1. The service command expects five scenarios and 25 passing steps.
+
+The service scenarios share the native suite's disposable PostgreSQL 16 and service lifecycle. Cross-workspace searches and competing writes use the live scoped HTTP listener. The replay scenario restarts the compiled CLI against the retained fixture database. The deletion scenarios verify the public read and recall outcomes, the original create receipt and content-free tombstones.
+
+Run `npm run test:acceptance:scope` with the same local Docker socket to check the scope assertion itself. Each control first obtains authorized live search responses. It then substitutes one fixture observation with a single valid result from either another user or another workspace. Each child must reject the same ownership step with exit 1, finish all five scenarios, and remove its own database. The outer command passes only when both rejections match. The normal service command runs without substitutions.
+
+The [browser feature](../tests/acceptance/browser.feature) shares the native Chromium and BFF harness over a disposable Memory service. Use the same Docker socket setting and build the demo assets after building the workspace. Install the locked Chromium or set `CHROME_BIN` to an absolute executable path for a compatible local browser.
+
+```sh
+npm run build:web --workspace demo/frontend
+node node_modules/playwright-core/cli.js install chromium --only-shell
+npm run test:acceptance:browser
+```
+
+The browser command expects one scenario and five passing steps. Reusing previous text changes the focused edit field and sends no write. An independent authenticated browser context reads the unchanged record and predecessor. Explicit Save sends one guarded text edit. The visible record updates, the persisted revision advances, and the predecessor clears when retention was left unchecked. The runner reports aggregate outcomes and numeric failure locations. See the [risk checklist](quality-qa.md#risk-checklist).
+
+The scenario uses the keyboard to show the retained version, traverse to and from its reuse button, prepare the draft, and explicitly save. The native browser gate also checks visible focus during read recovery and deletion. A source-mapped [React test](../tests/integration/dashboard-focus.test.mjs) covers the handler outcomes with controlled responses. Run it after the workspace build with `node --test tests/integration/dashboard-focus.test.mjs`. The changed-source gate runs it alongside the existing Node suite.
+
 ## Installed SDK acceptance
 
-Run `bash scripts/autodev-verify 1B` from the repository root. It preserves the workspace and PostgreSQL gates. TypeScript and Python public methods consume the same [wire fixtures](../tests/fixtures/contracts/sdk-http.json). Local HTTP receivers test redirect containment and deadlines with slow response bodies. React tests exercise query and session changes and ignored cancellation without a browser.
+Run `bash scripts/autodev-verify 1B` from the repository root. It preserves the workspace and PostgreSQL gates. TypeScript and Python public methods consume the same [wire fixtures](../tests/fixtures/contracts/sdk-http.json). Local HTTP receivers test redirect containment and deadlines with slow response bodies. A controlled TypeScript response stream fails after validated headers to check safe HTTP correlation and retry eligibility for reads and writes. React tests exercise query and session changes and ignored cancellation without a browser.
 
 The gate installs the client and contracts tarballs without React or PostgreSQL packages, builds a browser bundle from separately installed browser and React exports, and installs the wheel and source distribution into separate Python environments with runtime dependencies from the lockfile. Installed Node and Python processes share the same live service and verify matching record IDs in both directions, scoped denial, pagination, replay and deletion. Unit coverage includes the SDK code. Live workspace coverage excludes the separately installed artifact paths.
 
+After the workspace build, run `node --test tests/plain-cli.test.mjs`. The test launches the compiled TypeScript example as a child process against a disposable loopback service. It checks the scoped wire requests, supplied and generated create keys, the ID-only `get` and explicit `show` outputs, and safe stderr on correlated errors. The installed CLI checks exercise persistence against PostgreSQL.
+
+For ordered continuation, the installed TypeScript client obtains a one-item page and the installed Python wheel continues it with a two-item page. Its cursor then goes to both the Python source distribution and the TypeScript client. Each must return the same two terminal positions and a null cursor. Worker pipes carry the opaque tokens privately. E12 requires the separate HTTP and installed pagination results. The [QA runbook](quality-qa.md#deterministic-pagination) describes the SQL and terminal-page controls.
+
 ## Demo and browser checks
+
+The [superseded session refresh cases](quality-qa.md#superseded-dashboard-session-refresh) check that a failed or malformed old GET cannot clear a newer identity, record or unsaved draft. The deferred native transport delivers these replies after cancellation.
+
+The [BFF session expiry and response checks](quality-qa.md#demo-bff-session-expiry-and-response-handling) cover a normal request whose issued session crosses its deadline during body reading, the exact 256-session cap and the safe response adapter. The native fixture verifies no upstream dispatch on refusal. The separate Chromium journey verifies the live host and persisted behavior.
+
+The [session deadline and retained-history checks](quality-qa.md#dashboard-session-deadline-and-retained-history) exercise a stalled bootstrap, explicit refresh, a normal signed-out result and an already-revoked sign-out. They also check empty history, a blocked copy into a dirty draft and context deselection. The native fixture checks each scoped request and verifies these actions send no memory write.
+
+The [same-scope refresh regression](quality-qa.md#repeated-refresh-in-one-dashboard-scope) exercises deferred older successes and session refusals in the native dashboard. The headed suite holds a real older list response through another refresh, then checks visible draft and list state and the exact PostgreSQL-backed record before and afterward.
 
 Run `bash scripts/autodev-verify 1C` from the repository root. It builds the Vite assets, verifies the BFF ingress and session policy, and runs the production dashboard and independent React example in Chrome or Chromium. The browser uses the exact Vite origin and reaches the actual Express BFF, Memory process and disposable PostgreSQL database. The gate runs the shipped Node and Python examples in clean SDK installs.
 
+The native Node suite also mounts the compiled React example with the public browser SDK and staged synthetic HTTP responses. It checks session loading and recovery, same-key save retry, the active identity's search results, and cancellation on unmount. Chromium acceptance verifies the built bundle, live host and persisted records.
+
+After the workspace build, run `node --test tests/integration/dashboard-save.test.mjs` to exercise the compiled dashboard through the same browser SDK. The native cases check that drafting and invalid inputs send no create, pending submissions stay locked, and a failed scoped confirmation read after HTTP 201 preserves all fields. An explicit retry sends the original payload and key. Changing text, metadata or the source reference creates a new key. The fast and E12 gates run these cases separately from the unit suite used for the dev13 package comparison. The changed-source gate measures them alongside the dashboard focus integration.
+
+The Chromium gate drops one genuine committed create response, then returns a correlated 503 for the first scoped confirmation read after an explicit replay receives HTTP 201. It verifies the visible warning and preserved draft during both failures. An explicit retry confirms the original record through the live BFF and clears the draft. PostgreSQL checks prove that the uncertainty and retries leave one linked row and one receipt with their original identities.
+
+The same native dashboard suite checks retained-text edits. Preparing the draft sends no write. A re-read that finds a changed current revision or an absent or changed predecessor hides the previous version and leaves the draft intact. The test checks that a current-revision mismatch requires **Review latest** and that an unavailable predecessor requires a fresh history read before reuse. It also checks that a stale guarded PATCH blocks another Save. **Review latest** reads the scoped record and preserves the draft. A changed revision clears the stale retention choice. A separate synthetic history-read failure checks that review of the same saved revision preserves the retention choice. Only a later explicit Save sends the draft text and the reviewed revision. Older records without a revision remain viewable with edits disabled. Chromium observes the refusal, the correlated 409 and the review GET through the live BFF. A second browser context reads the record and predecessor before and after review, then verifies the same record after Save.
+
+The dashboard tests also hold a POST selecting an identity through teardown, verify its abort before delivering a late response, and confirm there is no memory request. A simulated transport failure before response headers leaves the stored list and draft visible, shows a fixed read error without a request ID, and waits for an explicit retry. Direct native calls to the disabled identity and approval callbacks verify that pending or tokenless operations cannot start another action. Duplicate approval and a fourth selection leave the original three IDs intact without another request.
+
+The guarded edit expiry case stages one scoped PATCH, verifies identity controls are disabled while it is pending, then receives a correlated `401 session_required`. The workspace and draft clear and sign-in becomes available without a retry. Chromium requests previous-version retention in the refused PATCH, verifies the exact stored record and history through a separate authorized context, and opens the saved text after explicit sign-in.
+
+The native dashboard suite holds a scoped list read while switching identities. It verifies that the old request aborts before either response settles, and that a late response cannot restore the old record or draft. A correlated session expiry clears the workspace until an explicit sign-in provides a valid session. Chromium checks the actual 401 and verifies that the original record is still stored after signing in again.
+
+The session refresh expiry case holds a session GET while the signed-in workspace still contains a draft and approvals. A separate scoped list returns `401 session_required` and aborts the refresh. The native fixture delivers and parses the old success after abort and checks that it produces no workspace or new read. Chromium revokes the subject session through the live BFF before its list request, releases the older refresh reply, and independently compares the saved record across expiry and sign-in.
+
+The cold dashboard session check stages a 503 before the first session resolves. It verifies safe guidance, no scoped request or automatic retry, and a clean workspace loaded only after explicit **Refresh session**. Chromium controls the initial 503 on reload and recovers through the live BFF. A separate case holds the ordinary record-detail GET during an identity switch. Native tests verify cancellation before release and both test layers verify that the old record and draft stay hidden after release. Chromium also verifies the old record is unavailable in the new scope and can still be read after switching back.
+
+During context assembly, a session-expiry 401 takes precedence over a 503 on an earlier approved read. Native coverage also delivers a healthy approved record while the 503 is held and checks that no partial preview appears. Chromium delivers a real BFF 401 before releasing the controlled 503. It checks that the workspace clears without another request and that a separate session reads the same persisted records. Explicit sign-in opens a workspace with empty selections and draft.
+
+Reopening a clean card after another session edits the record clears the prior preview and withdraws only that record's old approval. The native test checks the exact scoped reads, an unrelated approval, and a new draft that stays editable through reapproval. Chromium reopens the exact record saved by the other session and compares the persisted revision before and after reapproval. The preview shows the committed text. Only explicit Save sends the draft with the reopened revision guard.
+
+Opening a missing approved record withdraws its approval and clears the assembled preview while preserving another record's edit. A fresh dirty record keeps its draft when reselected. Reselecting that record after it becomes stale performs the scoped review GET and displays the latest saved text with the same draft. Chromium verifies the actual deletion, the detail 404 and the persisted revision through a separate session.
+
+Multiline metadata paste and drop preserve the field value, show the single-line warning and block recall even when the form handles submission directly. The native renderer separately exercises an accepted single-line paste and both CR and LF drop input. Chromium verifies the canceled transfers, the exact scoped search after correction and the unchanged saved record. An empty filter value remains an exact empty-string match.
+
+The native recall case checks the trimmed query, exact source reference, UTC date, empty metadata string and opt-in explanation in the scoped request. A new submission aborts the previous search and keeps a late record and its explanation out of the current result. A correlated read failure preserves the form for an explicit retry. Chromium searches while the disposable Memory service is stopped, observes the warning and request ID, and verifies that retry after restart recalls the same persisted record and displays its explanation.
+
+A separate native recall case delivers a correlated `401 session_required` to the current scoped search after a prior search displayed a record and explanation. It checks that the workspace and unsaved draft are cleared, no request follows expiry automatically, and explicit sign-in restores a clean workspace. Chromium observes the same 401 from the restarted BFF in a separate signed-in context and reads the original stored record after signing in again.
+
+The native dashboard detail cases independently vary the optional source reference and stored metadata. The scoped detail read shows the record ID, a literal source reference when supplied, and stored metadata as plain JSON when it has keys. Separate history cases keep the same predecessor present and vary only its metadata. The history panel shows its own JSON when populated and preserves the current metadata and draft in both cases.
+
 For a focused browser run after building both applications, set `CHROME_BIN` to an absolute Chrome or Chromium binary path and run `npm run test:demo:ui`. With no override, install the locked browser with `node node_modules/playwright-core/cli.js install chromium --only-shell` when running this focused command. The cumulative verifier can install that browser itself. The test uses disposable browser profiles and separate contexts. See the [walkthrough](demo.md#walkthrough) for a manual check.
+
+`npm run test:demo` verifies the BFF response to an upstream page containing an authorized row and a foreign row. The BFF sends a generic, locally correlated `503 unavailable` for the entire page. The response and request log omit both rows' private values and the cursor. The same session reads an authorized page on retry.
+
+The loopback BFF suite also checks exact session scope on record and predecessor reads, including an empty predecessor and a malformed upstream reply. It checks the generic correlated response and bounded logs, then verifies recovery through the same session. An edit conflict preserves its safe correlation. An explicit retry forwards the reviewed revision, text, metadata and retention setting using the public SDK. The live Chromium suite separately reads the persisted record after Save.
+
+The same native suite separates the demo health summary from the session-protected SDK health and readiness endpoints. A real loopback upstream keeps liveness healthy through a readiness outage, then recovers. The suite checks the locally correlated summary, the safe readiness error on the alias, and the exact credential-free upstream probes. Absent sign-out, a missing create key, unsupported media and invalid JSON send zero SDK requests. A corrected scoped search forwards its exact limit, source reference, creation cutoff and metadata filter. A metadata-only PATCH forwards explicit `retain_previous: false` with text and revision omitted. The SDK forwarding fixtures check the wire and response. The live Chromium suite provides the separate persisted edit evidence.
+
+On a local graphical session, install the full pinned Chromium with `node node_modules/playwright-core/cli.js install chromium` and run `LUCID_TEST_HEADFUL=1 npm run test:demo:ui` for the same automated assertions in a visible window. The [manual QA runbook](quality-qa.md#manual-keyboard-and-recovery) describes what to observe in a separate manual pass.
+
+The create-replay journey drops the browser response after the real BFF confirms the original write. Before retrying, recall the saved record while the draft and identity remain active. Explicit Save must send the same key and return the same receipt. The browser checks the visible record and the fixture queries PostgreSQL to count the scoped row and receipt before and after retry. E12 requires both replay acceptance groups.
 
 | Browser or host scenario | Assertion |
 | --- | --- |
@@ -87,9 +324,38 @@ Host mapping tests can use synthetic upstream responses to trigger errors. Run a
 
 ## Compose and release checks
 
+E12 also exercises failed restore rollback and retry. The disposable restored target uses the current schema-revision-4 archive generated by the existing Compose fixture. PostgreSQL rejects a post-data Memory index after the migrator can see archived memory rows and receipts. The verifier requires the fixed diagnostic, checks that the entire schema is absent and confirms that the source service is still ready. It removes the fault fixture and restores the same checksummed bytes. The existing grant, migration ledger, scoped HTTP, receipt and tombstone checks run before the terminal acceptance marker. The E12 report requires the fault and recovery markers once and in order.
+
+E12 also rejects one synthetic HTTP create through a temporary database constraint. The rejection returns a generic correlated error and leaves no memory or receipt. The test reads both database log streams privately and checks for the named error and absence of row values and credentials. After the constraint is removed, retry creates one record and receipt. The exact receipt replays after database recreation on the retained volume. The E12 report requires one exact diagnostic redaction result.
+
+The Compose fixture also checks the runtime role's status before migration, before runtime grants, and after readiness. Its post-backup deletion drill creates and edits a synthetic record before the dump, deletes it on the source afterward, and confirms that the isolated restore still contains the archived record and predecessor. It reapplies the scoped deletion, then verifies HTTP absence, persisted scrubbing and an unchanged replay receipt on both databases.
+
+Run the focused Compose fixture without staging release archives using the local Docker Unix socket.
+
+```sh
+socket="/run/user/$(id -u)/docker.sock"
+if [ ! -S "$socket" ]; then socket=/var/run/docker.sock; fi
+node tests/integration/compose-release.mjs "$socket" --verify-restore-rollback
+```
+
+Earlier release phases use the historical restore path. The non-publishing PR suite runs the native unit and report controls. Run E12 for the real Compose faults and recovery. See the QA runbook for [transactional restore](quality-qa.md#transactional-restore-recovery) and [PostgreSQL diagnostic redaction](quality-qa.md#postgresql-diagnostic-redaction).
+
 Run `bash scripts/autodev-verify 1D` to retain all prior suites and run the [Compose install and recovery procedure](operations.md#local-compose-install) against two isolated projects. The operational check builds the pinned image without a build cache, verifies loopback exposure and migration readiness, and stops and recreates the service and database on the retained volume. It restores a checksummed PostgreSQL dump into an independent fresh project. The live checks compare scoped reads, search and original replay receipts. Database assertions confirm schema compatibility and content-free tombstones. The script reports observations and checksums from synthetic fixtures. JavaScript harness code, image layers and PostgreSQL SQL are outside the TypeScript and Python coverage counts. The same compiled service and SDK paths already report coverage in the earlier gates.
 
 The gate stages the seven archives exercised by the clean consumers after all checks finish. See [release and distribution](releasing.md#prerelease-verification).
+
+
+### Earlier-image rollback drill
+
+Run the independent deep check from a clean Git checkout with the pinned earlier commit in its history. Use Node.js 24, Python 3.12, uv and a local Docker Compose daemon.
+
+```sh
+bash scripts/autodev-verify rollback
+```
+
+The verifier checks the exact schema-1 rollback witness `9cf08dd536e08c1913afe16b90e1b0cae9140b9e` and builds both images from verified Git archives. The old service uses schema 1 and unguarded HTTP v1 calls. The candidate upgrades the original database to revision 4 and records a new fixture write. The historical image refuses the upgraded ledger. It becomes ready after restoring the original checksum-verified archive into a separate PostgreSQL 16 project. The drill checks actual image IDs, source readiness, scoped record identity, edited content, create receipts and scrubbed deletion, and verifies that the post-backup write stays on the upgrade.
+
+The command uses only its own projects and scratch data. It rejects a checkout missing the pinned object before using Docker. It is separate from the short pull request path. See the [QA runbook](quality-qa.md#earlier-image-rollback) for expected outcomes and evidence.
 
 ## E01 source reference acceptance
 
@@ -133,6 +399,7 @@ Run `bash scripts/autodev-verify E05` from the repository root. It retains 1D an
 - Prove that the fourth approval is disabled, that the three unique approvals keep selection order, and that removing one frees a slot. Assembly requests only the approved IDs in the active scope. A pending read keeps the entire output hidden.
 - Verify literal committed text and IDs in the preview. Exercise a draft, source reference, metadata and retained prior text in the fixture. Changed or deleted records, service outage and a delayed response from a previous identity produce no assembled output.
 - Reapprove an inspected current revision and retry an unavailable assembly after service recovery. Confirm own edits and deletes clear the preview. The baseline Compose backup and restore checks still run. Context is a browser view without a storage migration or a separate restore path.
+- The [native dashboard tests](../tests/integration/dashboard-save.test.mjs) settle replies in reverse order and verify that a changed revision, missing record, wrong returned record ID or correlated read failure withholds the entire preview. Chromium checks the displayed IDs and text and reads the persisted source and metadata in a separate session.
 
 ## E06 lexical explanation acceptance
 

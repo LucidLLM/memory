@@ -138,5 +138,14 @@ elif sys.argv[1] == "verify-delete":
         assert client.search(user_id=USER, query=PYTHON_TEXT).items == []
         assert_absent(client, python_id)
     print(json.dumps({"node_id": NODE_ID, "python_id": python_id}))
+elif sys.argv[1] == "page":
+    options = json.load(sys.stdin)
+    with sdk.MemoryClient(**SETTINGS) as client:
+        page = client.list(user_id=options["userId"], limit=options["limit"], cursor=options["cursor"])
+    print(json.dumps({
+        "items": [[item.id, item.created_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")]
+                  for item in page.items],
+        "next_cursor": page.next_cursor,
+    }))
 else:
     raise SystemExit("Unknown installed SDK exercise.")

@@ -1,14 +1,29 @@
-# Self-hosted preview evidence
+# Commercial readiness
 
-This page records historical recovery observations for the self-hosted preview. See [operations](operations.md) for current installation and backup procedures.
+The verified source baseline supports a self-hosted HTTP v1 service on a private network, using PostgreSQL 16, explicit schema migrations and separate migration and runtime identities. The tested tools and package boundaries are in [development](development.md) and [release and distribution](releasing.md). A readiness result applies to the exact source and environment that produced it.
+
+## Supported operator profile
+
+| Area | Verified profile |
+| --- | --- |
+| Service and TypeScript SDK | Node.js 24. Source builds use npm and the checked-in workspace lockfile. |
+| Python SDK | Python 3.12. Install the wheel or source distribution in a separate environment. |
+| Database | PostgreSQL 16 with UTF-8 and writable runtime sessions. Use a dedicated database and separate migration and runtime roles. |
+| HTTP and schema | HTTP v1. Schema revision 4 is required for readiness. Intact revision 1 through 3 ledgers can be upgraded with an explicit migration. |
+| Local installation | Linux source build and the pinned service and PostgreSQL images in the [Compose install](operations.md#local-compose-install). The independent local walkthrough used Docker Engine 29.10.1 and Compose v5.8.1. |
+| Network | Standalone HTTP on loopback or a private application network, with PostgreSQL private. The shipped Compose file publishes only the service on loopback. |
+| Caller identity | The standalone service maps one startup bearer to one workspace. The trusted host authenticates end users and selects each authorized `user_id`. |
+
+The [operator guide](operations.md#network-and-observability) assigns HTTPS termination, access, size and rate controls to the operator's ingress. Both SDKs require HTTPS for endpoints beyond loopback, including private DNS names. Validate any externally reachable ingress or high-availability setup in its own deployment. See [first release boundaries](limitations.md#first-release-boundaries) for other product limits.
+
+Use the [testing guide](testing.md) to verify the current build. Follow [getting started](getting-started.md) to check both installed SDKs.
 
 ## Recovery and workload
 
-- Built the earlier schema 1 service from the earlier Phase 1D source. On PostgreSQL 16.16, it wrote and read scoped synthetic records and recorded a create receipt for a deleted record. With the service stopped, the pre-upgrade archive took 0.35 seconds and occupied 7,706 bytes.
-- Ran the explicit schema 1 to 4 upgrade and grants using dev13. Migration, startup and scoped verification took 5.94 seconds, measured after the candidate image build and initial status check. Live IDs, timestamps, text, metadata and replay receipts survived. The tombstone remained absent from reads and search.
-- Restored the verified schema 1 backup under the migration role into a separate fresh project with independent credentials. The original Phase 1D image became ready and passed the same scoped checks in 8.63 seconds, measured from fresh database startup through verification. A synthetic post-backup write appeared only on the upgraded service. The dev13 cumulative gate also restored a separate schema 4 fixture in 9.8 seconds.
-- Measured a loopback HTTP workload against the upgraded Compose service on a Linux x86-64 host with 4 vCPUs and 7,941 MiB RAM. Seeded 400 synthetic rows across four user scopes. After 20 warm-up requests, four workers completed 80 scoped reads and 80 searches with zero errors. With a fresh HTTP connection per request, the run took 0.538 seconds at 297.2 requests per second. Nearest-rank p50 was 12.30 ms and p95 was 20.78 ms. These observations describe this single local fixture and connection pattern.
+The recovery rehearsal used a checksummed pre-upgrade backup and the verified earlier service image. The earlier service rejected the upgraded schema and served the separately restored compatible database. Scoped retrieval and receipt replay recovered from the backup. A post-backup record remained only in the upgraded database.
 
-## Image and notice verification
+Follow the [backup and restore procedure](operations.md#backups-restores-and-retention), verify the restored ledger, and reconcile activity after the backup before returning traffic. Use a workload on the intended deployment to assess capacity and latency. The supported profile and documented limits are described in [troubleshooting](limitations.md).
 
-Review the selected image versions, dependency advisories, and license and notice materials for each proposed distribution. See [release verification](releasing.md) and [operations](operations.md) for the current procedures.
+## Release evidence
+
+Installation, license and notice contents, and artifact provenance need verification for each proposed distribution. [Release and distribution](releasing.md) lists the release checks and their approval boundaries.

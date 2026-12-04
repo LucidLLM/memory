@@ -1,207 +1,208 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer, request as socketRequest } from "node:http";
-import { setTimeout as pause } from "node:timers/promises";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
+import { createMemoryClient } from "@lucidnodes/memory";
 import { schemas } from "@lucidnodes/memory-contracts";
 import { createMemoryApp } from "@lucidnodes/memory-server";
+import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
 import { exerciseExamples } from "./example-clis.mjs";
 import { exerciseExportUnavailable, exerciseScopedExport } from "./export-example.mjs";
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
+import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
+import { proveStandaloneCliMatrix } from "./standalone-cli-matrix.mjs";
+import { unicodeCases } from "../fixtures/contracts/unicode-cases.mjs";
 
-const cli = "services/memory/dist/cli.js";
-const endpoint = "/v1/memories";
+import {
+  add as postMemory, byId, closeServer, createServiceFixture, endpoint, error, historyOf,
+  listen, listing, request, sandboxDocker, search, status, until,
+} from "./service-fixture.mjs";
+
 const report = (step) => console.log(`Phase 1A verified: ${step}.`);
 const reportSource = (step) => console.log(`E01 verified: ${step}.`);
 const reportRevision = (step) => console.log(`E02 verified: ${step}.`);
 const reportHistory = (step) => console.log(`E03 verified: ${step}.`);
 
-function sandboxDocker(...args) {
-  const socket = process.env.LUCID_TEST_DOCKER_SOCKET;
-  if (socket !== "/var/run/docker.sock" && socket !== `/run/user/${process.getuid()}/docker.sock`) {
-    throw new Error("Set LUCID_TEST_DOCKER_SOCKET to the local Docker Unix socket.");
+async function proveBffReceiptRecovery({ service, database, apiKey, workspace }) {
+  const owner = "demo-riley";
+  const key = "fixture-bff-receipt-recovery";
+  const sourceRef = "Fixture.BffReceiptRecovery";
+  const text = "Synthetic BFF receipt recovery";
+  const invalidTimestamp = "synthetic-invalid-upstream-receipt";
+  const payload = { user_id: owner, text, source_ref: sourceRef };
+  const requests = [];
+  const events = [];
+  let committed;
+  const client = createMemoryClient({ baseUrl: service, apiKey, fetch: async (url, init) => {
+    const call = { url: String(url), method: init.method, key: init.headers.get("idempotency-key"), body: init.body };
+    requests.push(call);
+    if (call.url !== service + endpoint || call.method !== "POST") throw new Error("Unexpected fixture SDK request.");
+    const first = requests.length === 1;
+    const response = await fetch(url, init);
+    if (!first) return response;
+    const receipt = await response.json().catch(() => assert.fail("The real service must send JSON."));
+    committed = { status: response.status, receipt, requestId: response.headers.get("x-request-id") };
+    return Response.json({ ...receipt, created_at: invalidTimestamp }, {
+      status: response.status, headers: { "X-Request-Id": committed.requestId },
+    });
+  } });
+
+  async function assertPair(message) {
+    const { rows: [persisted] } = await database.query(`
+      WITH scoped AS (
+        SELECT id, created_at, text, deleted_at FROM lucid_memory.memories
+        WHERE workspace_id=$1 AND user_id=$2 AND source_ref=$3
+      )
+      SELECT (SELECT count(*)::integer FROM scoped) AS memories, count(*)::integer AS receipts,
+        count(*) FILTER (WHERE receipt.idempotency_key=$4 AND receipt.memory_id=$5 AND receipt.created_at=$6 AND EXISTS (
+          SELECT 1 FROM scoped WHERE id=receipt.memory_id AND created_at=$6 AND text=$7 AND deleted_at IS NULL
+        ))::integer AS linked
+      FROM lucid_memory.add_receipts AS receipt WHERE workspace_id=$1 AND user_id=$2
+        AND (receipt.idempotency_key=$4 OR receipt.memory_id IN (SELECT id FROM scoped))
+    `, [workspace, owner, sourceRef, key, committed.receipt.id, committed.receipt.created_at, text]);
+    assert.deepEqual(persisted, { memories: 1, receipts: 1, linked: 1 }, message);
   }
+
+  const bff = createServer();
   try {
-    return execFileSync("docker", [`--host=unix://${socket}`, ...args], {
-      timeout: 90_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-      env: { PATH: process.env.PATH, HOME: process.env.HOME },
-    }).trim();
-  } catch {
-    throw new Error(`Disposable Docker command failed: docker ${args[0]}. Check local Docker access and the PostgreSQL 16 image.`);
-  }
-}
+    const origin = `http://127.0.0.1:${await listen(bff)}`;
+    bff.on("request", createDemoApp({ origin, client, log: (event) => events.push(event) }));
+    const sessionResponse = await fetch(origin + "/api/demo/session", {
+      method: "POST", signal: AbortSignal.timeout(5_000), headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ alias: "Riley" }),
+    });
+    assert.equal(sessionResponse.status, 200);
+    const cookie = sessionResponse.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(/^memory_demo_session=[a-f0-9]{64}$/.test(cookie ?? ""), "The BFF must issue a session cookie.");
+    const { session } = await sessionResponse.json().catch(() => assert.fail("The BFF session must send JSON."));
+    assert.ok(session?.userId === owner && /^[a-f0-9]{64}$/.test(session.csrf), "The BFF must issue a scoped session.");
 
-async function until(check, description, timeout = 20_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    try {
-      if (await check()) return;
-    } catch {
-      // Endpoints may be absent during transport and process startup.
+    const route = "/api/memory" + endpoint;
+    const submit = () => fetch(origin + route, {
+      method: "POST", signal: AbortSignal.timeout(5_000),
+      headers: { origin, cookie, "x-memory-csrf": session.csrf, "idempotency-key": key,
+        "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const expectedRequest = { url: service + endpoint, method: "POST", key, body: JSON.stringify(payload) };
+
+    const refused = await submit();
+    const refusedText = await refused.text();
+    assert.ok(isDeepStrictEqual(requests, [expectedRequest]), "The first BFF create dispatches once to the real scoped service");
+    assert.equal(committed?.status, 201, "The upstream service commits before the response fixture changes the receipt");
+    assert.ok(schemas.Receipt.safeParse(committed.receipt).success);
+    assert.ok(isDeepStrictEqual(Object.keys(committed.receipt).sort(), ["created_at", "id"]), "The upstream receipt must be content-free.");
+    assert.ok(schemas.RequestId.safeParse(committed.requestId).success);
+    await assertPair("The malformed response leaves one original linked pair before retry");
+    assert.equal(refused.status, 503, "The BFF must reject a malformed committed create receipt with HTTP 503");
+    const redacted = refusedText + JSON.stringify(events);
+    for (const marker of [invalidTimestamp, key, text, sourceRef, owner, committed.receipt.id, apiKey, cookie.split("=")[1], session.csrf]) {
+      assert.ok(!redacted.includes(marker), "The refusal and host logs must omit receipt data and private values");
     }
-    await pause(125);
+    assert.ok(refused.headers.get("x-request-id") === committed.requestId && refused.headers.get("cache-control") === "no-store",
+      "The refusal must preserve correlation and forbid caching.");
+    let refusedBody;
+    try {
+      refusedBody = JSON.parse(refusedText);
+    } catch {
+      assert.fail("The BFF refusal must send JSON.");
+    }
+    assert.ok(isDeepStrictEqual(refusedBody, { error: {
+      code: "unavailable", message: "The Memory service is unavailable.", request_id: committed.requestId,
+    } }), "The BFF refusal must use the fixed unavailable envelope.");
+    const correlated = events.filter((event) => event.request_id === committed.requestId);
+    assert.equal(correlated.length, 1);
+    const [{ duration_ms, ...diagnostic }] = correlated;
+    assert.ok(Number.isInteger(duration_ms) && duration_ms >= 0);
+    assert.ok(isDeepStrictEqual(diagnostic, { route, method: "POST", status: 503, request_id: committed.requestId }),
+      "The BFF refusal must log only bounded metadata.");
+    assert.ok(isDeepStrictEqual(requests, [expectedRequest]), "The BFF must not retry an ambiguous create automatically");
+
+    const replay = await submit();
+    assert.equal(replay.status, 201);
+    assert.ok(replay.headers.get("cache-control") === "no-store", "The replay must forbid caching.");
+    assert.ok(schemas.RequestId.safeParse(replay.headers.get("x-request-id")).success);
+    const replayedReceipt = await replay.json().catch(() => assert.fail("The BFF replay must send JSON."));
+    assert.ok(isDeepStrictEqual(replayedReceipt, committed.receipt), "Explicit same-key retry must return the original receipt");
+    assert.ok(isDeepStrictEqual(requests, [expectedRequest, expectedRequest]), "Explicit retry dispatches the same scoped create and key once");
+    await assertPair("Explicit replay preserves one original linked pair");
+    console.log("BFF receipt recovery verified: malformed upstream 201 became correlated 503; explicit retry returned the original linked receipt.");
+  } finally {
+    if (bff.listening) {
+      const closed = closeServer(bff);
+      bff.closeAllConnections();
+      await closed;
+    }
   }
-  throw new Error(`Timed out waiting for ${description}.`);
 }
 
-function closeServer(server) {
-  return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-}
-
-async function listen(server) {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  assert.equal(address.address, "127.0.0.1");
-  return address.port;
-}
-
-function captureChildCoverage(environment) {
-  const coverage = process.env.NODE_V8_COVERAGE;
-  return coverage ? { ...environment, NODE_V8_COVERAGE: coverage } : environment;
-}
-
-function runCli(command, environment, expected, event) {
-  const child = spawn(process.execPath, [cli, command], { env: captureChildCoverage(environment), stdio: ["ignore", "pipe", "pipe"] });
-  let output = "";
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  child.stderr.on("data", (chunk) => { output += chunk; });
-  const limit = setTimeout(() => child.kill("SIGKILL"), 20_000);
-  return once(child, "close").then(([code]) => {
-    assert.equal(code, expected, `CLI command ${command} exit`);
-    assert.ok(output.includes(event), `CLI command ${command} bounded result`);
-    return output;
-  }).finally(() => clearTimeout(limit));
-}
-
-async function request(base, path, options = {}) {
-  const headers = new Headers(options.headers);
-  if (options.key) headers.set("authorization", `Bearer ${options.key}`);
-  if (options.replay) headers.set("idempotency-key", options.replay);
-  if (options.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
-  const response = await fetch(base + path, {
-    method: options.method ?? "GET", signal: AbortSignal.timeout(7_000), headers,
-    ...(options.body === undefined ? {} : { body: options.raw ? options.body : JSON.stringify(options.body) }),
-  });
-  const correlation = response.headers.get("x-request-id");
-  assert.ok(schemas.RequestId.safeParse(correlation).success, "missing or invalid request ID");
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  const raw = await response.text();
-  const body = raw ? JSON.parse(raw) : undefined;
-  if (response.status >= 400) {
-    assert.ok(schemas.Error.safeParse(body).success, "response error envelope");
-    assert.equal(body.error.request_id, correlation);
+async function proveDefaultPageSize({ service, database, apiKey, workspace }) {
+  const owner = "fixture-default-page-size";
+  const text = "Synthetic default page record";
+  const created = Date.UTC(2026, 0, 2, 3, 4, 5, 40);
+  const positions = Array.from({ length: 21 }, (_, index) => ({
+    workspace, owner, id: randomUUID(), time: new Date(created - index).toISOString(),
+  }));
+  const neighbors = [
+    { ...positions[0], owner: "fixture-default-page-neighbor", id: randomUUID() },
+    { ...positions[0], workspace: "fixture-workspace-b", id: randomUUID() },
+  ];
+  const rows = [...positions, ...neighbors];
+  const fixture = [rows.map((row) => row.workspace), rows.map((row) => row.owner), rows.map((row) => row.id)];
+  const keys = "unnest($1::text[], $2::text[], $3::uuid[])";
+  let inserted = 0;
+  try {
+    const added = await database.query(`INSERT INTO lucid_memory.memories
+      (workspace_id, user_id, id, text, metadata, created_at, updated_at)
+      SELECT workspace_id, user_id, id, $5, '{}'::jsonb, stamp, stamp
+      FROM unnest($1::text[], $2::text[], $3::uuid[], $4::timestamptz[]) AS fixture(workspace_id, user_id, id, stamp)
+    `, [...fixture, rows.map((row) => row.time), text]);
+    inserted = added.rowCount;
+    assert.equal(inserted, 23);
+    const page = async (cursor) => status(await request(service, endpoint + "?" +
+      new URLSearchParams({ user_id: owner, ...(cursor === undefined ? {} : { cursor }) }), { key: apiKey }), 200, "ListResult");
+    const observed = (items) => items.map(({ id, user_id, created_at }) => [id, user_id, created_at]);
+    const expected = (items) => items.map(({ id, owner, time }) => [id, owner, time]);
+    const first = await page();
+    assert.ok(isDeepStrictEqual(observed(first.items), expected(positions.slice(0, 20))),
+      "An omitted limit must return exactly the first 20 scoped records in order.");
+    assert.ok(typeof first.next_cursor === "string" && first.next_cursor.length > 0);
+    const last = await page(first.next_cursor);
+    assert.ok(isDeepStrictEqual(observed(last.items), expected(positions.slice(20))),
+      "The omitted-limit continuation must return exactly the remaining scoped record.");
+    assert.equal(last.next_cursor, null);
+  } finally {
+    const deleted = await database.query(`DELETE FROM lucid_memory.memories
+      WHERE (workspace_id, user_id, id) IN (SELECT * FROM ${keys})`, fixture);
+    assert.equal(deleted.rowCount, inserted, "Remove exactly the owned pagination fixtures.");
+    const { rows: [remaining] } = await database.query(`SELECT
+      (SELECT count(*)::integer FROM lucid_memory.memories WHERE
+        (workspace_id, user_id, id) IN (SELECT * FROM ${keys})) AS memories,
+      (SELECT count(*)::integer FROM lucid_memory.add_receipts WHERE
+        (workspace_id, user_id, memory_id) IN (SELECT * FROM ${keys})) AS receipts`, fixture);
+    assert.deepEqual(remaining, { memories: 0, receipts: 0 });
   }
-  return { status: response.status, body, raw };
-}
-
-function status(response, expected, schema) {
-  assert.equal(response.status, expected, "HTTP status");
-  if (schema) assert.ok(schemas[schema].safeParse(response.body).success, `${schema} response body`);
-  if (expected === 204) assert.equal(response.raw, "");
-  return response.body;
-}
-
-function error(response, expected, code) {
-  const body = status(response, expected, "Error");
-  assert.equal(body.error.code, code);
-  return body.error.message;
+  console.log("Default page verified: omitted limit returned 20 scoped records and one terminal record, then cleanup left no rows or receipts.");
 }
 
 test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout: 270_000 }, async (t) => {
-  const name = "lucid_phase1a_" + randomUUID().replaceAll("-", "");
-  const labelKey = "com.lucidnodes.memory.phase1a";
-  const dbPassword = randomBytes(24).toString("hex");
-  const apiKey = randomBytes(32).toString("hex");
-  const workspaceBKey = randomBytes(32).toString("hex");
-  const cursorSecret = randomBytes(32).toString("hex");
-  const logs = [];
-  const processes = new Set();
-  let container;
-  let database;
-  let scopedListener;
-  const image = "postgres:16";
-  t.after(async () => {
-    try {
-      for (const child of processes) {
-        if (child.exitCode === null && child.signalCode === null) {
-          const closed = once(child, "close");
-          child.kill("SIGKILL");
-          await closed;
-        }
-      }
-      if (scopedListener?.listening) await closeServer(scopedListener);
-      if (database) await database.end();
-    } finally {
-      if (container && /^[0-9a-f]{64}$/.test(container)) sandboxDocker("rm", "--force", "--volumes", container);
-    }
-  });
-
-  const reserveDatabasePort = createServer();
-  const dockerPort = await listen(reserveDatabasePort);
-  await closeServer(reserveDatabasePort);
-  container = sandboxDocker("run", "-d", "--name", name, "--label", `${labelKey}=${name}`,
-    "-p", `127.0.0.1:${dockerPort}:5432`, "-e", `POSTGRES_DB=${name}`, "-e", "POSTGRES_USER=lucid_fixture",
-    "-e", `POSTGRES_PASSWORD=${dbPassword}`, image);
-  assert.match(container, /^[0-9a-f]{64}$/);
-  assert.equal(sandboxDocker("inspect", "--format", `{{index .Config.Labels "${labelKey}"}}`, container), name);
-  const mapping = sandboxDocker("port", container, "5432/tcp");
-  assert.equal(mapping, `127.0.0.1:${dockerPort}`);
-  const connectionString = `postgresql://lucid_fixture:${dbPassword}@${mapping}/${name}`;
-  database = new pg.Pool({ connectionString, connectionTimeoutMillis: 800, statement_timeout: 4_000, max: 8 });
-  database.on("error", () => {});
-  await until(async () => {
-    const { rows: [row] } = await database.query("SELECT current_database() AS name, current_setting('server_version_num')::integer AS version");
-    return row.name === name && row.version >= 160000 && row.version < 170000;
-  }, "the harness-owned PostgreSQL 16 database", 45_000);
-  const { rows: [version] } = await database.query("SELECT current_setting('server_version') AS version");
-  assert.match(version.version, /^16\.\d+/);
+  const fixture = createServiceFixture();
+  t.after(fixture.close);
+  const { database, container, dbPassword, apiKey, workspaceBKey, cursorSecret, logs, connectionString,
+    mapping, version, service, workspace, adminEnv } = await fixture.initialize();
+  const { start, runCommand } = fixture;
   report(`loopback PostgreSQL ${version.version.split(" ")[0]}`);
 
-  const reserve = createServer();
-  const servicePort = await listen(reserve);
-  await closeServer(reserve);
-  const service = `http://127.0.0.1:${servicePort}`;
-  const workspace = "fixture-workspace-a";
-  const otherWorkspace = "fixture-workspace-b";
-  const adminEnv = {
-    PATH: process.env.PATH, MEMORY_DATABASE_URL: connectionString, MEMORY_WORKSPACE_ID: workspace,
-    MEMORY_API_KEY: apiKey, MEMORY_CURSOR_SECRET: cursorSecret, MEMORY_PORT: String(servicePort),
-  };
-  const runCommand = async (command, expected, event, environment = adminEnv) => {
-    logs.push(await runCli(command, environment, expected, event));
-  };
-  async function start() {
-    const child = spawn(process.execPath, [cli, "start"], { env: captureChildCoverage(adminEnv), stdio: ["ignore", "pipe", "pipe"] });
-    processes.add(child);
-    child.stdout.on("data", (chunk) => logs.push(chunk.toString()));
-    child.stderr.on("data", (chunk) => logs.push(chunk.toString()));
-    await until(async () => (await request(service, "/health")).status === 200, "standalone service liveness");
-    assert.equal(child.exitCode, null);
-    assert.equal(child.signalCode, null);
-    return child;
-  }
   const user = "fixture-user-a";
   const otherUser = "fixture-user-b";
   const content = "synthetic-marker-unique  Café 日本語";
-  const add = (base, key, user_id, replay, text = content, metadata, source_ref) => request(base, endpoint, {
-    method: "POST", key, replay, body: { user_id, text, ...(metadata === undefined ? {} : { metadata }),
-      ...(source_ref === undefined ? {} : { source_ref }) },
-  });
-  const listing = (base, key, user_id, limit = 20, cursor) => request(base, endpoint + "?" +
-    new URLSearchParams({ user_id, limit: String(limit), ...(cursor ? { cursor } : {}) }), { key });
-  const historyOf = (base, key, user_id, id) => request(base,
-    `${endpoint}/${id}/previous?${new URLSearchParams({ user_id })}`, { key });
-  const byId = (base, key, user_id, id, method = "GET", body) => request(base,
-    `${endpoint}/${id}?${new URLSearchParams({ user_id })}`, { key, method, body });
-  const search = (base, key, user_id, query, limit, source_ref, explain, created_from, metadata_equals) => request(base, endpoint + "/search", {
-    key, method: "POST", body: { user_id, query, limit, source_ref, explain, created_from, metadata_equals },
-  });
+  const add = (base, key, owner, replay, text = content, metadata, sourceRef) =>
+    postMemory(base, key, owner, replay, text, metadata, sourceRef);
 
   await database.query("CREATE DATABASE phase1a_non_utf8 TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'");
   const incompatibleUrl = new URL(connectionString);
@@ -209,7 +210,33 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const incompatibleEnv = { ...adminEnv, MEMORY_DATABASE_URL: incompatibleUrl.toString() };
   await runCommand("status", 1, '"status":"incompatible"', incompatibleEnv);
   await runCommand("migrate", 1, "Migration failed", incompatibleEnv);
+  const incompatibleDatabase = new pg.Pool({
+    connectionString: incompatibleUrl.toString(), connectionTimeoutMillis: 800, statement_timeout: 4_000,
+  });
+  try {
+    const { rows } = await incompatibleDatabase.query(
+      "SELECT current_setting('server_encoding') AS encoding, to_regnamespace('lucid_memory') IS NULL AS no_schema",
+    );
+    assert.deepEqual(rows, [{ encoding: "LATIN1", no_schema: true }], "Refused LATIN1 migration leaves no application schema");
+    await proveStandaloneCliMatrix({ database, connectionString, adminEnv, incompatibleUrl, service });
+    const { rows: afterMatrix } = await incompatibleDatabase.query(
+      "SELECT current_setting('server_encoding') AS encoding, to_regnamespace('lucid_memory') IS NULL AS no_schema",
+    );
+    assert.deepEqual(afterMatrix, rows, "Imported status and refused migration leave the incompatible database untouched.");
+  } finally {
+    await incompatibleDatabase.end();
+  }
+  console.log("PostgreSQL engine verified: rejected LATIN1 migration left no application schema.");
   await runCommand("start", 1, "Set MEMORY_API_KEY", { ...adminEnv, MEMORY_API_KEY: "invalid" });
+  const occupied = createServer();
+  try {
+    const occupiedPort = await listen(occupied);
+    await runCommand("start", 1, "Service could not bind the configured address.",
+      { ...adminEnv, MEMORY_PORT: String(occupiedPort) });
+  } finally {
+    if (occupied.listening) await closeServer(occupied);
+  }
+  console.log("Standalone startup verified: occupied loopback port failed cleanly with the bounded bind diagnostic.");
   await runCommand("status", 1, '"status":"unmigrated"');
   let child = await start();
   status(await request(service, "/health"), 200, "Status");
@@ -224,12 +251,133 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
   assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4]);
   report("fresh and repeat migrations, readiness and invalid startup");
+  await assertDeleteUsesOneTimestamp({ database, workspace });
+
+  {
+    let startedProbes = 0;
+    let completedProbes = 0;
+    const pool = {
+      async query(...args) {
+        startedProbes += 1;
+        const result = await database.query(...args);
+        completedProbes += 1;
+        return result;
+      },
+    };
+    const app = createMemoryApp({ pool, principals: [{ key: apiKey, workspace }], cursorSecret });
+    let framed;
+    const monitoring = createServer((incoming, outgoing) => {
+      if (incoming.method === "POST") {
+        framed = Object.hasOwn(incoming.headersDistinct, "content-length") ||
+          Object.hasOwn(incoming.headersDistinct, "transfer-encoding");
+      }
+      app(incoming, outgoing);
+    });
+    try {
+      const base = `http://127.0.0.1:${await listen(monitoring)}`;
+      const readyUrl = base + "/ready";
+      const head = await fetch(readyUrl, { method: "HEAD", signal: AbortSignal.timeout(3_000) });
+      assert.equal(head.status, 404, "HEAD readiness must return HTTP 404");
+      assert.equal(await head.text(), "");
+      assert.equal(head.headers.get("cache-control"), "no-store");
+      assert.ok(schemas.RequestId.safeParse(head.headers.get("x-request-id")).success);
+      assert.equal(startedProbes, 0, "HEAD readiness must not start PostgreSQL probes");
+
+      const incomplete = await request(base, endpoint + "?user_id", { key: apiKey });
+      assert.equal(error(incomplete, 400, "validation_error"), "Check the request fields.");
+      const url = new URL(base + endpoint);
+      const empty = socketRequest(url, {
+        method: "POST", setDefaultHeaders: false, signal: AbortSignal.timeout(3_000),
+        headers: { host: url.host, authorization: `Bearer ${apiKey}`,
+          "idempotency-key": "fixture-missing-json", "content-type": "application/json" },
+      });
+      const received = once(empty, "response");
+      const closed = new Promise((resolve) => empty.once("close", resolve));
+      let requestFailed = false;
+      empty.on("error", () => { requestFailed = true; });
+      empty.end();
+      const chunks = [];
+      let emptyReply;
+      try {
+        [emptyReply] = await received;
+        for await (const chunk of emptyReply) chunks.push(chunk);
+      } finally {
+        empty.destroy();
+        await closed;
+      }
+      assert.equal(requestFailed, false, "The empty JSON response must complete without a socket error.");
+      assert.equal(framed, false, "The empty JSON request must not carry body framing.");
+      const emptyRaw = Buffer.concat(chunks).toString("utf8");
+      assert.ok(!emptyRaw.includes(apiKey), "The error must omit the fixture credential.");
+      const correlation = emptyReply.headers["x-request-id"];
+      assert.ok(schemas.RequestId.safeParse(correlation).success);
+      assert.equal(emptyReply.headers["cache-control"], "no-store");
+      assert.equal(emptyReply.statusCode, 400, "JSON type without a body must be rejected.");
+      let emptyError;
+      try {
+        emptyError = JSON.parse(emptyRaw);
+      } catch {
+        assert.fail("The empty JSON refusal must send a valid error envelope.");
+      }
+      assert.ok(isDeepStrictEqual(emptyError, {
+        error: { code: "validation_error", message: "Check the request fields.", request_id: correlation },
+      }), "The empty JSON refusal must expose only its safe error and correlation.");
+      assert.equal(startedProbes, 0, "Invalid read and empty JSON must not touch PostgreSQL.");
+      console.log("Ingress guards verified: missing query value and empty JSON returned safe 400 responses before PostgreSQL.");
+
+      const get = await fetch(readyUrl, { signal: AbortSignal.timeout(3_000) });
+      assert.equal(get.status, 200);
+      assert.deepEqual(await get.json(), { status: "ok" });
+      assert.equal(get.headers.get("cache-control"), "no-store");
+      assert.ok(schemas.RequestId.safeParse(get.headers.get("x-request-id")).success);
+      assert.ok(startedProbes > 0, "GET readiness must start real PostgreSQL probes");
+      assert.equal(completedProbes, startedProbes, "GET readiness must complete every started PostgreSQL probe");
+      console.log(`Readiness method verified: HEAD returned 404 without PostgreSQL probes, and GET returned 200 after ${completedProbes} real probes.`);
+    } finally {
+      if (monitoring.listening) {
+        const closed = closeServer(monitoring);
+        monitoring.closeAllConnections();
+        await closed;
+      }
+    }
+  }
+
+  const receiptScope = "fixture-migration-receipt";
+  const linkedId = randomUUID();
+  const receiptObserver = await database.connect();
+  try {
+    await receiptObserver.query("BEGIN");
+    await receiptObserver.query(`
+      INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at)
+      VALUES ($1, $2, $3, 'synthetic migration fixture', '{}', now(), now())
+    `, [workspace, receiptScope, linkedId]);
+    await receiptObserver.query(`
+      INSERT INTO lucid_memory.add_receipts (workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at)
+      VALUES ($1, $2, 'synthetic-boundary-key', 'synthetic-fingerprint', $3, now())
+    `, [workspace, "fixture-migration-other-owner", linkedId]);
+    await assert.rejects(receiptObserver.query("SET CONSTRAINTS ALL IMMEDIATE"),
+      (failure) => failure.code === "23503" && failure.constraint === "add_receipts_workspace_id_user_id_memory_id_fkey",
+      "Migration 001 rejects a deferred receipt linked outside its owner scope");
+  } finally {
+    const rollbackFailure = await receiptObserver.query("ROLLBACK").then(() => undefined, (failure) => failure);
+    receiptObserver.release(rollbackFailure);
+    if (rollbackFailure) throw rollbackFailure;
+  }
+  await assert.rejects(database.query(`
+    INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at, previous_revision)
+    VALUES ($1, $2, $3, 'synthetic migration fixture', '{}', now(), now(), $4)
+  `, [workspace, "fixture-migration-predecessor", randomUUID(), randomUUID()]),
+    (failure) => failure.code === "23514" && failure.constraint === "memory_previous_version_complete",
+    "Migration 004 rejects a partial predecessor snapshot");
+  console.log("Migration boundaries verified: the deferred receipt stayed in its owner scope and partial predecessors were rejected.");
 
   await database.query("CREATE DATABASE fixture_e01_legacy");
   const legacyUrl = new URL(connectionString);
   legacyUrl.pathname = "/fixture_e01_legacy";
   const legacyEnv = { ...adminEnv, MEMORY_DATABASE_URL: legacyUrl.toString() };
-  const legacy = new pg.Pool({ connectionString: legacyUrl.toString() });
+  const legacy = new pg.Pool({
+    connectionString: legacyUrl.toString(), connectionTimeoutMillis: 800, statement_timeout: 4_000,
+  });
   const legacyHost = createServer(createMemoryApp({
     pool: legacy, principals: [{ key: apiKey, workspace }], cursorSecret,
     log: (event) => logs.push(JSON.stringify(event)),
@@ -263,6 +411,30 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     const receiptSnapshot = (await legacy.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
     await runCommand("status", 1, '"status":"unmigrated"', legacyEnv);
     error(await request(legacyBase, "/ready"), 503, "unavailable");
+    const memorySnapshot = (await legacy.query("SELECT * FROM lucid_memory.memories ORDER BY id")).rows;
+    const wrongChecksum = "f".repeat(64);
+    assert.notEqual(wrongChecksum, expectedChecksum);
+    try {
+      await legacy.query("UPDATE lucid_memory.schema_migrations SET checksum = $1 WHERE version = 1", [wrongChecksum]);
+      await runCommand("status", 1, '"status":"incompatible"', legacyEnv);
+      await runCommand("migrate", 1, "Migration failed. Check the database connection, role and migration ledger.", legacyEnv);
+      const { rows: refusedLedger } = await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version");
+      const expectedLedger = [{ version: 1, checksum: wrongChecksum, applied_at: new Date(time) }];
+      assert.ok(isDeepStrictEqual(refusedLedger, expectedLedger),
+        "Rejected migration preserves the exact revision-1 ledger");
+      const { rows: [schema] } = await legacy.query(
+        "SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'lucid_memory' " +
+        "AND table_name = 'memories' AND column_name = 'source_ref') AS has_source_ref",
+      );
+      assert.equal(schema.has_source_ref, false, "Rejected migration leaves the revision-2 column absent");
+      assert.ok(isDeepStrictEqual((await legacy.query("SELECT * FROM lucid_memory.memories ORDER BY id")).rows, memorySnapshot),
+        "Rejected migration preserves revision-1 memory rows");
+      assert.ok(isDeepStrictEqual((await legacy.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows, receiptSnapshot),
+        "Rejected migration preserves revision-1 receipts");
+      console.log("Migration ledger verified: checksum mismatch preserved revision 1 and left pending revisions unapplied.");
+    } finally {
+      await legacy.query("UPDATE lucid_memory.schema_migrations SET checksum = $1 WHERE version = 1", [expectedChecksum]);
+    }
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
@@ -439,11 +611,38 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.equal(status(await search(service, apiKey, user, replacement), 200, "SearchResult").items[0].id, first.id);
   report("CRUD, canonical replay, Unicode search and patch consistency");
 
-  scopedListener = createServer(createMemoryApp({
-    pool: database, principals: [{ key: apiKey, workspace }, { key: workspaceBKey, workspace: otherWorkspace }],
-    cursorSecret, log: (event) => logs.push(JSON.stringify(event)),
-  }));
-  const scoped = `http://127.0.0.1:${await listen(scopedListener)}`;
+  const unicodeUsers = ["scope-nfc", "scope-nfd"].map((id) => unicodeCases.find((entry) => entry.id === id).value);
+  const unicodeTexts = [" Synthetic exact Caf\u00e9 🌱", " Synthetic exact Cafe\u0301 🌱"];
+  const unicodeMetadata = { "Caf\u00e9": { spelling: "composed" }, "Cafe\u0301": { spelling: "decomposed" } };
+  const unicodeKey = "quality-unicode-replay";
+  assert.ok(unicodeUsers[0] !== unicodeUsers[1] && unicodeUsers[0].normalize() === unicodeUsers[1].normalize(),
+    "Unicode fixture owners are canonically equivalent and exact-value distinct");
+  assert.ok(unicodeTexts[0] !== unicodeTexts[1] && unicodeTexts[0].normalize() === unicodeTexts[1].normalize(),
+    "Unicode fixture texts are canonically equivalent and exact-value distinct");
+  const unicodeReceipts = [];
+  for (const [index, owner] of unicodeUsers.entries()) {
+    const created = status(await add(service, apiKey, owner, unicodeKey, unicodeTexts[index], unicodeMetadata), 201, "Receipt");
+    unicodeReceipts.push(created);
+    error(await add(service, apiKey, owner, unicodeKey, unicodeTexts[1 - index], unicodeMetadata), 409, "idempotency_conflict");
+  }
+  assert.notEqual(unicodeReceipts[0].id, unicodeReceipts[1].id, "canonically equivalent owner spellings remain separate");
+  async function assertUnicodeRoundTrip() {
+    for (const [index, owner] of unicodeUsers.entries()) {
+      const { items } = status(await listing(service, apiKey, owner), 200, "ListResult");
+      const expected = unicodeReceipts[index];
+      assert.ok(items.length === 1 && items[0].id === expected.id, "exact Unicode owner lists only its own synthetic record");
+      const record = status(await byId(service, apiKey, owner, expected.id), 200, "Memory");
+      assert.ok(record.user_id === owner && record.text === unicodeTexts[index] && record.created_at === expected.created_at &&
+        isDeepStrictEqual(record.metadata, unicodeMetadata), "exact Unicode owner, record text and metadata round trip");
+      const replay = status(await add(service, apiKey, owner, unicodeKey, unicodeTexts[index], unicodeMetadata), 201, "Receipt");
+      assert.ok(isDeepStrictEqual(replay, expected), "the exact Unicode request preserves its original receipt");
+      error(await byId(service, apiKey, owner, unicodeReceipts[1 - index].id), 404, "not_found");
+    }
+  }
+  await assertUnicodeRoundTrip();
+  error(await listing(service, apiKey, unicodeUsers[0], 1, "opaque\0value"), 400, "validation_error");
+
+  const scoped = await fixture.startScoped();
   const sameWorkspace = status(await add(scoped, apiKey, otherUser, "fixture-key", replacement), 201, "Receipt");
   const other = status(await add(scoped, workspaceBKey, user, "fixture-key", replacement), 201, "Receipt");
   assert.equal(new Set([first.id, sameWorkspace.id, other.id]).size, 3);
@@ -472,7 +671,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     error(await add(scoped, apiKey, sourceUser, "source-key", "sourcefixture", {}, changed), 409, "idempotency_conflict");
   }
   await assert.rejects(database.query("UPDATE lucid_memory.memories SET source_ref=$2 WHERE id=$1", [sourced.id, "bad\n"]),
-    (failure) => failure.code === "23514" && failure.constraint === "memory_source_reference_format");
+    (failure) => failure.code === "23514" && failure.constraint === "memory_source_reference_format",
+    "Migration 002 rejects a malformed source reference");
   const getScoped = (key, owner) => byId(scoped, key, owner, sourced.id);
   assert.equal(status(await getScoped(apiKey, sourceUser), 200, "Memory").source_ref, reference);
   assert.equal(status(await listing(scoped, apiKey, sourceUser), 200, "ListResult").items[0].source_ref, reference);
@@ -783,25 +983,11 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.equal(publicCurrent.text, "historytwo");
   assert.ok(Object.keys(publicCurrent).every((key) => !key.startsWith("previous")), "History stays out of ordinary reads.");
 
-  await database.query(`
-    CREATE FUNCTION lucid_memory.fixture_reject_history() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN RAISE EXCEPTION 'synthetic rejected history edit'; END $$;
-    CREATE TRIGGER fixture_reject_history AFTER UPDATE ON lucid_memory.memories
-      FOR EACH ROW WHEN (NEW.text = 'historyrollback') EXECUTE FUNCTION lucid_memory.fixture_reject_history();
-  `);
-  try {
-    error(await patchHistory({ text: "historyrollback", if_revision: latest.revision, retain_previous: true }), 500, "internal_error");
-    assert.deepEqual(await inspectHistory(), kept);
-    assert.deepEqual(status(await liveHistory(), 200, "Memory"), publicCurrent);
-  } finally {
-    await database.query("DROP TRIGGER fixture_reject_history ON lucid_memory.memories; DROP FUNCTION lucid_memory.fixture_reject_history()");
-  }
   const clearedHistoryState = status(await patchHistory({ text: "historycleared", retain_previous: false }), 200, "Memory");
   assert.deepEqual(await inspectHistory(), { current_revision: clearedHistoryState.revision, previous: null });
   const historyFinal = status(await patchHistory({ text: "historyretained", if_revision: clearedHistoryState.revision,
     retain_previous: true }), 200, "Memory");
   assert.deepEqual(await inspectHistory(), { current_revision: historyFinal.revision, previous: snapshotOf(clearedHistoryState) });
-  reportHistory("opted-in edits kept one scoped predecessor and stale and failed writes left it unchanged");
 
   const pagingUser = "fixture-pages";
   const tiedText = "synthetictie";
@@ -820,11 +1006,47 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await listing(scoped, workspaceBKey, pagingUser, 1, page1.next_cursor), 400, "invalid_cursor");
   error(await listing(service, apiKey, pagingUser, 1, page1.next_cursor + "x"), 400, "invalid_cursor");
   report("stable timestamp ties, FTS ties and scope-bound cursors");
+  await proveDefaultPageSize({ service, database, apiKey, workspace });
+
+  const continuationOwner = "fixture-page-continuation";
+  const continuationText = "Synthetic pagination fixture";
+  const timestamps = ["2026-01-02T03:04:05.679Z", "2026-01-02T03:04:05.678Z", "2026-01-02T03:04:05.677Z"];
+  const continuationIds = (await Promise.all(Array.from({ length: 7 }, (_, index) =>
+    add(service, apiKey, continuationOwner, `continuation-${index}`, continuationText)
+      .then((result) => status(result, 201, "Receipt").id)))).sort();
+  // UUIDs deliberately increase in older timestamp buckets to distinguish the two cursor keys.
+  const [a, b, c, d, e, f, g] = continuationIds;
+  const expectedPages = [[c, b, a], [f, e, d], [g]].flatMap((ids, bucket) =>
+    ids.map((id) => [id, timestamps[bucket]]));
+  const neighboringIds = await Promise.all([
+    add(scoped, apiKey, otherUser, "continuation-neighbor", continuationText),
+    add(scoped, workspaceBKey, continuationOwner, "continuation-neighbor", continuationText),
+  ]).then((results) => results.map((result) => status(result, 201, "Receipt").id));
+  const positions = [...expectedPages, ...neighboringIds.map((id) => [id, timestamps[0]])];
+  const positioned = await database.query(`UPDATE lucid_memory.memories AS memories SET created_at = fixture.created_at
+    FROM unnest($1::uuid[], $2::timestamptz[]) AS fixture(id, created_at) WHERE memories.id = fixture.id`,
+  [positions.map(([id]) => id), positions.map(([, createdAt]) => createdAt)]);
+  assert.equal(positioned.rowCount, positions.length, "Position every pagination fixture record");
+  status(await byId(service, apiKey, continuationOwner, e, "DELETE"), 204);
+  const livePositions = expectedPages.filter(([id]) => id !== e);
+  const paginationCursors = [];
+  async function checkedPage(limit, cursor, expected, terminal, message) {
+    const { items, next_cursor: next } = status(await listing(service, apiKey, continuationOwner, limit, cursor), 200, "ListResult");
+    assert.deepEqual(items.map(({ id, created_at }) => [id, created_at]), expected, message);
+    assert.ok(terminal ? next === null : typeof next === "string" && next.length > 0 && next !== cursor,
+      terminal ? "Terminal pagination cursor must be null" : "Pagination cursor must advance");
+    if (next) paginationCursors.push(next);
+    return next;
+  }
+  const anchor = await checkedPage(2, undefined, livePositions.slice(0, 2), false, "First pagination page preserves the newest tie");
+  const middle = await checkedPage(2, anchor, livePositions.slice(2, 4), false, "Pagination must continue across the timestamp and UUID boundary");
+  await checkedPage(2, middle, livePositions.slice(4), true, "Full terminal pagination page excludes the deleted row");
+  status(await byId(service, apiKey, continuationOwner, b, "DELETE"), 204);
 
   await database.query(`
     CREATE FUNCTION lucid_memory.phase1a_receipt_barrier() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
-        IF NEW.idempotency_key IN ('concurrent-key', 'lost-response-key') THEN
+        IF NEW.idempotency_key IN ('concurrent-key', 'conflicting-concurrent-key', 'lost-response-key', 'drain-create-key') THEN
           PERFORM pg_advisory_xact_lock(806501, 2);
         END IF;
         RETURN NEW;
@@ -835,20 +1057,34 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   `);
   async function behindReceiptBarrier(check, actions) {
     const control = await database.connect();
+    let locked = false;
+    let released = false;
     try {
       await control.query("SELECT pg_advisory_lock(806501, 2)");
-      await actions(async (count) => until(async () => {
-        const { rows: [waiters] } = await database.query(`SELECT count(*)::integer AS count FROM pg_stat_activity
-          WHERE datname = current_database() AND pid <> pg_backend_pid()
-            AND state = 'active' AND wait_event_type = 'Lock'
-            AND query LIKE '%INSERT INTO lucid_memory.add_receipts%'`);
+      locked = true;
+      await actions(async (count, timeout = 2_000) => until(async () => {
+        const { rows: [waiters] } = await control.query({
+          text: `SELECT count(*)::integer AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND pid <> pg_backend_pid()
+              AND state = 'active' AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+              AND query LIKE '%INSERT INTO lucid_memory.add_receipts%'`,
+          query_timeout: 250,
+        });
         return waiters.count === count;
-      }, check, 2_000));
+      }, check, timeout));
     } finally {
       try {
-        await control.query("SELECT pg_advisory_unlock(806501, 2)");
+        if (locked) {
+          const { rows: [result] } = await control.query({
+            text: "SELECT pg_advisory_unlock(806501, 2) AS released",
+            query_timeout: 250,
+          });
+          released = result.released;
+          assert.equal(released, true, "receipt advisory barrier must unlock");
+        }
       } finally {
-        control.release();
+        control.release(!released);
       }
     }
   }
@@ -867,6 +1103,48 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     (SELECT count(*)::integer FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND text=$4) AS memories`,
     [workspace, user, "concurrent-key", content]);
   assert.deepEqual(dupes, { receipts: 1, memories: 1 });
+
+  const conflictingOwner = "fixture-conflicting-replay";
+  const conflictingKey = "conflicting-concurrent-key";
+  const payloads = ["syntheticracefirst", "syntheticracesecond"];
+  const submitConflicting = (text) => add(service, apiKey, conflictingOwner, conflictingKey, text);
+  const assertCreateConflict = (response) => {
+    const message = error(response, 409, "idempotency_conflict");
+    assert.ok(message === "The idempotency key already identifies a different request.", "create conflict has a generic message");
+  };
+  let conflictingCalls;
+  await behindReceiptBarrier("two independent transactions sharing a key with different payloads", async (wait) => {
+    conflictingCalls = Promise.all(payloads.map(submitConflicting));
+    void conflictingCalls.catch(() => {});
+    await wait(2);
+  });
+  const conflicting = await conflictingCalls;
+  assert.deepEqual(conflicting.map((reply) => reply.status).sort(), [201, 409], "one successful create and one conflict");
+  const winningIndex = conflicting.findIndex((reply) => reply.status === 201);
+  const losingIndex = 1 - winningIndex;
+  const winningReceipt = status(conflicting[winningIndex], 201, "Receipt");
+  assert.ok(Object.keys(winningReceipt).sort().join(",") === "created_at,id", "the winning receipt is content-free");
+  assertCreateConflict(conflicting[losingIndex]);
+  async function assertConflictingReplay() {
+    const replay = status(await submitConflicting(payloads[winningIndex]), 201, "Receipt");
+    assert.ok(Object.keys(replay).sort().join(",") === "created_at,id" &&
+      replay.id === winningReceipt.id && replay.created_at === winningReceipt.created_at, "the winning create replays its original receipt");
+    assertCreateConflict(await submitConflicting(payloads[losingIndex]));
+    const { items } = status(await listing(service, apiKey, conflictingOwner), 200, "ListResult");
+    assert.equal(items.length, 1, "the race leaves a sole scoped memory");
+    assert.ok(items[0].id === winningReceipt.id && items[0].text === payloads[winningIndex] &&
+      items[0].created_at === winningReceipt.created_at, "the saved row is the winning create");
+    const { rows: [persisted] } = await database.query(`
+      SELECT
+        (SELECT count(*)::integer FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2) AS memories,
+        count(*)::integer AS receipts,
+        count(*) FILTER (WHERE idempotency_key=$3 AND memory_id=$4 AND created_at=$5)::integer AS linked
+      FROM lucid_memory.add_receipts WHERE workspace_id=$1 AND user_id=$2
+    `, [workspace, conflictingOwner, conflictingKey, winningReceipt.id, winningReceipt.created_at]);
+    assert.deepEqual(persisted, { memories: 1, receipts: 1, linked: 1 }, "one scoped memory and its original receipt");
+  }
+  await assertConflictingReplay();
+
   const rollbackText = "syntheticrollback";
   await database.query("ALTER TABLE lucid_memory.memories ADD CONSTRAINT phase1a_rollback CHECK (text <> 'syntheticrollback')");
   error(await add(service, apiKey, user, "rollback-key", rollbackText), 500, "internal_error");
@@ -897,8 +1175,154 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     lostId = record?.memory_id;
     return Boolean(lostId);
   }, "commit of the request whose response was lost");
-  await database.query("DROP TRIGGER phase1a_receipt_barrier ON lucid_memory.add_receipts; DROP FUNCTION lucid_memory.phase1a_receipt_barrier()");
   report("concurrent receipt arbitration, database-triggered rollback and a lost response");
+
+  const drainOwner = "fixture-drain-create";
+  const drainKey = "drain-create-key";
+  const drainText = "Synthetic in-flight create";
+  const submitDrain = () => add(service, apiKey, drainOwner, drainKey, drainText);
+  const draining = child;
+  let drainOutput = "";
+  const observeDrain = (chunk) => { drainOutput += chunk.toString(); };
+  const sawDrainEvent = (event) => drainOutput.split("\n").includes(JSON.stringify({ event }));
+  let submittedAt;
+  let signaledAt;
+  let submitted;
+  let drained;
+  draining.stdout.on("data", observeDrain);
+  try {
+    await behindReceiptBarrier("the in-flight create receipt INSERT during shutdown", async (wait) => {
+      submittedAt = performance.now();
+      submitted = submitDrain().catch(() => null);
+      await wait(1, 1_500);
+      drained = once(draining, "close", { signal: AbortSignal.timeout(5_000) });
+      void drained.catch(() => {});
+      signaledAt = performance.now();
+      assert.equal(draining.kill("SIGTERM"), true, "signal the draining service once");
+      await until(() => sawDrainEvent("service_stopping"), "the service to start draining",
+        2_000 - (performance.now() - submittedAt));
+      assert.equal(draining.exitCode, null, "service remains live while its create is blocked");
+      assert.equal(draining.signalCode, null, "service handled SIGTERM while its create is blocked");
+    });
+    assert.ok(performance.now() - submittedAt < 2_500, "release the receipt barrier before the PostgreSQL lock timeout");
+    assert.deepEqual(await drained, [0, null], "the draining service exits cleanly");
+    assert.ok(performance.now() - signaledAt < 5_000, "the draining service exits before its soft deadline");
+    assert.ok(sawDrainEvent("service_stopped"), "the draining service completed shutdown");
+  } finally {
+    draining.stdout.off("data", observeDrain);
+  }
+  const drainedReply = await submitted;
+  assert.equal(drainedReply?.status, 201, "in-flight create must finish with HTTP 201 during shutdown");
+  const drainedReceipt = status(drainedReply, 201, "Receipt");
+  assert.deepEqual(Object.keys(drainedReceipt).sort(), ["created_at", "id"], "drained create receipt is content-free");
+  async function assertDrainedCreate(message) {
+    const { rows: [persisted] } = await database.query(`
+      WITH scoped AS (
+        SELECT id, created_at, text, deleted_at FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2
+      )
+      SELECT (SELECT count(*)::integer FROM scoped) AS memories, count(*)::integer AS receipts,
+        count(*) FILTER (WHERE receipt.idempotency_key=$3 AND receipt.memory_id=$4 AND receipt.created_at=$5 AND EXISTS (
+          SELECT 1 FROM scoped WHERE id=receipt.memory_id AND created_at=$5 AND text=$6 AND deleted_at IS NULL
+        ))::integer AS linked
+      FROM lucid_memory.add_receipts AS receipt WHERE workspace_id=$1 AND user_id=$2
+    `, [workspace, drainOwner, drainKey, drainedReceipt.id, drainedReceipt.created_at, drainText]);
+    assert.deepEqual(persisted, { memories: 1, receipts: 1, linked: 1 }, message);
+  }
+  await assertDrainedCreate("drained create must persist one linked record and receipt before replay");
+  child = await start();
+  assert.notEqual(child.pid, draining.pid, "restart the standalone service");
+  status(await request(service, "/ready"), 200, "Status");
+  const drainedRecord = status(await byId(service, apiKey, drainOwner, drainedReceipt.id), 200, "Memory");
+  assert.ok(drainedRecord.id === drainedReceipt.id && drainedRecord.created_at === drainedReceipt.created_at &&
+    drainedRecord.user_id === drainOwner && drainedRecord.text === drainText, "restart reads the exact drained record");
+  const drainedReplay = status(await submitDrain(), 201, "Receipt");
+  assert.ok(isDeepStrictEqual(drainedReplay, drainedReceipt), "restart replays the original drained receipt");
+  await assertDrainedCreate("drained create replay must keep one linked record and receipt");
+  await database.query("DROP TRIGGER phase1a_receipt_barrier ON lucid_memory.add_receipts; DROP FUNCTION lucid_memory.phase1a_receipt_barrier()");
+  console.log("Create replay verified: a blocked HTTP create finished during graceful shutdown and kept its exact record and receipt after restart.");
+
+  const forcedOwner = "fixture-forced-drain";
+  const forcedKey = "forced-incomplete-create";
+  const payload = JSON.stringify({ user_id: forcedOwner, text: "Synthetic incomplete create" });
+  const forced = child;
+  let forcedOutput = "";
+  const observeForced = (chunk) => { forcedOutput += chunk.toString(); };
+  const sawForcedEvent = (event) => forcedOutput.split("\n").includes(JSON.stringify({ event }));
+  forced.stdout.on("data", observeForced);
+
+  const partialCreate = socketRequest(service + endpoint, { method: "POST", headers: {
+    authorization: `Bearer ${apiKey}`, "idempotency-key": forcedKey,
+    "content-type": "application/json", "content-length": Buffer.byteLength(payload) + 1, expect: "100-continue",
+  } });
+  let socket;
+  let socketClosedAt;
+  let requestClosed = false;
+  let acceptedHeaders = false;
+  const finalStatuses = [];
+  partialCreate.once("socket", (assigned) => {
+    socket = assigned;
+    assigned.once("close", () => { socketClosedAt = performance.now(); });
+  });
+  partialCreate.once("continue", () => { acceptedHeaders = true; });
+  partialCreate.once("close", () => { requestClosed = true; });
+  partialCreate.on("error", () => {});
+  partialCreate.on("response", (response) => {
+    finalStatuses.push(response.statusCode);
+    response.resume();
+  });
+
+  async function assertForcedCreateAbsent(message) {
+    const { rows: [persisted] } = await database.query(`
+      SELECT
+        (SELECT count(*)::integer FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2) AS memories,
+        count(*)::integer AS receipts,
+        count(*) FILTER (WHERE idempotency_key=$3)::integer AS matching
+      FROM lucid_memory.add_receipts WHERE workspace_id=$1 AND user_id=$2
+    `, [workspace, forcedOwner, forcedKey]);
+    assert.deepEqual(persisted, { memories: 0, receipts: 0, matching: 0 }, message);
+  }
+
+  try {
+    partialCreate.flushHeaders();
+    await until(() => acceptedHeaders || requestClosed, "accepted headers for the incomplete create", 2_000);
+    assert.ok(acceptedHeaders && socket && !socket.destroyed, "the service accepts headers on the owned active socket");
+    // The JSON is complete, but the advertised trailing whitespace byte never arrives.
+    assert.equal(partialCreate.write(payload), true, "the valid JSON portion is queued without backpressure");
+    assert.equal(partialCreate.writableEnded, false, "the active request body remains unfinished before shutdown");
+    assert.equal(socketClosedAt, undefined);
+    assert.deepEqual(finalStatuses, []);
+
+    const closed = once(forced, "close", { signal: AbortSignal.timeout(8_500) });
+    void closed.catch(() => {});
+    const signaledAt = performance.now();
+    assert.equal(forced.kill("SIGTERM"), true, "signal the forced-drain service once");
+    await until(() => sawForcedEvent("service_stopping"), "the forced drain to start", 2_000);
+    assert.equal(forced.exitCode, null, "the incomplete request keeps the service in its drain window");
+    assert.equal(socketClosedAt, undefined, "the active socket is not closed as an idle connection");
+    await until(() => socketClosedAt !== undefined, "the soft shutdown deadline to close the owned active socket", 8_000);
+    const socketDelay = socketClosedAt - signaledAt;
+    assert.ok(socketDelay >= 4_750 && socketDelay < 7_000,
+      "the owned socket closes at the forced drain deadline before the hard exit limit");
+    assert.deepEqual(finalStatuses, [], "no final response is sent for the incomplete create");
+    assert.deepEqual(await closed, [1, null], "forced drain exits with status 1 after closing the incomplete create");
+    const exitDelay = performance.now() - signaledAt;
+    assert.ok(exitDelay < 7_000, "the forced drain completes before the hard exit limit");
+    assert.ok(sawForcedEvent("service_stopped"), "forced drain completes ordinary cleanup before exit");
+    assert.equal(sawForcedEvent("service_shutdown_failed"), false);
+    await assertForcedCreateAbsent("forced drain leaves no scoped record or receipt");
+    console.log(`Forced drain timing: socket ${Math.round(socketDelay)} ms, process exit ${Math.round(exitDelay)} ms after SIGTERM.`);
+  } finally {
+    forced.stdout.off("data", observeForced);
+    partialCreate.destroy();
+    await until(() => requestClosed, "the owned incomplete client request to close", 2_000);
+  }
+  child = await start();
+  assert.notEqual(child.pid, forced.pid, "restart the standalone service after forced drain");
+  status(await request(service, "/ready"), 200, "Status");
+  assert.deepEqual(status(await listing(service, apiKey, forcedOwner), 200, "ListResult").items, [],
+    "the restarted service exposes no record for the incomplete create");
+  await assertForcedCreateAbsent("restart confirms zero scoped records and receipts after forced drain");
+  console.log("Forced drain verified: the incomplete HTTP create closed before the hard limit with no record or receipt, and restart was ready.");
 
   status(await byId(service, apiKey, user, first.id, "DELETE"), 204);
   const tombstoneSql = `SELECT text IS NULL AND metadata IS NULL AND search_vector IS NULL AS cleared,
@@ -923,11 +1347,21 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   status(await request(service, "/ready"), 200, "Status");
   assert.equal(status(await byId(service, apiKey, user, concurrent.id), 200, "Memory").id, concurrent.id);
   assert.deepEqual(status(await add(service, apiKey, user, "concurrent-key", content, {}), 201, "Receipt"), concurrent);
+  await assertConflictingReplay();
+  console.log("Create replay verified: concurrent different-payload creates left one linked row and receipt through restart.");
   assert.equal(status(await add(service, apiKey, user, "lost-response-key", "syntheticlostresponse"), 201, "Receipt").id, lostId);
   assert.deepEqual(status(await add(service, apiKey, user, "fixture-key", content, { z: [1, 2], a: true }), 201, "Receipt"), first);
   error(await byId(service, apiKey, user, first.id), 404, "not_found");
   assert.deepEqual(status(await listing(service, apiKey, pagingUser, 2, page1.next_cursor), 200, "ListResult").items.map((item) => item.id), order.slice(1));
   report("process interruption, retained data, replay and stable cursor after restart");
+  error(await byId(service, apiKey, continuationOwner, b), 404, "not_found");
+  const resumed = await checkedPage(2, anchor, livePositions.slice(2, 4), false, "Deleted pagination anchor resumes after restart");
+  await checkedPage(2, resumed, livePositions.slice(4), true, "Full terminal page stays stable after restart");
+  const resized = await checkedPage(3, anchor, livePositions.slice(2, 5), false, "Resumed pagination accepts a larger page size");
+  await checkedPage(1, resized, livePositions.slice(5), true, "Resized pagination reaches the same terminal record");
+  console.log("Pagination verified: HTTP traversed fixed timestamp ties and a deleted cursor anchor across restart.");
+  await assertUnicodeRoundTrip();
+  console.log("Unicode persistence verified: exact owner scope, text, metadata keys and original receipts survived restart.");
 
   assert.deepEqual(status(await byId(service, apiKey, editOwner, editId), 200, "Memory"), edited);
   status(await byId(service, apiKey, editOwner, editId, "DELETE"), 204);
@@ -935,11 +1369,69 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const { rows: [clearedEdit] } = await database.query("SELECT edit_revision FROM lucid_memory.memories WHERE id = $1", [editId]);
   assert.equal(clearedEdit.edit_revision, null);
   await assert.rejects(database.query("UPDATE lucid_memory.memories SET edit_revision=$2 WHERE id=$1", [editId, edited.revision]),
-    (failure) => failure.code === "23514" && failure.constraint === "deleted_memory_has_no_edit_revision");
+    (failure) => failure.code === "23514" && failure.constraint === "deleted_memory_has_no_edit_revision",
+    "Migration 003 rejects an edit revision on a tombstone");
   reportRevision("service restart kept the edit token and deletion scrubbed it");
 
   const retainedHistory = status(await historyOf(service, apiKey, historyOwner, historyId), 200, "PreviousResult");
   assert.deepEqual(retainedHistory, { current_revision: historyFinal.revision, previous: snapshotOf(clearedHistoryState) });
+
+  // This restarted service shuts down gracefully so its timeout path is included in V8 coverage.
+  const lockEdit = { text: "historyafterlock", if_revision: historyFinal.revision, retain_previous: true };
+  const writeThroughService = () => byId(service, apiKey, historyOwner, historyId, "PATCH", lockEdit);
+  const historyLock = await database.connect();
+  try {
+    await historyLock.query("BEGIN");
+    const locked = await historyLock.query(`
+      SELECT id FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3 FOR UPDATE
+    `, [workspace, historyOwner, historyId]);
+    assert.equal(locked.rowCount, 1, "the fixture's saved history row is locked");
+    const reply = await writeThroughService();
+    assert.equal(reply.status, 503, "Mutation proof 55P03 guarded write");
+    assert.equal(error(reply, 503, "unavailable"), "The service is unavailable.");
+    console.log("Mutation checkpoint 55P03 guarded write");
+    assert.deepEqual(Object.keys(reply.body), ["error"]);
+    assert.deepEqual(Object.keys(reply.body.error).sort(), ["code", "message", "request_id"]);
+  } finally {
+    await historyLock.query("ROLLBACK").catch((failure) => {
+      historyLock.release(true);
+      throw failure;
+    });
+    historyLock.release();
+  }
+  assert.deepEqual(status(await byId(service, apiKey, historyOwner, historyId), 200, "Memory"), historyFinal);
+  assert.deepEqual(status(await historyOf(service, apiKey, historyOwner, historyId), 200, "PreviousResult"), retainedHistory);
+  const retried = status(await writeThroughService(), 200, "Memory");
+  assert.equal(retried.id, historyFinal.id);
+  assert.equal(retried.created_at, historyFinal.created_at);
+  assert.equal(retried.text, lockEdit.text);
+  assert.deepEqual(retried.metadata, historyFinal.metadata);
+  assert.notEqual(retried.revision, historyFinal.revision);
+  assert.deepEqual(status(await historyOf(service, apiKey, historyOwner, historyId), 200, "PreviousResult"),
+    { current_revision: retried.revision, previous: snapshotOf(historyFinal) });
+
+  await database.query(`
+    CREATE FUNCTION lucid_memory.fixture_reject_history() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic rejected history edit' USING ERRCODE = '55P02'; END $$;
+    CREATE TRIGGER fixture_reject_history AFTER UPDATE ON lucid_memory.memories
+      FOR EACH ROW WHEN (NEW.text = 'historyrollback') EXECUTE FUNCTION lucid_memory.fixture_reject_history();
+  `);
+  try {
+    const rejected = await byId(service, apiKey, historyOwner, historyId, "PATCH", {
+      text: "historyrollback", if_revision: retried.revision, retain_previous: true,
+    });
+    assert.equal(rejected.status, 500, "Mutation proof 55P02 guarded write");
+    error(rejected, 500, "internal_error");
+    console.log("Mutation checkpoint 55P02 guarded write");
+    assert.deepEqual(status(await historyOf(service, apiKey, historyOwner, historyId), 200, "PreviousResult"),
+      { current_revision: retried.revision, previous: snapshotOf(historyFinal) });
+    assert.deepEqual(status(await byId(service, apiKey, historyOwner, historyId), 200, "Memory"), retried);
+  } finally {
+    await database.query("DROP TRIGGER fixture_reject_history ON lucid_memory.memories; DROP FUNCTION lucid_memory.fixture_reject_history()");
+  }
+
+  reportHistory("opted-in edits kept one scoped predecessor and stale and failed writes left it unchanged");
+
   status(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 204);
   status(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 204);
   const { rows: [scrubbed] } = await database.query(`
@@ -951,7 +1443,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await historyOf(service, apiKey, historyOwner, historyId), 404, "not_found");
   reportHistory("service restart preserved the predecessor and deletion and replay kept history scrubbed");
 
-
+  for (const [first, proof] of [
+    ["edit", "PATCH-first overlap committed the guarded edit before a content-free deletion with original replay."],
+    ["delete", "DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."],
+  ]) {
+    const race = await prepareGuardedDelete({ database, workspace, base: scoped, key: apiKey, owner: "fixture-guarded-delete-" + first });
+    const lastWrite = race.assertResponses(first, await race.overlap(first));
+    await race.assertDeleted(lastWrite);
+    console.log("Guarded delete verified: " + proof);
+  }
 
   const { rows: [applied] } = await database.query("SELECT checksum FROM lucid_memory.schema_migrations WHERE version=1");
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum='fixture-checksum-mismatch' WHERE version=1");
@@ -971,6 +1471,196 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 1, '"status":"unavailable"', { ...adminEnv, MEMORY_DATABASE_URL: roleUrl.toString() });
   status(await request(service, "/ready"), 200, "Status");
 
+  const interruptedOwner = "fixture-backend-loss";
+  const interruptedKey = "backend-loss-create-key";
+  const interruptedText = "Synthetic interrupted create";
+  const submitInterrupted = () => add(service, apiKey, interruptedOwner, interruptedKey, interruptedText);
+  await database.query(`
+    CREATE FUNCTION lucid_memory.phase1a_backend_loss_barrier() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM lucid_memory.add_receipts WHERE workspace_id = NEW.workspace_id
+          AND user_id = NEW.user_id AND memory_id = NEW.id AND idempotency_key = 'backend-loss-create-key') THEN
+          RAISE EXCEPTION 'lost-backend fixture requires a staged receipt';
+        END IF;
+        PERFORM pg_advisory_xact_lock(806501, 4);
+        RETURN NEW;
+      END;
+    $$;
+    CREATE TRIGGER phase1a_backend_loss_barrier AFTER INSERT ON lucid_memory.memories
+      FOR EACH ROW WHEN (NEW.user_id = 'fixture-backend-loss')
+      EXECUTE FUNCTION lucid_memory.phase1a_backend_loss_barrier();
+  `);
+  let terminatedCreate;
+  let unavailableCreate;
+  try {
+    const observer = await database.connect();
+    let locked = false;
+    let released = false;
+    try {
+      const { rows: [lock] } = await observer.query({
+        text: "SELECT pg_try_advisory_lock(806501, 4) AS acquired",
+        query_timeout: 250,
+      });
+      locked = lock.acquired;
+      assert.equal(locked, true, "acquire the backend loss advisory barrier");
+      terminatedCreate = submitInterrupted().catch(() => null);
+      await until(async () => {
+        const { rows } = await observer.query({
+          text: `WITH blocked AS MATERIALIZED (
+            SELECT pid FROM pg_stat_activity
+            WHERE datname = current_database() AND state = 'active'
+              AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+              AND regexp_replace(query, '^[[:space:]]+', '') LIKE 'INSERT INTO lucid_memory.memories%'
+          ) SELECT pg_terminate_backend(pid, 500) AS terminated
+            FROM blocked WHERE (SELECT count(*) FROM blocked) = 1`,
+          query_timeout: 700,
+        });
+        return rows[0]?.terminated === true;
+      }, "termination of the sole backend blocked after staging a synthetic create", 1_300);
+      console.log("Backend loss observation: PostgreSQL terminated the blocked create connection.");
+    } finally {
+      try {
+        if (locked) {
+          const { rows: [result] } = await observer.query({
+            text: "SELECT pg_advisory_unlock(806501, 4) AS released",
+            query_timeout: 250,
+          });
+          released = result.released;
+          assert.equal(released, true, "backend loss advisory barrier must unlock");
+        }
+      } finally {
+        observer.release(!released);
+      }
+    }
+  } finally {
+    unavailableCreate = await terminatedCreate;
+    await database.query(`DROP TRIGGER phase1a_backend_loss_barrier ON lucid_memory.memories;
+      DROP FUNCTION lucid_memory.phase1a_backend_loss_barrier()`);
+  }
+  assert.equal(unavailableCreate?.status ?? 0, 503, "interrupted create must return HTTP 503");
+  assert.equal(error(unavailableCreate, 503, "unavailable"), "The service is unavailable.");
+  assert.deepEqual(Object.keys(unavailableCreate.body), ["error"]);
+  assert.deepEqual(Object.keys(unavailableCreate.body.error).sort(), ["code", "message", "request_id"]);
+  status(await request(service, "/health"), 200, "Status");
+  status(await request(service, "/ready"), 200, "Status");
+  assert.equal(child.exitCode, null, "the standalone process stays alive after backend loss");
+  assert.equal(child.signalCode, null, "backend loss does not signal the standalone process");
+
+  const readInterruptedState = async ({ id = null, created_at = null } = {}) => {
+    const { rows: [state] } = await database.query(`
+      WITH scoped AS (
+        SELECT id, created_at, text, deleted_at FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2
+      )
+      SELECT (SELECT count(*)::integer FROM scoped) AS memories, count(*)::integer AS receipts,
+        count(*) FILTER (WHERE receipt.idempotency_key=$3 AND receipt.memory_id=$4 AND receipt.created_at=$5 AND EXISTS (
+          SELECT 1 FROM scoped WHERE id=receipt.memory_id AND created_at=$5 AND text=$6 AND deleted_at IS NULL
+        ))::integer AS linked
+      FROM lucid_memory.add_receipts AS receipt WHERE workspace_id=$1 AND user_id=$2
+    `, [workspace, interruptedOwner, interruptedKey, id, created_at, interruptedText]);
+    return state;
+  };
+  assert.deepEqual(await readInterruptedState(), { memories: 0, receipts: 0, linked: 0 },
+    "backend loss rolls back both the staged memory and receipt");
+  const recoveredReceipt = status(await submitInterrupted(), 201, "Receipt");
+  assert.deepEqual(Object.keys(recoveredReceipt).sort(), ["created_at", "id"], "recovered create receipt is content-free");
+  const recoveredRecord = status(await byId(service, apiKey, interruptedOwner, recoveredReceipt.id), 200, "Memory");
+  assert.ok(recoveredRecord.id === recoveredReceipt.id && recoveredRecord.user_id === interruptedOwner &&
+    recoveredRecord.created_at === recoveredReceipt.created_at && recoveredRecord.text === interruptedText,
+    "same-key recovery reads the exact new record");
+  assert.ok(isDeepStrictEqual(status(await submitInterrupted(), 201, "Receipt"), recoveredReceipt),
+    "same-key recovery replays its original receipt");
+  assert.deepEqual(await readInterruptedState(recoveredReceipt), { memories: 1, receipts: 1, linked: 1 },
+    "same-key recovery leaves one linked memory and receipt");
+  console.log("Create replay verified: a terminated PostgreSQL backend rolled back a staged create and the same service recovered one receipt.");
+
+  const readOnlyOwner = "fixture-read-only-readiness";
+  const readOnlyKey = "fixture-read-only-recovery";
+  const readOnlyText = "Synthetic writable recovery";
+  await database.query(`
+    CREATE ROLE phase1a_runtime_grants;
+    GRANT USAGE ON SCHEMA lucid_memory TO phase1a_runtime_grants;
+    GRANT SELECT ON lucid_memory.schema_migrations TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT, UPDATE ON lucid_memory.memories TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.add_receipts TO phase1a_runtime_grants;
+  `);
+  const writableUrl = new URL(connectionString);
+  writableUrl.searchParams.set("options", "-c role=phase1a_runtime_grants");
+  const readOnlyUrl = new URL(writableUrl);
+  readOnlyUrl.searchParams.set("options", "-c role=phase1a_runtime_grants -c default_transaction_read_only=on");
+  const readOnlyEnv = { ...adminEnv, MEMORY_DATABASE_URL: readOnlyUrl.href };
+  const observer = new pg.Client({ connectionString: readOnlyUrl.href, connectionTimeoutMillis: 1_000, statement_timeout: 1_500 });
+  observer.on("error", () => {});
+  try {
+    await observer.connect();
+    const { rows: [witness] } = await observer.query(`
+      SELECT current_user AS role, current_setting('transaction_read_only') AS mode,
+             has_schema_privilege('lucid_memory', 'USAGE') AND
+             has_table_privilege('lucid_memory.schema_migrations', 'SELECT') AND
+             has_table_privilege('lucid_memory.memories', 'SELECT') AND
+             has_table_privilege('lucid_memory.memories', 'INSERT') AND
+             has_table_privilege('lucid_memory.memories', 'UPDATE') AND
+             has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.add_receipts', 'INSERT') AS has_grants
+    `);
+    assert.deepEqual(witness, { role: "phase1a_runtime_grants", mode: "on", has_grants: true });
+  } finally {
+    await observer.end();
+  }
+  console.log("Read-only fixture observed: PostgreSQL read-only transactions with all required runtime grants.");
+  const stopStandalone = async () => {
+    const closed = once(child, "close", { signal: AbortSignal.timeout(8_000) });
+    void closed.catch(() => {}); // Preserve the signal assertion if the child has already exited.
+    assert.equal(child.kill("SIGTERM"), true);
+    assert.deepEqual(await closed, [0, null]);
+  };
+  const restartWith = async (environment) => {
+    await stopStandalone();
+    child = await start(environment);
+  };
+  await restartWith(readOnlyEnv);
+  status(await request(service, "/health"), 200, "Status");
+  const readiness = await request(service, "/ready");
+  assert.equal(readiness.status, 503, "read-only PostgreSQL sessions must report unavailable");
+  const assertUnavailable = (reply) => {
+    assert.equal(error(reply, 503, "unavailable"), "The service is unavailable.");
+    assert.deepEqual(Object.keys(reply.body), ["error"]);
+    assert.deepEqual(Object.keys(reply.body.error).sort(), ["code", "message", "request_id"]);
+  };
+  assertUnavailable(readiness);
+  assertUnavailable(await listing(service, apiKey, readOnlyOwner));
+  const submitReadOnly = () => add(service, apiKey, readOnlyOwner, readOnlyKey, readOnlyText);
+  assertUnavailable(await submitReadOnly());
+  await runCommand("status", 1, '"status":"unavailable"', readOnlyEnv);
+
+  const readOnlyCounts = async (receipt) => {
+    const { rows: [counts] } = await database.query(`
+      WITH scoped AS (
+        SELECT id, created_at, text, deleted_at FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2
+      )
+      SELECT (SELECT count(*)::integer FROM scoped) AS memories, count(*)::integer AS receipts,
+        count(*) FILTER (WHERE receipt.idempotency_key=$3 AND receipt.memory_id=$4 AND receipt.created_at=$5 AND EXISTS (
+          SELECT 1 FROM scoped WHERE id=receipt.memory_id AND created_at=$5 AND text=$6 AND deleted_at IS NULL
+        ))::integer AS linked
+      FROM lucid_memory.add_receipts AS receipt WHERE workspace_id=$1 AND user_id=$2
+    `, [workspace, readOnlyOwner, readOnlyKey, receipt?.id ?? null, receipt?.created_at ?? null, readOnlyText]);
+    return counts;
+  };
+  assert.deepEqual(await readOnlyCounts(), { memories: 0, receipts: 0, linked: 0 });
+  const writableEnv = { ...adminEnv, MEMORY_DATABASE_URL: writableUrl.href };
+  await restartWith(writableEnv);
+  status(await request(service, "/ready"), 200, "Status");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  const writableReceipt = status(await submitReadOnly(), 201, "Receipt");
+  assert.deepEqual(Object.keys(writableReceipt).sort(), ["created_at", "id"]);
+  const writableRecord = status(await byId(service, apiKey, readOnlyOwner, writableReceipt.id), 200, "Memory");
+  assert.ok(writableRecord.id === writableReceipt.id && writableRecord.user_id === readOnlyOwner &&
+    writableRecord.created_at === writableReceipt.created_at && writableRecord.text === readOnlyText);
+  assert.ok(isDeepStrictEqual(status(await submitReadOnly(), 201, "Receipt"), writableReceipt));
+  assert.deepEqual(await readOnlyCounts(writableReceipt), { memories: 1, receipts: 1, linked: 1 });
+  console.log("Readiness verified: read-only PostgreSQL stayed unavailable with write grants and recovered one linked receipt after reconnection.");
+  await restartWith(adminEnv);
+
   const bootQuery = "SELECT pg_postmaster_start_time() AS started";
   const databaseBoot = (await database.query(bootQuery)).rows[0].started;
   const installed = process.env.LUCID_TEST_SDK_ARTIFACTS;
@@ -985,7 +1675,9 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.equal(status(await byId(service, apiKey, user, concurrent.id), 200, "Memory").id, concurrent.id);
   assert.ok((await database.query(bootQuery)).rows[0].started > databaseBoot);
   if (installed) {
-    await exerciseInstalledSdks(installed, service, apiKey);
+    paginationCursors.push(...await exerciseInstalledSdks(installed, service, apiKey, {
+      userId: continuationOwner, positions: livePositions.filter(([id]) => id !== b),
+    }));
     await exerciseScopedExport(installed, scoped, apiKey, workspaceBKey, async (userId, count) => {
       await database.query(`
         INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at)
@@ -1014,12 +1706,28 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       assert.equal(update.rowCount, 1, "Set one evaluation fixture timestamp");
     },
   });
+  const browserReplayPrivate = [];
   if (process.env.LUCID_TEST_BROWSER === "1") {
     const { exerciseBrowser } = await import("./browser-demo.mjs");
     if (installed) await exerciseExamples(installed, service, apiKey);
     const restartFrom = child.pid;
     await exerciseBrowser({
       origin: service, key: apiKey, secrets: [dbPassword, connectionString, cursorSecret],
+      async assertBrowserCreate({ sourceRef, createKey, receipt }) {
+        const { rows: [persisted] } = await database.query(`
+          WITH matching AS (
+            SELECT id FROM lucid_memory.memories
+            WHERE workspace_id=$1 AND user_id=$2 AND source_ref=$3
+          )
+          SELECT (SELECT count(*)::integer FROM matching) AS memories, count(*)::integer AS receipts,
+            count(*) FILTER (WHERE idempotency_key=$4 AND memory_id=$5 AND created_at=$6)::integer AS linked
+          FROM lucid_memory.add_receipts JOIN matching ON matching.id=memory_id
+          WHERE workspace_id=$1 AND user_id=$2
+        `, [workspace, "demo-mira", sourceRef, createKey, receipt.id, receipt.created_at]);
+        assert.deepEqual(persisted, { memories: 1, receipts: 1, linked: 1 },
+          "browser create must have one scoped memory and original receipt");
+        browserReplayPrivate.push(createKey);
+      },
       async stopMemory() {
         const closed = once(child, "close");
         child.kill("SIGTERM");
@@ -1032,15 +1740,46 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       },
     });
   }
-  const stopped = once(child, "close");
-  child.kill("SIGTERM");
-  assert.equal((await stopped)[0], 0);
+  await proveBffReceiptRecovery({ service, database, apiKey, workspace });
+  const beforeRotation = status(await byId(service, apiKey, drainOwner, drainedReceipt.id), 200, "Memory");
+  const originalPage = status(await listing(service, apiKey, pagingUser, 2, page1.next_cursor), 200, "ListResult");
+  assert.deepEqual(originalPage.items.map(({ id }) => id), order.slice(1));
+  assert.equal(originalPage.next_cursor, null);
+  const databaseBeforeRotation = (await database.query(bootQuery)).rows[0].started;
+  const pidBeforeRotation = child.pid;
+  const replacementBearer = randomBytes(32).toString("hex");
+  await restartWith({ ...adminEnv, MEMORY_API_KEY: replacementBearer });
+  assert.notEqual(child.pid, pidBeforeRotation, "Bearer rotation starts a new standalone process.");
+  status(await request(service, "/ready"), 200, "Status");
+  assert.deepEqual((await database.query(bootQuery)).rows[0].started, databaseBeforeRotation,
+    "Bearer rotation reuses the existing PostgreSQL process.");
+
+  const retiredRead = await byId(service, apiKey, drainOwner, drainedReceipt.id);
+  assert.equal(retiredRead.status, 401, "Retired bearer must be refused after restart.");
+  assert.equal(error(retiredRead, 401, "unauthenticated"), "A valid bearer credential is required.");
+  error(await submitDrain(), 401, "unauthenticated");
+  const afterRotation = status(await byId(service, replacementBearer, drainOwner, drainedReceipt.id), 200, "Memory");
+  assert.ok(isDeepStrictEqual(afterRotation, beforeRotation), "Replacement bearer reads the exact scoped record.");
+  error(await byId(service, replacementBearer, otherUser, drainedReceipt.id), 404, "not_found");
+  const rotatedReplay = status(await add(service, replacementBearer, drainOwner, drainKey, drainText), 201, "Receipt");
+  assert.ok(isDeepStrictEqual(rotatedReplay, drainedReceipt), "Bearer rotation keeps the original create receipt.");
+  await assertDrainedCreate("Bearer rotation and replay must keep one linked record and receipt.");
+  const continued = status(await listing(service, replacementBearer, pagingUser, 2, page1.next_cursor), 200, "ListResult");
+  assert.ok(isDeepStrictEqual(continued, originalPage), "Bearer rotation keeps the exact old cursor continuation.");
+  await stopStandalone();
   const logged = logs.join("");
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));
-  for (const privateValue of [...evaluationPrivate, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
-    connectionString, user, reference, exactRef, variantRef, filterText, startEdit.revision, winner.revision, edited.revision, historyId, "historyone", "historycleared", "historyrollback", "fixture-key", "syntheticlostresponse", page1.next_cursor]) {
+  for (const privateValue of [...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
+    connectionString, user, reference, exactRef, variantRef, filterText, ...unicodeUsers, ...unicodeTexts, unicodeKey,
+    ...unicodeUsers.map((owner) => new URLSearchParams({ user_id: owner }).toString()),
+    startEdit.revision, winner.revision, edited.revision, historyId, lockEdit.text,
+    "historyone", "historycleared", "historyrollback", "fixture-key", "syntheticlostresponse", page1.next_cursor,
+    continuationOwner, continuationText, drainOwner, drainKey, drainText, drainedReceipt.id,
+    interruptedOwner, interruptedKey, interruptedText, recoveredReceipt.id,
+    readOnlyOwner, readOnlyKey, readOnlyText, readOnlyUrl.href, writableUrl.href, writableReceipt.id, ...paginationCursors]) {
     assert.ok(!logged.includes(privateValue), "operational logs must omit fixture data and secrets");
   }
+  console.log("Bearer rotation verified: retired key was refused and the replacement preserved the record, receipt and cursor with redacted diagnostics.");
   report("incompatible schema, dependency outage, recovery, graceful shutdown and redacted logs");
 });

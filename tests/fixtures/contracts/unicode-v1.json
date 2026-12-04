@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "byte_limits": { "user_id": 256, "query": 1024, "text": 32768, "filter_key": 128, "filter_value": 256 },
+  "wire_limits": { "cursor": 1024, "error_code": 80, "error_message": 256 },
+  "byte_units": [
+    { "id": "ascii", "value": "x", "width": 1 },
+    { "id": "two", "value": "é", "width": 2 },
+    { "id": "three", "value": "青", "width": 3 },
+    { "id": "four", "value": "🌱", "width": 4 }
+  ],
+  "wire_units": [
+    { "id": "ascii", "value": "x", "width": 1 },
+    { "id": "astral", "value": "🌱", "width": 1 }
+  ],
+  "deltas": [-1, 0, 1],
+  "literal": [
+    { "id": "scope-nfc", "field": "user_id", "value": "Quality Café +/青", "valid": true },
+    { "id": "scope-nfd", "field": "user_id", "value": "Quality Café +/青", "valid": true },
+    { "id": "scope-internal-space", "field": "user_id", "value": "Team +/🌱 work", "valid": true },
+    { "id": "scope-edge-space", "field": "user_id", "value": " Team", "valid": false },
+    { "id": "scope-edge-bom", "field": "user_id", "value": "Team﻿", "valid": false },
+    { "id": "scope-control", "field": "user_id", "value": "Team\u0085name", "valid": false },
+    { "id": "scope-nul", "field": "user_id", "value": "Team\u0000name", "valid": false },
+    { "id": "scope-surrogate", "field": "user_id", "value": "Team\ud800name", "valid": false },
+    { "id": "text-whitespace-preserved", "field": "text", "value": " Café Café\t🌱 ", "valid": true },
+    { "id": "text-blank", "field": "text", "value": "\u00a0\ufeff\u2028", "valid": false },
+    { "id": "text-c1-not-trimmed", "field": "text", "value": "\u0085", "valid": true },
+    { "id": "text-nul", "field": "text", "value": "field\u0000value", "valid": false },
+    { "id": "text-high-surrogate", "field": "text", "value": "\ud800", "valid": false },
+    { "id": "text-low-surrogate", "field": "text", "value": "\udfff", "valid": false },
+    { "id": "query-whitespace-preserved", "field": "query", "value": "\tCafé +/青 🌱 ", "valid": true },
+    { "id": "query-blank", "field": "query", "value": "\u3000\ufeff", "valid": false },
+    { "id": "query-nul", "field": "query", "value": "search\u0000term", "valid": false },
+    { "id": "query-surrogate", "field": "query", "value": "search\udfff", "valid": false },
+    { "id": "filter-key-literal", "field": "filter_key", "value": "Café.🌱", "valid": true },
+    { "id": "filter-key-empty", "field": "filter_key", "value": "", "valid": false },
+    { "id": "filter-value-empty", "field": "filter_value", "value": "", "valid": true },
+    { "id": "filter-value-whitespace-preserved", "field": "filter_value", "value": "  Café ﻿", "valid": true },
+    { "id": "filter-key-nul", "field": "filter_key", "value": "key\u0000", "valid": false },
+    { "id": "filter-value-surrogate", "field": "filter_value", "value": "value\ud800", "valid": false },
+    { "id": "metadata-key-surrogate", "field": "metadata_key", "value": "key\udfff", "valid": false },
+    { "id": "metadata-value-nul", "field": "metadata_value", "value": "value\u0000", "valid": false },
+    { "id": "metadata-value-exact", "field": "metadata_value", "value": " Café Café 🌱 ", "valid": true },
+    { "id": "cursor-opaque-punctuation", "field": "cursor", "value": "opaque+/?=", "valid": true },
+    { "id": "cursor-empty", "field": "cursor", "value": "", "valid": false },
+    { "id": "cursor-nul", "field": "cursor", "value": "opaque\u0000value", "valid": false },
+    { "id": "cursor-surrogate", "field": "cursor", "value": "opaque\ud800", "valid": false },
+    { "id": "error-code-empty", "field": "error_code", "value": "", "valid": false },
+    { "id": "error-message-empty", "field": "error_message", "value": "", "valid": false }
+  ]
+}

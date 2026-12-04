@@ -42,9 +42,10 @@ button { padding: .58rem .85rem; border: 1px solid transparent; }
 .primary { background: var(--blue); color: white; border-color: var(--blue); }
 .primary:hover:not(:disabled) { background: #154591; }
 .quiet { background: #f4f8fc; color: #24496c; border-color: var(--border); }
-.quiet:hover:not(:disabled), .record:hover { background: #e7f2fe; border-color: #95b8e4; }
+.quiet:hover:not(:disabled, [aria-disabled="true"]), .record:hover { background: #e7f2fe; border-color: #95b8e4; }
 .danger { color: #96322b; }
 .action { background: #fbe8e5; border-color: #e5a59f; }
+button[aria-disabled="true"] { cursor: default; background: #eef1f5; color: var(--muted); border-color: var(--border); }
 .grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(16rem, 1fr); gap: 18px; align-items: start; }
 .stack { display: grid; gap: 18px; }
 .panel { background: white; border: 1px solid var(--border); border-radius: 13px; padding: clamp(1rem, 2.8vw, 1.55rem); box-shadow: 0 1px 2px #2233490a; }

@@ -1,12 +1,12 @@
 {
   "name": "@lucidnodes/memory-example-plain",
-  "version": "0.1.0-dev.13",
+  "version": "0.1.0-dev.14",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidnodes/memory": "0.1.0-dev.13"
+    "@lucidnodes/memory": "0.1.0-dev.14"
   }
 }

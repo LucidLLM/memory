@@ -1,4 +1,4 @@
-# Memory v1 contracts
+# LucidLLM Memory v1 contracts
 
 This document governs contract ownership and conformance for the planned SDKs and service. [The API reference](api.md) specifies the endpoints and wire semantics. The service uses the TypeScript runtime validators and publishes generated references and shared synthetic vectors. SDK adapters are scheduled for Phase 1B.
 

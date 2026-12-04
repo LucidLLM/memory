@@ -131,11 +131,11 @@ function actor(state: Session) {
 }
 
 function sessionToken(request: Request): string | undefined {
-  const cookies = values(request, "cookie").flatMap((header) => header.split(";"))
+  const [sessionCookie, ...duplicates] = values(request, "cookie").flatMap((header) => header.split(";"))
     .map((field) => field.trim()).filter((field) => field.startsWith(cookie + "="));
-  if (cookies.length !== 1) return;
-  const token = cookies[0]?.slice(cookie.length + 1);
-  if (token && /^[a-f0-9]{64}$/.test(token)) return token;
+  if (sessionCookie === undefined || duplicates.length > 0) return;
+  const token = sessionCookie.slice(cookie.length + 1);
+  if (/^[a-f0-9]{64}$/.test(token)) return token;
 }
 
 export function createDemoApp(options: DemoOptions) {
@@ -351,28 +351,30 @@ export function createDemoApp(options: DemoOptions) {
   }
 
   app.use((_request: Request, _response: Response, next: NextFunction) => next(missing()));
-  const errors: ErrorRequestHandler = (error: unknown, _request, response, next) => {
-    if (response.headersSent) return next(new Error("Could not complete the response."));
-    let failure = error instanceof HostError ? error : new HostError(500, "internal_error");
-    if (error instanceof URIError) failure = badInput();
-    if (typeof error === "object" && error !== null && "type" in error) {
-      if (error.type === "entity.too.large") failure = new HostError(413, "payload_too_large");
-      if (error.type === "encoding.unsupported") failure = new HostError(415, "unsupported_media_type");
-      if (error.type === "request.aborted" || error.type === "request.size.invalid") failure = badInput();
-    }
-    if (error instanceof MemoryApiError) {
-      const upstreamId = schemas.RequestId.safeParse(error.requestId);
-      if (error.kind === "http" && error.status && error.code && knownCodes.has(error.code) && error.status !== 401) {
-        failure = new HostError(error.status, error.code, upstreamId.success ? upstreamId.data : undefined);
-      } else {
-        failure = new HostError(503, "unavailable", upstreamId.success ? upstreamId.data : undefined);
-      }
-    }
-    if (failure.requestId) response.setHeader("X-Request-Id", failure.requestId);
-    response.status(failure.status).json({
-      error: { code: failure.code, message: failure.message, request_id: response.getHeader("X-Request-Id") },
-    });
-  };
-  app.use(errors);
+  app.use(handleDemoError);
   return app;
 }
+
+export const handleDemoError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
+  if (response.headersSent) return next(new Error("Could not complete the response."));
+  let failure = error instanceof HostError ? error : new HostError(500, "internal_error");
+  if (error instanceof URIError) failure = badInput();
+  if (typeof error === "object" && error !== null && "type" in error) {
+    if (error.type === "entity.too.large") failure = new HostError(413, "payload_too_large");
+    if (error.type === "encoding.unsupported") failure = new HostError(415, "unsupported_media_type");
+    if (error.type === "request.aborted" || error.type === "request.size.invalid") failure = badInput();
+  }
+  if (error instanceof MemoryApiError) {
+    const upstreamId = schemas.RequestId.safeParse(error.requestId);
+    const requestId = upstreamId.success ? upstreamId.data : undefined;
+    if (error.kind === "http" && error.status && error.code && knownCodes.has(error.code) && error.status !== 401) {
+      failure = new HostError(error.status, error.code, requestId);
+    } else {
+      failure = new HostError(503, "unavailable", requestId);
+    }
+  }
+  if (failure.requestId) response.setHeader("X-Request-Id", failure.requestId);
+  response.status(failure.status).json({
+    error: { code: failure.code, message: failure.message, request_id: response.getHeader("X-Request-Id") },
+  });
+};

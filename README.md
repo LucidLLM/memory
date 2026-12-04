@@ -1,34 +1,33 @@
-# Memory by Lucid Nodes
+# LucidLLM Memory by Lucid Nodes
 
-Memory is a self-hosted service and SDK for applications that need to save, retrieve and manage durable memory for AI agents. The TypeScript and Python SDKs use the same HTTP contract. Developers run the service and PostgreSQL on infrastructure they control.
-
-The workspace builds a PostgreSQL-backed HTTP service and typed TypeScript and Python SDKs for scoped memory operations. Start with the [local service and SDK walkthrough](docs/getting-started.md). The [browser dashboard](docs/demo.md) exercises the service through a separate Express host. The [local Compose install](docs/operations.md#local-compose-install) runs the service with a dedicated PostgreSQL 16 volume.
+LucidLLM Memory adds durable memory to applications and AI agents. You run a self-hosted HTTP service with PostgreSQL and call it from TypeScript, React through your application backend, or Python. It supports explicit saves, scoped retrieval, lexical search, guarded edits, deletion, and safe create retries. These operations require no model credentials.
 
 ## Start here
 
-| If you want to | Read |
+| Goal | Guide |
 | --- | --- |
-| Review verification and planned work | [Testing](docs/testing.md) and [roadmap](docs/roadmap.md) |
-| Understand service and SDK boundaries | [Architecture](docs/architecture.md) and [API design](docs/api.md) |
-| Install, connect and test the first release once built | [Getting started](docs/getting-started.md) |
-| Compare lightweight examples and the full demo | [Demo guide](docs/demo.md) |
-| Review architecture and third-party attribution | [Source provenance](docs/source-audit.md) |
-| Browse all guides | [Documentation index](docs/README.md) |
+| Start the service and try a synthetic create and search | [Getting started](docs/getting-started.md) or the [local Compose install](docs/operations.md#local-compose-install) |
+| Connect an existing application | [TypeScript and React](docs/sdk-typescript.md), [sync and async Python](docs/sdk-python.md), and [HTTP v1](docs/api.md) |
+| Try the browser workflow | [Demo and examples](docs/demo.md) |
+| Review the deployment scope and recovery steps | [Supported operator profile](docs/commercial-readiness.md#supported-operator-profile), [operations](docs/operations.md), and [product limits](docs/limitations.md) |
+| Build, test or propose a change | [Contributing](CONTRIBUTING.md) and the [development guide](docs/development.md) |
+| Review current work and future milestones | [testing](docs/testing.md), [roadmap](docs/roadmap.md), and [all documentation](docs/README.md) |
+
+## Preview status
+
+The dev14 candidate is verified for source builds and local package archives on the documented private self-hosted profile. It uses Node.js 24, Python 3.12 for the Python SDK, PostgreSQL 16, HTTP v1, and schema revision 4. Follow the [archive installation steps](docs/getting-started.md#install-candidate-packages) for these preview packages. The service binds to loopback by default. The service derives the workspace from its configured bearer. Your trusted application authenticates users and supplies the authorized user ID. See [security and data boundaries](docs/security.md).
 
 ## Repository layout
 
 | Location | Responsibility |
 | --- | --- |
-| `packages/contracts/` | Runtime request, response and error schemas. Generates the shared wire references. |
-| `packages/core/` | Pure Memory domain rules. |
-| `packages/server/` | Memory service composition, Express integration and PostgreSQL storage. |
-| `packages/client/`, `packages/react/` | Public TypeScript HTTP client and optional React integration. |
-| `packages/python/` | Sync and async Python HTTP client, distributed independently. |
-| `services/memory/` | Standalone self-hosted service, migration tooling and lifecycle. |
-| `demo/` | Full application, with a React frontend and an Express application backend. |
-| `examples/` | Small independently understandable plain JavaScript, React and Python consumers. |
-| `tests/fixtures/contracts/` | Shared request, response and fixture cases for both SDKs. |
+| `packages/contracts/` | Runtime request, response and error schemas and generated wire references |
+| `packages/core/` | Pure Memory domain rules |
+| `packages/server/` | HTTP routes, PostgreSQL storage and migrations |
+| `packages/client/`, `packages/react/` | Public TypeScript HTTP client and optional React integration |
+| `packages/python/` | Sync and async Python HTTP client |
+| `services/memory/` | Standalone service lifecycle and administrative commands |
+| `demo/`, `examples/` | Full browser demo and small SDK consumers |
+| `tests/fixtures/contracts/` | Shared contract fixtures for both SDKs |
 
-The first usable milestone supports explicit memory writes, scoped retrieval and search, edits, deletion and restart durability. It uses deterministic PostgreSQL search and needs no model credentials. Later releases add provenance, semantic retrieval, policy and consolidation, then self-hosted operational controls. See [roadmap](docs/roadmap.md).
-
-The intended license for this repository is [Apache-2.0](LICENSE). See [contributing](CONTRIBUTING.md) and the [security policy](SECURITY.md).
+LucidLLM Memory is licensed under [Apache-2.0](LICENSE). See the [copyright and publisher notice](NOTICE). Dependencies retain their own [license terms and attribution](notices/THIRD_PARTY_NOTICES.md). See [security reporting](SECURITY.md) for suspected vulnerabilities.

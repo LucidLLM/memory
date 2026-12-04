@@ -1,6 +1,6 @@
 # Limits and troubleshooting
 
-See [testing](testing.md) for the checks supported by this snapshot.
+The preview was verified on the [private self-hosted profile](commercial-readiness.md#supported-operator-profile). The [testing guide](testing.md) describes the verification procedures.
 
 ## First release boundaries
 
@@ -10,7 +10,7 @@ See [testing](testing.md) for the checks supported by this snapshot.
 - Deletion removes active Memory content. Operational data retention includes transaction logs, backup copies and identifier-bearing receipts or tombstones.
 - A rollback from a pre-upgrade backup recovers data through that backup timestamp. Reconcile later writes and deletions before serving from the restored database. The measurements describe a local synthetic fixture run.
 - Updates without a revision precondition use last committed write wins. For guarded edits, pass the revision from the current scoped read and resolve a conflict before trying to write again. Preserve the original key and request when replaying an uncertain create.
-- The starter defines an independent API and independent package names. Integrations using a different API need an explicit compatibility or migration adapter when available.
+- Existing integrations that use another service's API need a compatibility or migration adapter. Use the [HTTP v1 contract](api.md) to plan the mapping.
 
 ## Diagnose failures
 

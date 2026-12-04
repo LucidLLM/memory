@@ -53,13 +53,15 @@ const messages: Record<FailureKind, string> = {
 
 type FailureDetails = { status?: number; code?: string; requestId?: string; retryable?: boolean };
 export class MemoryApiError extends Error {
+  readonly kind: FailureKind;
   readonly status: number | undefined;
   readonly code: string | undefined;
   readonly requestId: string | undefined;
   readonly retryable: boolean;
 
-  constructor(readonly kind: FailureKind, details: FailureDetails = {}) {
+  constructor(kind: FailureKind, details: FailureDetails = {}) {
     super(messages[kind]);
+    this.kind = kind;
     this.name = "MemoryApiError";
     this.status = details.status;
     this.code = details.code;

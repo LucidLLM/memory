@@ -53,7 +53,7 @@ const metadataEquals = z.strictObject({
   value: metadataString.max(256).refine((value) => encoder.encode(value).length <= 256)
     .meta({ "x-maxUtf8Bytes": 256, description: "Exact metadata string, including an empty string." }),
 });
-const cursor = z.string().min(1).max(1_024);
+const cursor = z.string().min(1).max(1_024).refine(storageString);
 const page = z.number().int().min(1).max(limits.maxPage).meta({ default: limits.defaultPage });
 const metadata = z.custom<JsonObject>(
   (value) => value !== null && typeof value === "object" && !Array.isArray(value) && validJson(value, 0) &&

@@ -56,12 +56,12 @@ for (const operation of operations) {
 
 const documents = {
   "docs/schemas/openapi.json": {
-    openapi: "3.1.0", info: { title: "Lucid Nodes Memory", version: "1.0.0" },
+    openapi: "3.1.0", info: { title: "LucidLLM Memory", version: "1.0.0" },
     jsonSchemaDialect: schemaFormat, paths,
     components: { schemas: components, securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
   },
   "docs/schemas/memory.schema.json": {
-    $schema: schemaFormat, $id: "urn:lucidnodes:memory:v1:schema", title: "Lucid Nodes Memory v1 schema definitions", $defs: components,
+    $schema: schemaFormat, $id: "urn:lucidnodes:memory:v1:schema", title: "LucidLLM Memory v1 schema definitions", $defs: components,
   },
 };
 

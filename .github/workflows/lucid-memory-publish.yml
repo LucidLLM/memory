@@ -1,8 +1,8 @@
-name: Lucid Memory prerelease publishing
+name: LucidLLM Memory prerelease publishing
 
 on:
   workflow_run:
-    workflows: [Lucid Memory campaign verification]
+    workflows: [LucidLLM Memory campaign verification]
     types: [completed]
     branches: [automation/lucid-memory-subscription]
 

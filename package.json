@@ -1,6 +1,6 @@
 {
   "name": "lucidnodes-memory-workspace",
-  "version": "0.1.0-dev.13",
+  "version": "0.1.0-dev.14",
   "private": true,
   "engines": {
     "node": "24.x"
@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "build": "node scripts/build-workspaces.mjs",
-    "test": "node --test --test-reporter=tap --experimental-test-coverage --test-coverage-include='**/dist/**/*.js' --test-coverage-exclude='**/node_modules/**' tests/*.test.mjs",
+    "test": "bash scripts/test-node",
     "generate:notices": "python3.12 -I scripts/dependency-notices.py generate",
     "check:notices": "python3.12 -I scripts/dependency-notices.py check",
     "check:docs": "python3 scripts/check-source.py docs",
@@ -32,7 +32,11 @@
     "demo:example:web": "npm run dev --workspace examples/react -- --port 5174",
     "example:plain": "node examples/plain/dist/cli.js",
     "test:demo": "node --test --test-reporter=tap tests/demo.test.mjs",
-    "test:demo:ui": "bash scripts/test-demo-ui"
+    "test:demo:ui": "bash scripts/test-demo-ui",
+    "test:acceptance:service": "node tests/acceptance/run.mjs service",
+    "test:acceptance:browser": "node tests/acceptance/run.mjs browser",
+    "test:acceptance:strict": "node tests/acceptance/run.mjs strict",
+    "test:acceptance:scope": "node tests/acceptance/run.mjs scope"
   },
   "devDependencies": {
     "typescript": "5.9.3",
@@ -45,6 +49,7 @@
     "esbuild": "0.25.12",
     "react-test-renderer": "18.3.1",
     "playwright-core": "1.57.0",
-    "vite": "6.4.6"
+    "vite": "6.4.6",
+    "@cucumber/cucumber": "13.3.0"
   }
 }

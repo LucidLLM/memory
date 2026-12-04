@@ -7,6 +7,8 @@ import { build } from "esbuild";
 const workspaces = ["contracts", "core", "server", "client", "react"];
 const scratch = process.argv[2];
 const archives = [];
+const packedIdentity = new Map();
+const expectedName = (name) => name === "client" ? "@lucidnodes/memory" : "@lucidnodes/memory-" + name;
 const packageModules = {
   contracts: ["schema", "operations"],
   core: ["canonical"],
@@ -20,6 +22,14 @@ for (const name of workspaces) {
   const args = ["pack", "--ignore-scripts", "--json", "--workspace", workspace, "--pack-destination", scratch];
   console.log("+ npm", args.join(" "));
   const [archive] = JSON.parse(execFileSync("npm", args, { encoding: "utf8" }));
+  const manifest = JSON.parse(readFileSync(join(workspace, "package.json"), "utf8"));
+  assert.equal(manifest.name, expectedName(name), workspace);
+  assert.equal(manifest.license, "Apache-2.0", workspace);
+  assert.ok(typeof manifest.description === "string" && manifest.description.trim(), workspace);
+  assert.equal(archive.name, manifest.name, workspace);
+  assert.equal(archive.version, manifest.version, workspace);
+  assert.match(archive.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+  packedIdentity.set(name, { manifest, integrity: archive.integrity });
   const expected = ["README.md", "package.json", "dist/LICENSE", "dist/THIRD_PARTY_NOTICES.txt", "dist/index.js", "dist/index.d.ts"];
   for (const module of packageModules[name]) expected.push(`dist/${module}.js`, `dist/${module}.d.ts`);
   if (name === "server") expected.push(...migrations);
@@ -52,11 +62,23 @@ execFileSync(process.execPath, [
   join(process.cwd(), "node_modules/typescript/bin/tsc"), "--strict", "--module", "NodeNext",
   "--moduleResolution", "NodeNext", "--noEmit", "scaffold-consumer.mts",
 ], { cwd: consumer, stdio: "inherit" });
+const installedLock = JSON.parse(readFileSync(join(consumer, "package-lock.json"), "utf8"));
+const publicFields = ["name", "version", "description", "license", "type", "engines", "exports", "dependencies",
+  "peerDependencies", "repository", "homepage", "bugs"];
+const license = readFileSync("LICENSE");
 for (const name of workspaces) {
-  const publicName = name === "client" ? "memory" : `memory-${name}`;
-  assert.deepEqual(readFileSync(join(consumer, `node_modules/@lucidnodes/${publicName}/dist/THIRD_PARTY_NOTICES.txt`)),
-    readFileSync(join("notices", `${name}.txt`)));
+  const { manifest, integrity } = packedIdentity.get(name);
+  const installedPath = `node_modules/${manifest.name}`;
+  const installedDir = join(consumer, installedPath);
+  const installed = JSON.parse(readFileSync(join(installedDir, "package.json"), "utf8"));
+  assert.equal(installedLock.packages[installedPath]?.integrity, integrity, `${manifest.name} installed archive integrity`);
+  for (const field of publicFields) {
+    assert.deepEqual(installed[field], manifest[field], `${manifest.name} packed metadata field ${field}`);
+  }
+  assert.deepEqual(readFileSync(join(installedDir, "dist/LICENSE")), license, `${manifest.name} license bytes`);
+  assert.deepEqual(readFileSync(join(installedDir, "dist/THIRD_PARTY_NOTICES.txt")), readFileSync(join("notices", `${name}.txt`)));
 }
+console.log("Installed npm metadata, archive integrity, license and notice bytes verified.");
 for (const migration of migrations) {
   assert.deepEqual(readFileSync(join(consumer, "node_modules/@lucidnodes/memory-server", migration)),
     readFileSync(join("packages/server", migration)));

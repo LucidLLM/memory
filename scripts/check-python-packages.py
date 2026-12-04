@@ -1,5 +1,6 @@
 """Verify that the artifacts contain the Python package and its metadata."""
 
+from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 import sys
 import tarfile
@@ -14,11 +15,32 @@ def require_inventory(names, required, allowed):
         raise SystemExit(f"Invalid package inventory: missing={missing}, unexpected={unexpected}")
 
 
+def require_metadata(data, expected, artifact):
+    metadata = BytesParser().parsebytes(data, headersonly=True)
+    for field, values in expected.items():
+        actual = metadata.get_all(field, [])
+        if sorted(actual) != sorted(values):
+            raise SystemExit(f"Python {artifact} metadata differs for {field}.")
+
+
 wheel, sdist = map(Path, sys.argv[1:])
 project = Path("packages/python")
 notices = (project / "THIRD_PARTY_NOTICES.txt").read_bytes()
-version = tomllib.loads((project / "pyproject.toml").read_text())["project"]["version"]
+license_bytes = Path("LICENSE").read_bytes()
+project_metadata = tomllib.loads((project / "pyproject.toml").read_text())["project"]
+version = project_metadata["version"]
 archive_root = f"lucidnodes_memory-{version}"
+if project_metadata["name"] != "lucidnodes-memory" or project_metadata["license"] != "Apache-2.0":
+    raise SystemExit("Expected the reviewed Python package identity and license.")
+expected_metadata = {
+    "Name": [project_metadata["name"]],
+    "Version": [version],
+    "Summary": [project_metadata["description"]],
+    "Requires-Python": [project_metadata["requires-python"]],
+    "Requires-Dist": project_metadata["dependencies"],
+    "License-Expression": ["Apache-2.0"],
+    "License-File": project_metadata["license-files"],
+}
 module = {"__init__.py", "client.py", "models.py", "wire.py", "py.typed"}
 with ZipFile(wheel) as archive:
     names = [member.filename for member in archive.infolist() if not member.is_dir()]
@@ -27,6 +49,9 @@ with ZipFile(wheel) as archive:
         f"{metadata}{name}" for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "licenses/THIRD_PARTY_NOTICES.txt")
     }
     require_inventory(names, expected, expected)
+    require_metadata(archive.read(f"{metadata}METADATA"), expected_metadata, "wheel")
+    if archive.read(f"{metadata}licenses/LICENSE") != license_bytes:
+        raise SystemExit("Python wheel license bytes differ from the repository license.")
     if archive.read(f"{metadata}licenses/THIRD_PARTY_NOTICES.txt") != notices:
         raise SystemExit("Python wheel notice bytes differ from the source inventory.")
 
@@ -44,8 +69,11 @@ with tarfile.open(sdist, "r:gz") as archive:
     expected = {f"src/lucidnodes_memory/{name}" for name in module} | {
         "LICENSE", "README.md", "PKG-INFO", "pyproject.toml", "THIRD_PARTY_NOTICES.txt",
     }
+    require_inventory(names, expected, expected | {"uv.lock", "tests/test_scaffold.py", "tests/test_sdk.py", ".python-version"})
+    require_metadata(archive.extractfile(f"{archive_root}/PKG-INFO").read(), expected_metadata, "sdist")
+    if archive.extractfile(f"{archive_root}/LICENSE").read() != license_bytes:
+        raise SystemExit("Python source license bytes differ from the repository license.")
     if archive.extractfile(f"{archive_root}/THIRD_PARTY_NOTICES.txt").read() != notices:
         raise SystemExit("Python source notice bytes differ from the source inventory.")
-    require_inventory(names, expected, expected | {"uv.lock", "tests/test_scaffold.py", "tests/test_sdk.py", ".python-version"})
 
-print("Inspected Python wheel and source distribution inventories.")
+print("Inspected Python wheel and source distribution inventories, metadata, license and notice bytes.")

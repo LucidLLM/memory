@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:lucidnodes:memory:v1:schema",
-  "title": "Lucid Nodes Memory v1 schema definitions",
+  "title": "LucidLLM Memory v1 schema definitions",
   "$defs": {
     "Add": {
       "type": "object",

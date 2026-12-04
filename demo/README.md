@@ -1,8 +1,8 @@
-# Full Memory demo
+# Full LucidLLM Memory demo
 
 Build the React dashboard and Express host with `npm run build:demo` from the root. Open the [demo setup](../docs/demo.md#start-the-demo) for the three local processes.
 
-The demo is an application that integrates Lucid Nodes Memory through its public SDKs. An operator can save, recall, inspect, edit and delete synthetic memories for a demo user, then end the session and recall that user's memories in a fresh session. A second demo user makes isolation visible. The local journey uses PostgreSQL and deterministic full-text search with no model account.
+The demo is an application that integrates LucidLLM Memory through its public SDKs. An operator can save, recall, inspect, edit and delete synthetic memories for a demo user, then end the session and recall that user's memories in a fresh session. A second demo user makes isolation visible. The local journey uses PostgreSQL and deterministic full-text search with no model account.
 
 | Directory | Role |
 | --- | --- |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify provenance and publish Lucid Nodes Memory candidates from GitHub Actions."""
+"""Verify provenance and publish LucidLLM Memory candidates from GitHub Actions."""
 
 import argparse
 import hashlib
@@ -198,15 +198,20 @@ def tag_sha(repo: str, tag: str) -> str | None:
     return ref["object"]["sha"]
 
 
-def read_release(repo: str, tag: str, provenance: str) -> dict | None:
+def read_release(repo: str, tag: str, source_sha: str) -> dict | None:
     releases = api(f"repos/{repo}/releases?per_page=100", paginated=True)
     matches = [release for release in releases if release.get("tag_name") == tag]
     if not matches:
         return None
     require(len(matches) == 1, f"Conflicting releases for {tag}.")
     release = matches[0]
+    # Older prereleases used the former brand in the exact source marker.
+    accepted_provenance = {
+        f"Verified LucidLLM Memory source: {source_sha}",
+        f"Verified Lucid Memory source: {source_sha}",
+    }
     require(
-        release.get("prerelease") and provenance in (release.get("body") or "").splitlines(),
+        release.get("prerelease") and not accepted_provenance.isdisjoint((release.get("body") or "").splitlines()),
         f"The existing release {tag} is outside this workflow's scope.",
     )
     return release
@@ -246,8 +251,8 @@ def publish(directory: Path) -> None:
     assets[MANIFEST] = (manifest, digest(manifest))
 
     tag = f"lucid-memory-prerelease-{sha}"
-    provenance = f"Verified Lucid Memory source: {sha}"
-    release = read_release(repo, tag, provenance)
+    provenance = f"Verified LucidLLM Memory source: {sha}"
+    release = read_release(repo, tag, sha)
     current = tag_sha(repo, tag)
     if current is None:
         require(release is None, "An existing release has lost its verified source tag.")
@@ -259,15 +264,15 @@ def publish(directory: Path) -> None:
 
     if release is None:
         notes = (
-            f"Lucid Nodes Memory campaign phase {phase}.\n\n{provenance}\n\n"
+            f"LucidLLM Memory campaign phase {phase}.\n\n{provenance}\n\n"
             f"[Verification run](https://github.com/{repo}/actions/runs/{run_id}). "
             "See SHA256SUMS for the verified assets."
         )
         gh(
             "release", "create", tag, "--repo", repo, "--verify-tag", "--draft", "--prerelease",
-            "--title", f"Lucid Nodes Memory {phase} ({sha[:12]})", "--notes", notes,
+            "--title", f"LucidLLM Memory {phase} ({sha[:12]})", "--notes", notes,
         )
-        release = read_release(repo, tag, provenance)
+        release = read_release(repo, tag, sha)
         require(release is not None, "GitHub has not exposed the new draft release yet.")
 
     present = remote_assets(repo, release, assets)
@@ -278,7 +283,7 @@ def publish(directory: Path) -> None:
         require(remote_assets(repo, release, assets) == set(assets), "The draft has incomplete verified assets.")
         require(tag_sha(repo, tag) == sha, "The verified tag changed before publication.")
         gh("release", "edit", tag, "--repo", repo, "--draft=false", "--prerelease")
-        release = read_release(repo, tag, provenance)
+        release = read_release(repo, tag, sha)
         require(release is not None and not release["draft"], "GitHub has not exposed the published release yet.")
     require(remote_assets(repo, release, assets) == set(assets), "The published release has incomplete verified assets.")
     require(tag_sha(repo, tag) == sha, "The published tag changed.")
@@ -306,7 +311,7 @@ def main() -> None:
         else:
             publish(args.directory)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"Lucid Memory release: {error}\n")
+        parser.exit(1, f"LucidLLM Memory release: {error}\n")
 
 
 if __name__ == "__main__":

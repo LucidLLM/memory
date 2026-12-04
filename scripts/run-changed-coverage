@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+manifest=$1
+artifacts=$2
+socket=$3
+syntax=$artifacts/changed-typescript-syntax.json
+node_lcov=$artifacts/changed-node.lcov
+node_tests=$artifacts/changed-node-tests.json
+python_json=$artifacts/changed-python.json
+
+has_changes() {
+    python3.12 -I -c 'import json,sys; raise SystemExit(not bool(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$manifest" "$1"
+}
+
+if has_changes typescript; then
+    npm ci --include=dev --ignore-scripts --no-audit --no-fund
+    node scripts/changed-typescript-syntax.mjs "$manifest" "$syntax"
+    npm run build
+    mapfile -t workspaces < <(python3.12 -I -c 'import json,sys; print(*sorted({"/".join(p.split("/")[:2]) for p in json.load(open(sys.argv[1]))["typescript"]}), sep="\n")' "$manifest")
+    for workspace in "${workspaces[@]}"; do
+        node node_modules/typescript/bin/tsc -p "$workspace/tsconfig.json" --sourceMap
+    done
+    tests=(
+        tests/*.test.mjs
+        tests/integration/dashboard-focus.test.mjs
+        tests/integration/dashboard-save.test.mjs
+    )
+    if [[ -n "$socket" ]]; then
+        export LUCID_TEST_DOCKER_SOCKET="$socket"
+        tests+=(tests/integration/service.test.mjs)
+    fi
+    LUCID_CHANGED_SOURCE_MANIFEST="$manifest" node --enable-source-maps --test --experimental-test-coverage \
+        --test-coverage-include='**/src/**/*.ts' --test-coverage-include='**/src/**/*.tsx' \
+        --test-coverage-include='**/dist/**/*.js' --test-coverage-exclude='**/node_modules/**' \
+        --test-reporter=tap --test-reporter-destination=stdout \
+        --test-reporter=lcov --test-reporter-destination="$node_lcov" \
+        --test-reporter=./scripts/node-test-identities.mjs --test-reporter-destination="$node_tests" \
+        "${tests[@]}" | tee "$artifacts/changed-node.tap"
+    python3.12 -I scripts/check-test-report.py changed-node \
+        "$artifacts/changed-node.tap" "$node_tests" "$manifest" "$syntax"
+fi
+
+if has_changes python; then
+    project=packages/python
+    uv sync --project "$project" --python 3.12 --locked
+    uv run --project "$project" --locked pytest -c "$project/pyproject.toml" "$project/tests" \
+        --junitxml="$artifacts/changed-python.xml" --cov=lucidnodes_memory --cov=examples/python --cov-branch \
+        --cov-config="$project/pyproject.toml" --cov-report=json:"$python_json"
+    python3.12 -I scripts/check-test-report.py python "$artifacts/changed-python.xml" "$python_json"
+fi
+
+python3.12 -I scripts/check-changed-coverage.py measure "$manifest" "$syntax" "$node_lcov" "$python_json" --node-tests "$node_tests"

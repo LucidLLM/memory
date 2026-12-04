@@ -146,11 +146,23 @@ export class MemoryStore {
 
   async delete(scope: Scope, id: string): Promise<boolean> {
     const { rowCount } = await this.pool.query(`
-      UPDATE lucid_memory.memories SET text = NULL, metadata = NULL, source_ref = NULL, edit_revision = NULL,
+      WITH locked_memory AS MATERIALIZED (
+        SELECT workspace_id, user_id, id, deleted_at, updated_at
+        FROM lucid_memory.memories
+        WHERE ${scopedId}
+        FOR NO KEY UPDATE
+      ),
+      deletion_time AS MATERIALIZED (
+        SELECT workspace_id, user_id, id,
+          coalesce(deleted_at, greatest(clock_timestamp()::timestamptz(3), updated_at)) AS stamp
+        FROM locked_memory
+      )
+      UPDATE lucid_memory.memories AS target SET text = NULL, metadata = NULL, source_ref = NULL, edit_revision = NULL,
         previous_revision = NULL, previous_text = NULL, previous_metadata = NULL, previous_updated_at = NULL,
-        deleted_at = coalesce(deleted_at, greatest(clock_timestamp()::timestamptz(3), updated_at)),
-        updated_at = coalesce(deleted_at, greatest(clock_timestamp()::timestamptz(3), updated_at))
-      WHERE ${scopedId}
+        deleted_at = deletion_time.stamp, updated_at = deletion_time.stamp
+      FROM deletion_time
+      WHERE target.workspace_id = deletion_time.workspace_id AND target.user_id = deletion_time.user_id
+        AND target.id = deletion_time.id
     `, [scope.workspace, scope.user, id]);
     return rowCount === 1;
   }

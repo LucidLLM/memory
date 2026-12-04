@@ -75,7 +75,7 @@ The application creates and owns its browser client, and the provider receives t
 import { createMemoryClient } from "@lucidnodes/memory";
 
 const client = createMemoryClient({
-  baseUrl: "http://127.0.0.1:8787",
+  baseUrl: process.env.MEMORY_BASE_URL ?? "http://127.0.0.1:8787",
   apiKey: process.env.MEMORY_API_KEY!,
 });
 const userId = "demo-user";

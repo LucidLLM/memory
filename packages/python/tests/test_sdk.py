@@ -420,3 +420,77 @@ def test_owned_transport_logs_omit_query_scope_and_cursor(servers, caplog):
     assert caplog.records
     for value in (cursor, _USER, quote_plus(_USER), _KEY):
         assert value not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "case,operation,status,code,header,body_id,kind,retryable",
+    [
+        ("get-503-unavailable", "get", 503, "unavailable", _ID, _ID, "http", True),
+        ("search-503-unavailable", "search", 503, "unavailable", _ID, _ID, "http", True),
+        ("add-503-unavailable", "add", 503, "unavailable", _ID, _ID, "http", False),
+        ("update-503-unavailable", "update", 503, "unavailable", _ID, _ID, "http", False),
+        ("read-500-unavailable", "get", 500, "unavailable", _ID, _ID, "http", False),
+        ("read-503-other-code", "get", 503, "future_safe_code", _ID, _ID, "http", False),
+        ("mismatched-error-id", "get", 404, "not_found", _ID, "00000000-0000-4000-8000-000000000000", "response", False),
+        ("invalid-error-id", "get", 503, "unavailable", "synthetic-invalid-id", "synthetic-invalid-id", "response", False),
+        ("invalid-success-id", "health", 200, None, "synthetic-invalid-id", None, "response", False),
+    ],
+    ids=[
+        "get-503-unavailable", "search-503-unavailable", "add-503-unavailable", "update-503-unavailable",
+        "read-500-unavailable", "read-503-other-code", "mismatched-error-id", "invalid-error-id", "invalid-success-id",
+    ],
+)
+def test_response_correlation_and_read_retryability(case, operation, status, code, header, body_id, kind, retryable):
+    args = {
+        "get": {"user_id": _USER, "id": _ID},
+        "search": {"user_id": _USER, "query": "fact"},
+        "add": {"user_id": _USER, "text": "fact", "idempotency_key": "fixture-retry"},
+        "update": {"user_id": _USER, "id": _ID, "patch": {"text": "fact", "if_revision": _ID}},
+        "health": {},
+    }[operation]
+    method = {"get": "GET", "search": "POST", "add": "POST", "update": "PATCH", "health": "GET"}[operation]
+    marker = f"Wire response [{case}]"
+    calls = []
+    upstream = "Synthetic upstream error message"
+
+    def handler(request):
+        calls.append((request.method, request.headers.get("authorization")))
+        body = {"status": "ok"} if status == 200 else {
+            "error": {"code": code, "message": upstream, "request_id": body_id}
+        }
+        return reply(status, body, request_id=header)
+
+    def assert_outcome(fault):
+        assert fault is not None, marker
+        assert (fault.kind, fault.status, fault.request_id, fault.code) == (
+            kind, status, _ID if header == _ID else None, code if kind == "http" else None,
+        ), marker
+        assert fault.retryable is retryable, marker
+        assert fault.__cause__ is None and fault.__context__ is None
+        assert all(value not in repr(fault) and value not in str(fault) for value in (
+            upstream, _KEY, "synthetic-invalid-id",
+        ))
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        fault = None
+        try:
+            getattr(client, operation)(**args)
+        except MemoryApiError as error:
+            fault = error
+        assert_outcome(fault)
+    assert len(calls) == 1
+
+    async def exercise():
+        async with AsyncMemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+            fault = None
+            try:
+                await getattr(client, operation)(**args)
+            except MemoryApiError as error:
+                fault = error
+            assert_outcome(fault)
+
+    asyncio.run(exercise())
+    assert len(calls) == 2
+    expected = (method, None if operation == "health" else f"Bearer {_KEY}")
+    matches = all(request == expected for request in calls)
+    assert matches, "SDK request method and credential scope"

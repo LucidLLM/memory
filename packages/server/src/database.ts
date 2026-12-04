@@ -22,6 +22,8 @@ function validPrefix(ledger: Ledger[], expected: Migration[]): boolean {
 export async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   let discard = false;
+  const markConnectionLost = () => { discard = true; };
+  client.on("error", markConnectionLost);
   try {
     await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     const outcome = await work(client);
@@ -35,6 +37,7 @@ export async function transaction<T>(pool: Pool, work: (client: PoolClient) => P
     }
     throw error;
   } finally {
+    client.off("error", markConnectionLost);
     client.release(discard);
   }
 }
@@ -80,8 +83,8 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
     const { rows } = await pool.query<Ledger>("SELECT version, checksum FROM lucid_memory.schema_migrations ORDER BY version");
     if (!validPrefix(rows, expected)) return "incompatible";
     if (rows.length !== expected.length) return "unmigrated";
-    const { rows: capability } = await pool.query<{ usable: boolean }>(`
-      SELECT has_schema_privilege('lucid_memory', 'USAGE') AND
+    const { rows: capability } = await pool.query<{ usable: boolean }>(
+      `SELECT current_setting('transaction_read_only') = 'off' AND has_schema_privilege('lucid_memory', 'USAGE') AND
              has_table_privilege('lucid_memory.memories', 'SELECT') AND
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND

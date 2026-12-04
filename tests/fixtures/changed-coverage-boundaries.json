@@ -1,0 +1,50 @@
+{
+  "demo/frontend/src/main.mjs": {
+    "sha256": "e444a6185a90e6e2726ddcd507d4f56b1ea8a64e1abe0c7b5994a8b6d4bc941d",
+    "tests": "tests/integration/browser-demo.mjs",
+    "acceptance": "The built dashboard renders its heading in Chromium and supports keyboard sign-in, explicit Save and persisted scoped readback",
+    "fault": "Disable only the application render call in an isolated bundle and require the dashboard's named heading assertion to fail"
+  },
+  "demo/frontend/src/style.css": {
+    "sha256": "086eecae26dd8da9eb76f07087b2fe01933744952a2b6b02bc35ba4111947855",
+    "tests": "tests/integration/browser-demo.mjs",
+    "acceptance": "Pending Confirm uses muted styling and retains its visible keyboard outline while the real scoped deletion is held",
+    "fault": "Remove the aria-disabled styling rule in an isolated copy and observe the pending confirmation style assertion fail"
+  },
+  "examples/react/src/main.mjs": {
+    "sha256": "eb801d3b60184277a6c10d766c7fdaef9c96c14695e65924fd82e25f426e4f45",
+    "tests": "tests/integration/browser-demo.mjs",
+    "acceptance": "The built React example renders its heading in Chromium, saves and recalls the exact record ID through the real host and hides it from another demo identity",
+    "fault": "Disable only the application render call in an isolated bundle and require the React example's named heading assertion to fail"
+  },
+  "packages/server/migrations/001_memory.sql": {
+    "sha256": "219ba2688eb439b48750b264be3555b40c606e2d02760423c4b64e4593ec9bf2",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "The scoped receipt link defers during insert and rejects a matching record ID from another owner when checked. Revision 1 records and receipts upgrade in place",
+    "fault": "Drop the scoped receipt foreign key in the disposable PostgreSQL database and require the deferred receipt assertion to fail"
+  },
+  "packages/server/migrations/002_source_reference.sql": {
+    "sha256": "791c452b4fe1fcf7cb1063283cb7622dcbf769656cab041e1708a5fdd046559d",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Revision 1 receipts replay after upgrade. PostgreSQL rejects malformed source references and requires source-free tombstones",
+    "fault": "Drop the source reference format constraint in the disposable PostgreSQL database and require the malformed source reference assertion to fail"
+  },
+  "packages/server/migrations/003_edit_revision.sql": {
+    "sha256": "41e4a754ebc0f523dc066a5c8a7eb2e21878a1c398f677117923067fcea6de04",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Revision 2 records and receipts upgrade without rewritten revisions. PostgreSQL rejects edit revisions on tombstones",
+    "fault": "Drop the tombstone edit revision constraint in the disposable PostgreSQL database and require the edit revision assertion to fail"
+  },
+  "packages/server/migrations/004_previous_version.sql": {
+    "sha256": "bdc045db353468e64caadc62452f628be14d18a9da175deee1e30d8299ad17d7",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Revision 3 records preserve edit tokens and receipts without predecessor snapshots. PostgreSQL rejects incomplete snapshots and the service retains complete snapshots on opt-in",
+    "fault": "Drop the predecessor completeness constraint in the disposable PostgreSQL database and require the partial snapshot assertion to fail"
+  },
+  "compose.yaml": {
+    "sha256": "5310d84e0689324c4316fd43de5664c3e2d6310c9574d1d779a7ede268942cb7",
+    "tests": "tests/integration/compose-release.mjs",
+    "acceptance": "A project-local built PostgreSQL image starts with four signed package fixes, linked libzstd and an unprivileged server. A rejected create logs the primary error without row values or credentials and the accepted retry replays after retained-volume recreation",
+    "fault": "Remove the package upgrades from the disposable database Dockerfile to fail the installed-version assertion. Remove the terse logging command in a separate copy to fail the rejected-row redaction assertion"
+  }
+}

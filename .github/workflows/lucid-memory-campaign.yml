@@ -1,4 +1,4 @@
-name: Lucid Memory campaign verification
+name: LucidLLM Memory campaign verification
 
 on:
   push:

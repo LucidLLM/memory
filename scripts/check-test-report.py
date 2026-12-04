@@ -33,6 +33,78 @@ def check_node(tap_path):
     print(f"Verified {count('pass')} executed Node tests and {len(covered)} coverage entries.")
 
 
+def check_changed_node(tap_path, results_path, manifest_path, syntax_path):
+    def require(condition, message):
+        if not condition:
+            raise SystemExit(message)
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Repeated changed-source evidence field.")
+        return fields
+
+    def load(path):
+        return json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+
+    try:
+        tap = tap_path.read_text(encoding="utf-8")
+        report = load(results_path)
+        manifest_bytes = manifest_path.read_bytes()
+        manifest = json.loads(manifest_bytes, object_pairs_hook=unique_fields)
+        require(isinstance(report, dict) and report.keys() == {"version", "manifest_sha256", "summary", "results"},
+                "Malformed changed-source Node identity report.")
+        require(type(report["version"]) is int and report["version"] == 1 and
+                report["manifest_sha256"] == hashlib.sha256(manifest_bytes).hexdigest(),
+                "The Node test identities must match the changed-source manifest.")
+        summary = report["summary"]
+        results = report["results"]
+        labels = ("tests", "pass", "fail", "cancelled", "skipped", "todo")
+        require(isinstance(summary, dict) and summary.keys() == {"success", *labels} and
+                summary["success"] is True and isinstance(results, list),
+                "The changed-source Node identity report requires a complete successful run.")
+        for label in labels:
+            matches = re.findall(rf"^# {label} ([0-9]+)$", tap, re.MULTILINE)
+            require(type(summary[label]) is int and matches == [str(summary[label])],
+                    "The Node test identity totals must match exactly one native TAP summary.")
+        require(summary["tests"] > 0 and summary["tests"] == summary["pass"] and
+                all(summary[label] == 0 for label in labels[2:]),
+                "The changed-source Node suite must execute and pass every test.")
+        require(len(results) == summary["tests"], "The changed-source Node identity report is incomplete.")
+        for test in results:
+            require(isinstance(test, dict) and test.keys() == {"file", "name", "nesting", "passed", "directed"} and
+                    re.fullmatch(r"tests/(?:[^/]+/)*[^/]+\.test\.mjs", test["file"]) and
+                    all(part not in {".", ".."} for part in test["file"].split("/")) and
+                    (test["name"] is None or isinstance(test["name"], str) and bool(test["name"].strip())) and
+                    type(test["nesting"]) is int and test["nesting"] >= 0 and
+                    test["passed"] is True and type(test["directed"]) is bool,
+                    "Malformed or unsuccessful result in the changed-source Node identity report.")
+
+        app = Path("demo/frontend/src/app.tsx")
+        scope = manifest["typescript"]
+        source = scope.get(app.as_posix())
+        if app.as_posix() in scope:
+            require(isinstance(source, dict) and type(source.get("added")) is bool,
+                    "The changed dashboard requires its exact Git addition flag.")
+        if source and source["added"]:
+            requirement = load(Path("tests/fixtures/changed-dashboard-context.json"))
+            owners = load(syntax_path)[app.as_posix()]["owners"]
+            require(isinstance(requirement, dict) and requirement.keys() == {"sha256", "owner", "test_file", "test_name"} and
+                    requirement["sha256"] == source["sha256"] == hashlib.sha256(app.read_bytes()).hexdigest() and
+                    type(requirement["owner"]) is int and requirement["owner"] in owners,
+                    "The dashboard context requirement must identify a selected owner in the measured source.")
+            require(isinstance(requirement["test_name"], str) and bool(requirement["test_name"].strip()),
+                    "The dashboard context requirement must name an executable test.")
+            named = [test for test in results if test["file"] == requirement["test_file"] and
+                     test["name"] == requirement["test_name"] and test["nesting"] == 0]
+            require(len(named) == 1 and not named[0]["directed"],
+                    "The added dashboard must have exactly one ordinary passing context cancellation test.")
+            print(f"Verified dashboard context cancellation {requirement['test_file']} — {requirement['test_name']}.")
+        print(f"Verified {summary['pass']} changed-source Node test results against TAP.")
+    except (KeyError, OSError, TypeError, ValueError):
+        raise SystemExit("Malformed or unavailable changed-source Node identity evidence.") from None
+
+
 def check_python(junit_path, coverage_path):
     report = ElementTree.parse(junit_path)
     suites = list(report.iter("testsuite"))
@@ -59,6 +131,13 @@ def require_milestone(report, phase, expected):
     if len(observed) != len(expected) or set(observed) != expected:
         raise SystemExit(f"{phase} requires every named live acceptance group.")
     print(f"Verified all {len(expected)} {phase} live acceptance groups.")
+
+
+def check_guarded_delete(report):
+    require_milestone(report, "Guarded delete", {
+        "PATCH-first overlap committed the guarded edit before a content-free deletion with original replay.",
+        "DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+    })
 
 
 def check_lexical_evaluation(report):
@@ -247,6 +326,23 @@ def check_live(tap_path, phase):
             "Chromium seeded a reviewed previous text draft without writing, then saved only text with a current revision.",
             "Chromium refused changed or missing history and suppressed a late predecessor read after an identity switch.",
         })
+        require_milestone(report, "Readiness", {
+            "read-only PostgreSQL stayed unavailable with write grants and recovered one linked receipt after reconnection.",
+        })
+        require_milestone(report, "Create replay", {
+            "a terminated PostgreSQL backend rolled back a staged create and the same service recovered one receipt.",
+            "a blocked HTTP create finished during graceful shutdown and kept its exact record and receipt after restart.",
+            "concurrent different-payload creates left one linked row and receipt through restart.",
+            "Chromium retried a committed create after response loss and kept one linked row and receipt.",
+        })
+        check_guarded_delete(report)
+        require_milestone(report, "Unicode persistence", {
+            "exact owner scope, text, metadata keys and original receipts survived restart.",
+        })
+        require_milestone(report, "Pagination", {
+            "HTTP traversed fixed timestamp ties and a deleted cursor anchor across restart.",
+            "installed TypeScript, Python wheel and Python source distribution exchanged opaque cursors and agreed on the ordered terminal page.",
+        })
 
 
 def check_compose(tap_path, phase="E01"):
@@ -285,12 +381,26 @@ def check_compose(tap_path, phase="E01"):
         if report.splitlines().count(expected) != 1:
             raise SystemExit("E11 requires exact metadata string equality after isolated restore.")
         print("Verified E11 metadata filtering after Compose restore.")
+    if phase == "E12":
+        expected = [
+            "Restore fault reached a Memory index after the archive rows and receipts loaded.",
+            "E12 verified: failed transactional restore left no partial schema and the original archive restored on retry.",
+        ]
+        if [line for line in report.splitlines() if line in expected] != expected:
+            raise SystemExit("E12 requires exactly one restore fault and one subsequent transactional rollback and retry result.")
+        print("Verified E12 transactional restore rollback and retry.")
+        diagnostics = [line for line in report.splitlines() if line.startswith("PostgreSQL diagnostics verified:")]
+        if diagnostics != ["PostgreSQL diagnostics verified: rejected row details stayed private and the accepted retry replayed after database recreation on the retained volume."]:
+            raise SystemExit("E12 requires exactly one PostgreSQL diagnostic redaction result.")
+        print("Verified E12 PostgreSQL diagnostic redaction and retry on the retained volume.")
 
 
 if __name__ == "__main__":
     language, *reports = sys.argv[1:]
     if language == "node":
         check_node(*map(Path, reports))
+    elif language == "changed-node":
+        check_changed_node(*map(Path, reports))
     elif language == "live":
         check_live(Path(reports[0]), reports[1])
     elif language == "compose":
@@ -298,4 +408,4 @@ if __name__ == "__main__":
     elif language == "python":
         check_python(*map(Path, reports))
     else:
-        raise SystemExit("Supply a Node, Python or live PostgreSQL test report.")
+        raise SystemExit("Supply a Node, changed-source Node, Python or live PostgreSQL test report.")

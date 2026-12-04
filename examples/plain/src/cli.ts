@@ -43,14 +43,21 @@ export async function main(args: string[], env: NodeJS.ProcessEnv) {
   throw new Error("Use status, add TEXT, search QUERY, list, get ID, show ID, update ID TEXT, or delete ID.");
 }
 
+export function formatFailure(error: unknown) {
+  if (error instanceof MemoryApiError) {
+    return { error: error.code ?? error.kind, request_id: error.requestId };
+  }
+  if (error instanceof Error && /^(?:Set MEMORY_|Use status)/.test(error.message)) {
+    return { error: error.message };
+  }
+  return { error: "Example failed." };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   void main(process.argv.slice(2), process.env).then((result) => {
     process.stdout.write(JSON.stringify(result) + "\n");
   }).catch((error: unknown) => {
-    const information = error instanceof MemoryApiError
-      ? { error: error.code ?? error.kind, request_id: error.requestId }
-      : { error: error instanceof Error && /^(?:Set MEMORY_|Use status)/.test(error.message) ? error.message : "Example failed." };
-    process.stderr.write(JSON.stringify(information) + "\n");
+    process.stderr.write(JSON.stringify(formatFailure(error)) + "\n");
     process.exitCode = 1;
   });
 }

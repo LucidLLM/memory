@@ -1,6 +1,6 @@
 # Self-host operations
 
-Phase 1 targets a developer-operated Lucid Nodes Memory service on a private machine or network, backed by PostgreSQL 16 and configured explicitly by its operator. The Phase 1D source and Compose installs use explicit schema migration, a separate runtime database role and private local HTTP operation.
+Phase 1 targets a developer-operated LucidLLM Memory service on a private machine or network, backed by PostgreSQL 16 and configured explicitly by its operator. The Phase 1D source and Compose installs use explicit schema migration, a separate runtime database role and private local HTTP operation. Check the [supported operator profile](commercial-readiness.md#supported-operator-profile) before choosing the runtime, database or network.
 
 ## Services and ownership
 
@@ -19,7 +19,7 @@ Use an operator-selected dedicated PostgreSQL database. The database must use UT
 1. Use the [service environment settings](../services/memory/README.md). Give each process its own environment and provide secrets through process or container secret injection. `MEMORY_DATABASE_URL` configures PostgreSQL, `MEMORY_WORKSPACE_ID` and `MEMORY_API_KEY` configure the bootstrap workspace and credential, `MEMORY_CURSOR_SECRET` protects cursors, and `MEMORY_PORT` selects the service port. Use a loopback bind by default and keep database connection details out of browser and public SDK settings. The initial bootstrap configures one workspace and one credential.
 2. Create or select the intended database and schema. Verify the database identity and privileges before any write. A local Compose configuration should use a named database volume and keep the PostgreSQL port unpublished by default. Use `pg_isready` to confirm database socket readiness and run the Memory migration separately. See [Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/).
 3. Run database status, inspect the available migrations, take a backup for an existing database, and apply migrations with the migration identity. Record the source and target schema revisions. Keep startup and package imports free of implicit migrations.
-4. Configure workspace API credentials, start the service with the runtime database identity, and check HTTP readiness. The process validates its configuration before serving requests and checks that the database schema is in the supported range. Bind client applications only to an explicitly configured API base URL.
+4. Apply runtime grants after migration. Configure workspace API credentials, start the service with the runtime database identity, and check HTTP readiness. The process validates its configuration before serving requests and checks that the database schema is in the supported range. Bind client applications only to an explicitly configured API base URL.
 5. Run the synthetic smoke sequence with a disposable workspace and generated key. Verify create, read, search, same-key replay and delete. Restart the service against the same volume. Recheck readiness, stored state and scope isolation. Start the demo independently when desired.
 
 After building from the repository root, use the explicit status, migration and startup commands.
@@ -27,6 +27,8 @@ After building from the repository root, use the explicit status, migration and 
 ```sh
 npm run db:status
 npm run db:migrate
+
+# Apply runtime grants and set MEMORY_DATABASE_URL to the runtime role's connection URL.
 npm run service:start
 ```
 
@@ -34,50 +36,90 @@ Migration is an explicit administrative action. The migrator serializes attempts
 
 ### Local Compose install
 
-Use Docker Engine with the Compose plugin. From the repository root, create a private copy of the [environment template](../.env.compose.example) using `umask 077` and fill the five blank values with separate values from `openssl rand -hex 32`. Save it as `.env.compose`, an ignored path. Use a stable workspace ID and choose a free loopback port. PostgreSQL URLs are constructed from the hex passwords, which need no percent-encoding. Operators with permission to inspect containers can read their own process settings. Keep the environment file and Docker access restricted.
+Use Docker Engine with the Compose plugin, OpenSSL and curl. From the repository root, create a private copy of the [environment template](../.env.compose.example) using `umask 077` and fill the five blank values with separate values from `openssl rand -hex 32`. Save it as `.env.compose`, an ignored path. Set a stable `MEMORY_WORKSPACE_ID` and choose a free loopback port with `MEMORY_PUBLISHED_PORT`. For a disposable trial, set a unique `COMPOSE_PROJECT_NAME` in that file so the setup and teardown address the same dedicated volume. Use a shell without conflicting exported Compose or Memory settings. PostgreSQL URLs are constructed from the hex passwords, which need no percent-encoding. Operators with permission to inspect containers can read their own process settings. Keep the environment file and Docker access restricted.
 
 ```sh
-docker compose --env-file .env.compose build service
-docker compose --env-file .env.compose up -d --wait db
+docker compose --env-file .env.compose build service db
+docker compose --env-file .env.compose up -d --no-build --wait db
 docker compose --env-file .env.compose exec -T db psql -X -U postgres -d memory \
   -v ON_ERROR_STOP=1 < ops/postgres/bootstrap.sql
 docker compose --env-file .env.compose run --rm --no-deps migrate
 docker compose --env-file .env.compose exec -T db psql -X -U postgres -d memory \
   -v ON_ERROR_STOP=1 < ops/postgres/grant-runtime.sql
 docker compose --env-file .env.compose up -d --no-build --wait service
-curl --fail http://127.0.0.1:8787/ready
+memory_address=$(docker compose --env-file .env.compose port service 8787)
+export MEMORY_BASE_URL="http://$memory_address"
+curl --fail "$MEMORY_BASE_URL/ready"
 ```
 
-The pinned Node 24 image builds the Memory service from the locked npm graph and runs as an unprivileged user. The pinned PostgreSQL 16 image initializes a named volume without a published database port. The application publishes on `127.0.0.1` only. A service started before migration stays live and returns 503 for readiness. Run the role bootstrap once for a freshly initialized volume. The separate grant command can be repeated after migration. Changing the environment file alone leaves existing PostgreSQL passwords in place. Rotate existing database identities with PostgreSQL administration before recreating clients with the new settings.
+The pinned Node 24 builder assembles the service from the locked npm graph. A separately pinned Debian runtime runs the Node binary and assembled application as an unprivileged user. npm and the JavaScript package managers stay in the build stage. The project builds its database image from the pinned official PostgreSQL 16 base and signed Debian package updates. The database entrypoints initialize the named volume on the private project network and use Debian's `setpriv` to execute PostgreSQL directly as the `postgres` account with its original home and group membership. The derived image carries the [upstream packaging license and authors file](../THIRD_PARTY_NOTICES.md#postgresql-image). The application publishes on `127.0.0.1` only. A service started before migration stays live and returns 503 for readiness. Run the role bootstrap once for a freshly initialized volume. The separate grant command can be repeated after migration. Changing the environment file alone leaves existing PostgreSQL passwords in place. Rotate existing database identities with PostgreSQL administration before recreating clients with the new settings.
+
+Use `MEMORY_BASE_URL` for the [HTTP and SDK walkthrough](getting-started.md#check-the-service-with-http). Compose reports the published loopback address, including the chosen host port. [Compose port reference](https://docs.docker.com/reference/cli/docker/compose/port/) [Compose project names](https://docs.docker.com/compose/how-tos/project-name/)
+
+To stop services and retain the data, run `docker compose --env-file .env.compose stop`. To discard a disposable trial and its data, confirm that the environment file specifies the trial project and run `docker compose --env-file .env.compose down --volumes --remove-orphans`. If you remove the trial images, use the exact `<project>-service:local` and `<project>-db:latest` tags.
+
+The bundled database uses `log_error_verbosity=terse` for PostgreSQL stderr diagnostics. The primary error remains visible, and rejected rows stay out of its detail fields. Operators control logging for external databases, alternate destinations and statement logging. [PostgreSQL logging settings](https://www.postgresql.org/docs/16/runtime-config-logging.html)
 
 ### Upgrade and rollback
 
 Build the new image and retain the previous verified image or exact source revision. Confirm the new image supports a forward migration from the current schema. Stop writes and take a checksummed backup before migration. Inspect the ledger with `docker compose --env-file .env.compose run --rm --no-deps migrate status`. Apply migrations and runtime grants, start the service and check readiness using the local install commands. Verify a scoped read, search and create replay before reopening traffic.
 
+For an existing Compose project, build `db` under the same project name and environment file, then run `docker compose --env-file .env.compose up -d --no-build --wait db`. Compose recreates the database container on its existing named volume. Check `/ready`, confirm an existing scoped read and replay its original receipt before resuming writes. [Docker Compose up documentation](https://docs.docker.com/reference/cli/docker/compose/up/)
+
 The current service requires schema revision 4 for readiness. Checksummed revision 1 through 3 ledgers report `unmigrated` and can move forward through explicit migrations. Revisions 2 through 4 add nullable columns and enforce new-write constraints without scanning existing rows. Revision 3 preserves the initial edit token for older live records through their stable IDs.
 
-For rollback to a binary that requires an earlier schema, restore the pre-upgrade backup to a separate database and start that binary against the restored target. Verify readiness, scoped reads, search and replay. Reconcile writes and deletions made after the backup before returning traffic. Keep the upgraded database intact during the drill. `docker compose --env-file .env.compose down` stops the stack and preserves the named volume. See [backup and restore commands](#backups-restores-and-retention) and [measured pilot recovery](commercial-readiness.md#recovery-and-workload).
+For rollback to a binary that requires an earlier schema, restore the pre-upgrade backup to a separate database and start that binary against the restored target. Verify readiness, scoped reads, search and replay. Reconcile writes and deletions made after the backup before returning traffic. Keep the upgraded database intact during the drill. `docker compose --env-file .env.compose down` stops the stack and preserves the named volume. See [backup and restore commands](#backups-restores-and-retention) and [verified recovery](commercial-readiness.md#recovery-and-workload).
 
 ## Health, failures and shutdown
 
 | Signal | Meaning | Operator check |
 | --- | --- | --- |
 | `GET /health` | Process can serve a bounded local HTTP probe | Process logs, listen address and supervisor state |
-| `GET /ready` | Configuration and compatible PostgreSQL schema allow API traffic, with `503` when unavailable | Database network and credentials, schema compatibility and runtime permissions |
+| `GET /ready` | Configuration and writable PostgreSQL sessions with a compatible schema allow API traffic, with `503` when unavailable | Database network and credentials, schema compatibility, runtime permissions and transaction mode |
 | Scoped synthetic smoke | An authorized caller can exercise persistence and search | Verified workspace identity, committed writes, lexical search and cleanup |
 | Durable mutation replay | A repeated request key resolves using its recorded outcome | Preserve the original request, scope and key and validate the documented receipt response |
 | External-provider acceptance | A configured optional feature works against an actual provider | Explicit opt-in, access and measured latency, errors and quotas |
 
-Use bounded readiness probe timeouts and generic response data. Keep the service unavailable for traffic until compatible storage is ready. Record a safe failure code and request ID in logs, with sensitive details filtered. Use a bounded database pool, timeouts for connection and statements, and controlled error mapping for transient resource exhaustion. On shutdown, stop accepting requests, allow bounded in-flight transactions to finish, terminate or roll back timed-out work, and close the pool. Preserve the original request key when the client is unsure whether a transaction committed.
+### Diagnose startup and storage
 
-| Symptom | First investigation |
+A process that exits before it can bind gives no HTTP health response. Check the supervisor exit status and the service's bounded startup error for the required setting or a bind failure. With Compose, start with `docker compose --env-file .env.compose ps -a service` and `docker compose --env-file .env.compose logs --tail 50 service`. Check the configured bind address, published port and required settings privately, correct the failure, and restart. Share only a safe failure code and request ID when available.
+
+If `/health` returns 200 and `/ready` returns 503, keep application traffic paused and check database status using the service's runtime identity. For a source install, set the runtime `MEMORY_DATABASE_URL` and run `npm run db:status`. In Compose, run:
+
+```sh
+docker compose --env-file .env.compose run --rm --no-deps service status
+```
+
+| Status | Operator action |
 | --- | --- |
-| Process runs and readiness is failing | Check the configured database target, credentials and expected migration range in a trusted terminal |
-| Service returns an authentication or authorization error | Check the server-side credential record, revocation, expiry if configured and allowed workspace, then verify the host's chosen user scope |
-| A write timed out after submission | Use the authorized SDK retry path with the same method, scope, payload and key within the supported window |
-| Search is unexpectedly empty | Confirm workspace and user scope, indexing transaction completion, applied filters and the documented search mode |
-| Database pool is saturated | Review bounded pool size, query timings, connection logs and PostgreSQL activity while keeping user text out of telemetry |
-| A migration failed | Preserve the failing state for diagnosis, stop rollout and inspect migration history and backup before any recovery action |
+| `unmigrated` | Verify the target, then use the migration identity for an explicit upgrade and apply runtime grants. |
+| `incompatible` | Stop rollout. Verify PostgreSQL version and encoding, the migration ledger and the release's schema support before choosing a compatible build or restore. |
+| `unavailable` | Check database connectivity, the runtime grants and transaction mode. With the runtime connection settings, `SHOW transaction_read_only` must report `off`. Restore writable access or reconnect the service before rechecking. |
+| `ready` | Confirm the running service's `/ready` and a scoped smoke check before reopening traffic. |
+
+If a protected call fails after readiness, verify the configured bootstrap bearer and workspace and the host's user mapping. For unexpected empty search results, check the scope, tokens and supplied filters. If a migration failed, preserve its state for diagnosis and verify the backup and ledger before taking recovery action.
+
+### Drain and restart
+
+Remove the instance from application traffic and send one SIGTERM. The standalone process logs `service_stopping`, stops accepting connections and lets accepted work drain before closing the database pool. New connections may be refused. A clean drain logs `service_stopped` and exits successfully. At five seconds the drain deadline closes remaining connections and marks failure. The process has a seven-second hard shutdown limit. Compose allows ten seconds for stop. The [graceful shutdown check](quality-qa.md#graceful-shutdown-and-replay) proves that a write already waiting in PostgreSQL can return its receipt during a clean drain and replay it after restart.
+
+After restart, wait for readiness. If the outcome of a create is uncertain, replay the exact logical payload with the original key and scope. For an uncertain edit or delete, re-read the scoped record and reconcile the result before issuing another write.
+
+### Rotate the standalone API bearer
+
+The standalone service loads one workspace bearer at startup. Schedule a brief traffic pause for the service and trusted callers. Stop the old service using the [drain procedure](#drain-and-restart). For Compose, stop the `service` container with `docker compose --env-file .env.compose stop service`.
+
+Set a new high-entropy `MEMORY_API_KEY` in private service configuration. Keep the database connection, runtime role, workspace, data volume and `MEMORY_CURSOR_SECRET` stable during bearer-only rotation. Install the replacement in trusted callers through their private configuration and rebuild clients that captured the old value. For the local demo, update `DEMO_MEMORY_API_KEY` in the host process and restart that host.
+
+For a source install, start the new process with its updated environment. For Compose, edit the same private `.env.compose` file and use the same project. Keep conflicting shell exports out of the invocation. Recreate the service so it receives the replacement value. [Compose restart behavior](https://docs.docker.com/reference/cli/docker/compose/restart/)
+
+```sh
+docker compose --env-file .env.compose up -d --no-build --no-deps --force-recreate --wait service
+```
+
+Wait for readiness, then verify a protected scoped read and an idempotent replay of a synthetic create with the replacement key. Verify that the retired key returns `401 unauthenticated` and that an existing scoped list cursor can continue with the replacement. Confirm all processes using the old key are stopped before reopening traffic. Run both key probes through protected operator configuration. Keep bearer values and cursors out of command arguments, tracing and reports. Discard the temporary retired-key copy after the refusal check. If rotation followed exposure, use another new bearer for recovery.
+
+To rotate the cursor-signing secret separately, update `MEMORY_CURSOR_SECRET` and recreate the service. Earlier list continuations return `400 invalid_cursor` immediately. Verify the old continuation is rejected and a fresh continuation from page one works. PostgreSQL role passwords use their own rotation procedure. See the [bearer rotation check](quality-qa.md#bearer-rotation-across-restart).
 
 ## Backups, restores and retention
 
@@ -116,7 +158,8 @@ docker compose --env-file .env.compose exec -T db pg_dump -U postgres -d memory 
   --format=custom --schema=lucid_memory > "$backup"
 sha256sum "$backup" > "$backup.sha256"
 sha256sum -c "$backup.sha256"
-docker compose -p memory-restore --env-file .env.restore up -d --wait db
+docker compose -p memory-restore --env-file .env.restore build db
+docker compose -p memory-restore --env-file .env.restore up -d --no-build --wait db
 docker compose -p memory-restore --env-file .env.restore exec -T db psql -X -U postgres \
   -d memory -v ON_ERROR_STOP=1 < ops/postgres/bootstrap.sql
 docker compose -p memory-restore --env-file .env.restore exec -T db \
@@ -137,7 +180,18 @@ docker compose -p memory-restore --env-file .env.restore up -d --no-build --wait
 
 Run a real restore drill. Restore into a clean target, verify schema revision and permissions, start the matching service build, and run scoped reads, search and idempotency checks using synthetic records established before the backup. Record recovery time and the freshness of data restored. Check provider-dependent features separately if the target has them. An in-place downgrade requires a supported migration or a tested database restore. Preserve the old release and its backups until the new one passes the deployment checks.
 
-Define retention with the release contract. Address live records, indexes, derived or imported data, mutation receipts, logs and backup copies separately. A successful deletion clears content, metadata, any source reference, the stored edit token and any retained predecessor, removes the record from retrieval, and retains a minimal tombstone. An earlier creation can still have a minimal mutation receipt containing `id` and `created_at`. A replay returns the recorded receipt without creating the memory again. Phase 1 retains receipts and tombstones for the life of the database. An explicitly retained predecessor stays in live scoped storage until the next accepted edit replaces or clears it, or deletion clears it. Backups can contain a predecessor cleared after the backup. Reconcile that data before service and expire backup copies according to operator policy. Document backup expiry and any later replay window or purge policy before enabling it. If restoring an older backup restores deleted data, reconcile deletions before returning traffic. Tie public claims about deletion, retention, availability or recovery to the verified deployment behavior and operator policy.
+Define retention separately for live records, indexes, derived or imported data, receipts, logs and backup copies. A successful deletion clears content, metadata, source reference, edit token and any retained predecessor from live storage. Search excludes the record. Phase 1 keeps the minimal tombstone and any original creation receipt for the life of the database. Replaying the original create returns its `id` and `created_at`, with the record still deleted. An explicitly retained predecessor stays in live scoped storage until the next accepted edit replaces or clears it, or a deletion clears it.
+
+### Reconcile changes after the backup
+
+A logical backup captures a snapshot. An archive taken before a deletion or edit can restore the former live record or retained predecessor. Keep the restored service off application ingress while reconciling changes made after the backup. [PostgreSQL dump behavior](https://www.postgresql.org/docs/16/app-pgdump.html)
+
+1. Establish the backup checkpoint and pause source writes at a defined cutover. Use the application's authoritative change records to cover the interval through that cutoff. Keep the reconciliation checklist to the necessary workspace, authorized user and record IDs. Preserve the source database and keep the target isolated if the change record is incomplete.
+2. Reapply confirmed deletions through the restored service's scoped [HTTP v1 DELETE](api.md) using the correct workspace's service credential and authorized `user_id`. Reconcile edits and creates under the application's recovery policy. A restored database that lacks a post-backup create's receipt assigns a new ID if the request is submitted again. Confirm any intended predecessor retention independently.
+3. Verify that reconciled deletions return `404` for the record and its previous version and stay absent from list and search. Confirm the scoped live records you expect. Exercise same-key replay with a synthetic create to check that the original receipt survives and replay leaves the tombstone intact.
+4. Record the reconciliation point, safe result statuses and counts before reopening traffic. Keep payloads, keys and returned content out of the recovery report. Restrict access to older archives and any separate copies, and expire them under the operator's retention policy.
+
+The [Compose reconciliation drill](quality-qa.md#post-backup-deletion-reconciliation) checks the deletion path against two isolated databases. It shows the pre-deletion record returned by the archive and its absence after the operator reapplies the deletion, with the original receipt intact.
 
 ## Scoped live-record export
 
@@ -145,6 +199,8 @@ The [Python CLI export](../examples/python/README.md#export-live-memories) uses 
 
 ## Network and observability
 
-The default demo and lexical retrieval path work without provider credentials, outbound application requests or external telemetry. Pulling images and installing packages are explicit preparation steps. For externally reachable deployments, configure a trusted reverse proxy with HTTPS, request size and rate controls and appropriate authentication. Keep PostgreSQL and the raw service port private. Limit proxy trust to known infrastructure and keep operational probes behind the intended boundary. Review [security](security.md) before changing the network profile.
+The default demo and lexical retrieval path work without provider credentials, outbound application requests or external telemetry. Pulling images and installing packages are explicit preparation steps. The native HTTP listener defaults to `127.0.0.1:8787`. Compose binds inside its application network and publishes only on host loopback. Keep PostgreSQL and the raw Memory port private. For SDK clients beyond loopback, give them an HTTPS endpoint through an operator-controlled reverse proxy. The ingress owns certificate management, access, request size and rate controls, and private operational probes. Review the [security guide](security.md) for proxy and credential boundaries.
+
+Keep the bootstrap bearer in a trusted backend. The service derives its workspace from that bearer. The backend authenticates its users and supplies the authorized `user_id` from trusted application identity for every request. Use that mapping when serving browser users. The demo alias picker is for local synthetic use.
 
 Collect local metrics for request count, status, duration, database pool pressure and readiness state. Use route templates and safe codes, and keep workspace identifiers, memory text and search content out of metric dimensions. Enable optional external destinations only through explicit operator configuration that documents fields, limits and destination. Benchmark locally with a stated dataset, concurrency, hardware and pass criteria before choosing capacity limits or promising performance.

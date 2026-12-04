@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { createHostMemoryClient, MemoryApiError, type JsonObject, type Memory, type MetadataEquals, type PreviousResult } from "@lucidnodes/memory/browser";
 import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidnodes/memory-react";
+import { focusControl } from "./focus.js";
 
 type Alias = "Mira" | "Riley";
 type Session = { alias: Alias; userId: string; csrf: string; generation: string };
@@ -10,13 +11,13 @@ type ApprovedMemory = { id: string; revision: string };
 type ContextMemory = Pick<Memory, "id" | "text">;
 const contextLimit = 3;
 
-async function sessionRequest(method: "GET" | "POST" | "DELETE", options: { alias?: Alias; csrf?: string; signal?: AbortSignal } = {}) {
+async function sessionRequest(method: "GET" | "POST" | "DELETE", options: { alias?: Alias; csrf?: string; signal: AbortSignal }) {
   const headers = new Headers();
   if (options.alias) headers.set("Content-Type", "application/json");
   if (options.csrf) headers.set("X-Memory-CSRF", options.csrf);
   const reply = await fetch("/api/demo/session", {
     method, credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store", headers,
-    signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
+    signal: AbortSignal.any([options.signal, AbortSignal.timeout(8_000)]),
     ...(options.alias ? { body: JSON.stringify({ alias: options.alias }) } : {}),
   });
   if (reply.status === 204 || (method === "DELETE" && reply.status === 401)) return null;
@@ -31,7 +32,7 @@ async function sessionRequest(method: "GET" | "POST" | "DELETE", options: { alia
   return session;
 }
 
-function failure(error: unknown, action: "read" | "write"): Notice {
+export function failure(error: unknown, action: "read" | "write"): Notice {
   if (!(error instanceof MemoryApiError)) return { message: "The demo could not complete this action." };
   let message: string;
   if (error.code === "not_found") message = "This record is unavailable for the current session.";
@@ -41,6 +42,22 @@ function failure(error: unknown, action: "read" | "write"): Notice {
   else if (action === "write") message = "The write could not be confirmed. Recall the record before retrying.";
   else message = "Memory is unavailable. Retry this read when the service is ready.";
   return { message, ...(error.requestId ? { requestId: error.requestId } : {}) };
+}
+
+export function memoryFailureCode(error: unknown) {
+  return error instanceof MemoryApiError ? error.code : undefined;
+}
+
+export function whenActive(signal: AbortSignal, apply: () => void) {
+  if (!signal.aborted) apply();
+}
+
+function abortSessionWork(controller: AbortController | undefined) {
+  controller?.abort();
+}
+
+export function whenRevisionChanges(previous: string | undefined, received: string | undefined, apply: () => void) {
+  if (previous !== received) apply();
 }
 
 function NoticeBox({ notice }: { notice: Notice }) {
@@ -57,25 +74,25 @@ export function App() {
   const sessionWork = useRef<AbortController>();
   useEffect(() => {
     const controller = new AbortController();
-    sessionWork.current?.abort();
+    abortSessionWork(sessionWork.current);
     sessionWork.current = controller;
     void sessionRequest("GET", { signal: controller.signal }).then((value) => {
-      if (!controller.signal.aborted) setSession(value);
+      whenActive(controller.signal, () => setSession(value));
     }).catch(() => {
-      if (!controller.signal.aborted) {
+      whenActive(controller.signal, () => {
         setSession(null);
         setIssue({ message: "The application host is unavailable." });
-      }
+      });
     });
     return () => controller.abort();
   }, [refreshSession]);
-  useEffect(() => () => sessionWork.current?.abort(), []);
+  useEffect(() => () => abortSessionWork(sessionWork.current), []);
 
   const csrf = session?.csrf;
   const client = useMemo(() => createHostMemoryClient({ basePath: "/api/memory", csrfToken: () => csrf }), [csrf]);
   async function choose(alias?: Alias) {
     if (writePending) return;
-    sessionWork.current?.abort();
+    abortSessionWork(sessionWork.current);
     const controller = new AbortController();
     sessionWork.current = controller;
     setPending(true);
@@ -84,15 +101,15 @@ export function App() {
       const next = await sessionRequest(alias ? "POST" : "DELETE", {
         signal: controller.signal, ...(alias ? { alias } : {}), ...(csrf ? { csrf } : {}),
       });
-      if (!controller.signal.aborted) setSession(next);
+      whenActive(controller.signal, () => setSession(next));
     } catch {
-      if (!controller.signal.aborted) setIssue({ message: "The session could not change. Refresh it before trying again." });
+      whenActive(controller.signal, () => setIssue({ message: "The session could not change. Refresh it before trying again." }));
     } finally {
-      if (!controller.signal.aborted) setPending(false);
+      whenActive(controller.signal, () => setPending(false));
     }
   }
   function expire() {
-    sessionWork.current?.abort();
+    abortSessionWork(sessionWork.current);
     setWritePending(false);
     setPending(false);
     setSession(null);
@@ -102,12 +119,12 @@ export function App() {
   return <>
     <header className="top">
       <div className="top-inner">
-        <div className="brand"><span aria-hidden="true" className="brand-mark">M</span><div><strong>Memory</strong><span>by Lucid Nodes</span></div></div>
+        <div className="brand"><span aria-hidden="true" className="brand-mark">M</span><div><strong>LucidLLM Memory</strong><span>by Lucid Nodes</span></div></div>
         {session && <span className="identity">Signed in as <strong>{session.alias}</strong></span>}
       </div>
     </header>
     <main className="wrap">
-      <div className="intro"><h1>Memory dashboard</h1><p>Save and recall facts for a local demo identity.</p></div>
+      <div className="intro"><h1>LucidLLM Memory dashboard</h1><p>Save and recall facts for a local demo identity.</p></div>
       {issue && <div className="session-issue"><NoticeBox notice={issue} />
         <button className="quiet" disabled={pending} onClick={() => { setIssue(undefined); setRefreshSession((value) => value + 1); }}>Refresh session</button></div>}
       {session === undefined ? <p role="status">Checking your session…</p> :
@@ -187,6 +204,10 @@ function Workspace({ userId, onExpired, onWritePending }: {
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController>();
   const editField = useRef<HTMLTextAreaElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const detailPanel = useRef<HTMLElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
   const intent = useRef<Intent>();
   const expire = useRef(onExpired);
   expire.current = onExpired;
@@ -196,17 +217,19 @@ function Workspace({ userId, onExpired, onWritePending }: {
     setListLoading(true);
     setListNotice(undefined);
     void client.list({ userId }, { signal: controller.signal }).then((page) => {
-      if (!controller.signal.aborted) setItems(page.items);
+      whenActive(controller.signal, () => setItems(page.items));
     }).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      if (error instanceof MemoryApiError && error.code === "session_required") expire.current();
-      else setListNotice(failure(error, "read"));
+      whenActive(controller.signal, () => {
+        if (memoryFailureCode(error) === "session_required") expire.current();
+        else setListNotice(failure(error, "read"));
+      });
     }).finally(() => {
-      if (!controller.signal.aborted) setListLoading(false);
+      whenActive(controller.signal, () => setListLoading(false));
     });
     return () => controller.abort();
   }, [client, userId, revision]);
   useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => { focusControl(keepButton.current); }, [confirm]);
 
   async function run<T>(action: "read" | "write", work: (signal: AbortSignal) => Promise<T>, complete: (value: T) => void) {
     if (active.current) return;
@@ -218,25 +241,31 @@ function Workspace({ userId, onExpired, onWritePending }: {
     setFeedback("");
     try {
       const result = await work(controller.signal);
-      if (!controller.signal.aborted) complete(result);
+      whenActive(controller.signal, () => complete(result));
     } catch (error) {
-      if (!controller.signal.aborted) {
-        if (error instanceof MemoryApiError && error.code === "session_required") onExpired();
+      whenActive(controller.signal, () => {
+        const code = memoryFailureCode(error);
+        if (code === "session_required") onExpired();
         else {
-          if (error instanceof MemoryApiError && error.code === "revision_conflict") setStaleEdit(true);
+          if (code === "revision_conflict") setStaleEdit(true);
           setNotice(failure(error, action));
         }
-      }
+      });
     } finally {
-      if (active.current === controller) active.current = undefined;
-      if (!controller.signal.aborted) {
+      active.current = undefined;
+      whenActive(controller.signal, () => {
         setBusy(false);
         if (action === "write") onWritePending(false);
-      }
+      });
     }
   }
 
   function reload() { setRevision((value) => value + 1); }
+
+  function retryList() {
+    focusControl(refreshButton.current);
+    reload();
+  }
 
   function clearContextPreview() {
     setContextPreview(undefined);
@@ -259,7 +288,7 @@ function Workspace({ userId, onExpired, onWritePending }: {
     try {
       return await read();
     } catch (error) {
-      if (!signal.aborted && error instanceof MemoryApiError && error.code === "not_found") {
+      if (!signal.aborted && memoryFailureCode(error) === "not_found") {
         unselect(id);
         markEditorStale(id);
       }
@@ -295,19 +324,19 @@ function Workspace({ userId, onExpired, onWritePending }: {
           }
         }));
       } finally {
-        if (!signal.aborted) setAssembling(false);
+        whenActive(signal, () => setAssembling(false));
       }
     }, (checks) => {
       const records: ContextMemory[] = [];
       let failure: { error: unknown } | undefined;
       for (const check of checks) {
         if ("error" in check) {
-          const code = check.error instanceof MemoryApiError ? check.error.code : undefined;
+          const code = memoryFailureCode(check.error);
           if (code === "not_found") markEditorStale(check.id);
           else if (!failure || code === "session_required") failure = { error: check.error };
         } else if (check.record.id === check.id) {
           if (check.record.revision === check.revision) records.push({ id: check.id, text: check.record.text });
-          else if (detail?.revision !== check.record.revision) markEditorStale(check.id);
+          else whenRevisionChanges(detail?.revision, check.record.revision, () => markEditorStale(check.id));
         }
       }
       if (failure) throw failure.error;
@@ -319,7 +348,7 @@ function Workspace({ userId, onExpired, onWritePending }: {
   function inspect(id: string) {
     if (detail?.id === id) {
       if (staleEdit) {
-        reviewLatest();
+        reviewLatest(detail);
         return;
       }
       if (edit !== detail.text) return;
@@ -389,11 +418,10 @@ function Workspace({ userId, onExpired, onWritePending }: {
     });
   }
 
-  function reviewLatest() {
-    if (!detail || !staleEdit) return;
+  function reviewLatest(detail: Memory) {
     const { id, revision } = detail;
     void run("read", (signal) => readDetail(id, signal), (record) => {
-      if (record.revision !== revision) setRetainPrevious(false);
+      whenRevisionChanges(revision, record.revision, () => setRetainPrevious(false));
       setDetail(record);
       setStaleEdit(false);
       setHistory(undefined);
@@ -403,7 +431,7 @@ function Workspace({ userId, onExpired, onWritePending }: {
   }
 
   function showPrevious() {
-    if (!detail?.revision || staleEdit || !client.previous) return;
+    if (active.current || !detail?.revision || staleEdit || !client.previous) return;
     const { id, revision } = detail;
     const previous = client.previous.bind(client);
     setHistory(undefined);
@@ -430,7 +458,7 @@ function Workspace({ userId, onExpired, onWritePending }: {
     if (!canUsePreviousText || active.current || !detail?.revision || !displayedPrevious || !client.previous) return;
     const { id, revision } = detail;
     const previous = client.previous.bind(client);
-    editField.current?.focus();
+    focusControl(editField.current);
     setHistory(undefined);
     void run("read", (signal) => readCurrent(id, signal, () => previous({ userId, id }, { signal })), (result) => {
       if (result.currentRevision !== revision) {
@@ -448,11 +476,18 @@ function Workspace({ userId, onExpired, onWritePending }: {
     });
   }
 
+  function keepMemory() {
+    if (active.current) return;
+    focusControl(deleteButton.current);
+    setConfirm(false);
+  }
+
   function remove() {
     if (!detail || active.current) return;
     const id = detail.id;
     unselect(id);
     void run("write", (signal) => client.delete({ userId, id }, { signal }), () => {
+      focusControl(refreshButton.current, detailPanel.current);
       setDetail(undefined);
       setHistory(undefined);
       setRetainPrevious(false);
@@ -522,14 +557,14 @@ function Workspace({ userId, onExpired, onWritePending }: {
             {...(search.metadata === null ? {} : { metadataEquals: search.metadata })} open={inspect} onExpired={onExpired} />}
         </section>
         <section className="panel" aria-labelledby="stored">
-          <div className="section-row"><h2 id="stored">Stored memories</h2><button className="quiet" onClick={reload}>Refresh memories</button></div>
+          <div className="section-row"><h2 id="stored">Stored memories</h2><button ref={refreshButton} className="quiet" onClick={reload}>Refresh memories</button></div>
           {listLoading && <p role="status">Loading stored memories…</p>}
-          {listNotice && <><NoticeBox notice={listNotice} /><button className="quiet" onClick={reload}>Retry reading memories</button></>}
+          {listNotice && <><NoticeBox notice={listNotice} /><button className="quiet" onClick={retryList}>Retry reading memories</button></>}
           {!listLoading && !listNotice && items.length === 0 && <p className="empty">No stored memories yet.</p>}
           <ul className="records">{items.map((item) => <li key={item.id}>
             <button className="record" onClick={() => inspect(item.id)}>{item.text}</button></li>)}</ul>
         </section>
-        {detail && <section className="panel" aria-labelledby="details">
+        {detail && <section ref={detailPanel} className="panel" aria-labelledby="details">
           <h2 id="details">Memory details</h2>
           <p className="record-text">{detail.text}</p><p className="keyline">Record ID <code>{detail.id}</code></p>
           {detail.sourceRef !== undefined && <p className="keyline">Source reference at creation <code>{detail.sourceRef}</code></p>}
@@ -545,10 +580,11 @@ function Workspace({ userId, onExpired, onWritePending }: {
               onChange={(event) => setRetainPrevious(event.target.checked)} />Keep the current text and metadata as the previous version</label>
             {!detail.revision && <p>Editing requires a service that returns revision tokens.</p>}
             <div className="actions"><button type="submit" className="primary" disabled={busy || staleEdit || !detail.revision}>Save changes</button>
-              {staleEdit && <button type="button" className="quiet" disabled={busy} onClick={reviewLatest}>Review latest</button>}
-              <button type="button" className="quiet danger" disabled={busy} onClick={() => setConfirm(true)}>Delete memory</button></div>
+              {staleEdit && <button type="button" className="quiet" disabled={busy} onClick={() => reviewLatest(detail)}>Review latest</button>}
+              <button ref={deleteButton} type="button" className="quiet danger" disabled={busy} aria-expanded={confirm}
+                onClick={() => setConfirm(true)}>Delete memory</button></div>
           </form>
-          <button type="button" className="quiet" disabled={busy || staleEdit || !detail.revision || !client.previous}
+          <button type="button" className="quiet" disabled={!detail.revision || !client.previous} aria-disabled={busy || staleEdit}
             onClick={showPrevious}>Show previous version</button>
           {history && <section aria-label="Previous version">
             <h3>Previous version</h3>
@@ -568,8 +604,10 @@ function Workspace({ userId, onExpired, onWritePending }: {
           </section>}
           {confirm && <div className="confirm" role="group" aria-label="Confirm deletion">
             <p>Delete this memory from the current scope?</p>
-            <div className="actions"><button className="danger action" disabled={busy} onClick={remove}>Confirm deletion</button>
-              <button className="quiet" onClick={() => setConfirm(false)}>Keep memory</button></div>
+            <div className="actions">
+              <button ref={keepButton} type="button" className="quiet" aria-disabled={busy} onClick={keepMemory}>Keep memory</button>
+              <button type="button" className="danger action" aria-disabled={busy} onClick={remove}>Confirm deletion</button>
+            </div>
           </div>}
         </section>}
       </div>

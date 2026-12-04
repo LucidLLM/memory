@@ -1,0 +1,6 @@
+{
+  "sha256": "f26b67ed7dd9e5f13fd24f23994477686f0a3eed230b4336b40a07935a49c6b9",
+  "owner": 231,
+  "test_file": "tests/integration/dashboard-save.test.mjs",
+  "test_name": "dashboard aborts both held context reads before switching scope"
+}

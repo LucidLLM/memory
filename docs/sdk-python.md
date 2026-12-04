@@ -63,7 +63,7 @@ import os
 from lucidnodes_memory import MemoryClient
 
 with MemoryClient(
-    base_url="http://127.0.0.1:8787",
+    base_url=os.environ.get("MEMORY_BASE_URL", "http://127.0.0.1:8787"),
     api_key=os.environ["MEMORY_API_KEY"],
 ) as client:
     receipt = client.add(

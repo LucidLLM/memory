@@ -1,8 +1,8 @@
-# Standalone Memory service
+# Standalone LucidLLM Memory service
 
-The Memory service ships an explicit migration and status CLI and a loopback HTTP process. See the [local Compose install](../../docs/operations.md#local-compose-install) and the [live verification guide](../../docs/testing.md#service-and-postgresql-tests).
+LucidLLM Memory ships an explicit migration and status CLI and a loopback HTTP process. See the [local Compose install](../../docs/operations.md#local-compose-install) and the [live verification guide](../../docs/testing.md#service-and-postgresql-tests).
 
-This workspace runs Memory as an independently deployable Node.js 24 ESM application. It owns configuration, PostgreSQL connections, lifecycle and the process entry point. The reusable service and PostgreSQL schema adapters live in [the server package](../../packages/server/README.md).
+This workspace runs LucidLLM Memory as an independently deployable Node.js 24 ESM application. It owns configuration, PostgreSQL connections, lifecycle and the process entry point. The reusable service and PostgreSQL schema adapters live in [the server package](../../packages/server/README.md).
 
 | Operation | Root command after build |
 | --- | --- |
@@ -21,6 +21,6 @@ This workspace runs Memory as an independently deployable Node.js 24 ESM applica
 
 The local default binds to loopback. Wider deployment uses TLS at the ingress and an explicit network binding. The environment table gives the configuration names for source installs. Inject secrets through the operator's process environment.
 
-Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. Readiness and memory operations require PostgreSQL 16, the expected migration checksum and the required database access. Migrations run through an explicit command. On shutdown, readiness drops first, HTTP work drains within a bounded timeout, then the pool closes. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
+Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. Readiness and memory operations require PostgreSQL 16, the expected migration checksum, the required database grants, and writable sessions. Migrations run through an explicit command. On shutdown, readiness drops first, HTTP work drains within a bounded timeout, then the pool closes. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
 
 The standalone service owns Memory data. The [full demo](../../docs/demo.md) uses it over HTTP and keeps application identity and presentation state in its own boundary.

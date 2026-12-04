@@ -6,7 +6,10 @@ x-memory-image: &memory-image
 
 services:
   db:
-    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    build:
+      context: .
+      dockerfile: ops/Postgres.Dockerfile
+    command: [postgres, -c, log_error_verbosity=terse]
     environment:
       POSTGRES_DB: memory
       POSTGRES_PASSWORD: ${MEMORY_POSTGRES_PASSWORD:?Set a private PostgreSQL bootstrap password}

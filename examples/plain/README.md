@@ -29,14 +29,18 @@ Use `list` to print record IDs or `show RECORD_ID` to display a chosen record. F
 | Operation | Inputs | Expected output |
 | --- | --- | --- |
 | Health and readiness | Configured base URL | Separate process liveness and service readiness values safe to print in a terminal |
-| Add | Synthetic user and `I prefer agendas before meetings.` | New record ID |
-| Search in a new process | Same user and `agendas` | Same record ID from the self-hosted service |
-| Get and list | Same user, ID where applicable | Consistent stored content and metadata |
-| Update | Same user, ID and `I prefer outlines before meetings.` | Same ID and revised content |
-| Search again | Same user and `outlines` | Updated record |
-| Delete | Same user and ID | Documented public success followed by a missing record on lookup |
+| Add | Synthetic user and `I prefer agendas before meetings.` | Record ID and creation timestamp |
+| Search in a new process | Same user and `agendas` | Matching record IDs |
+| Get | Same user and ID | Record ID |
+| List | Same user | Record IDs |
+| Show | Same user and ID | Selected record, including content and metadata |
+| Update | Same user, ID and `I prefer outlines before meetings.` | Same record ID |
+| Search again | Same user and `outlines` | Updated record ID |
+| Delete | Same user and ID | Record ID and deletion confirmation |
 
 Supply the ID explicitly when editing or deleting. Keep records after the creation command so the second process proves persistence. Use a second synthetic user to verify a search yields no data across scopes and a direct lookup cannot reveal the original record.
+
+Successful commands print one JSON line to stdout. A missing record exits with status 1 and prints only the safe error code and request ID to stderr.
 
 ## Implementation contract
 

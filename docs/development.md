@@ -1,6 +1,6 @@
 # Development and verification
 
-This guide covers the Lucid Nodes Memory workspace and the commands that later milestones will add.
+Use this guide to build the workspace from locked dependencies and run its verification gates.
 
 ## Working agreement
 
@@ -25,13 +25,15 @@ Treat the exact reference dependency versions as baselines. Lock the selected, r
 
 ## Install and build
 
-From the repository root, run the workspace gate on Linux with Node.js 24, npm, Python 3.12 and uv. The CI job pins uv 0.13.10.
+From the repository root, run the fast quality gate on Linux with Node.js 24, npm, Python 3.12 and uv. The CI job pins uv 0.13.10.
 
 ```sh
-bash scripts/autodev-verify 0
+bash scripts/autodev-verify quality
 ```
 
-The gate copies tracked and unignored source files into a temporary directory and works there. It checks the source inventory first and rejects symlinks, private configuration paths and tracked generated output. It installs from the checked-in lockfiles using the public npm and PyPI registries and isolated package-manager configuration. It removes its own temporary directory on exit. Keep unknown local changes out of a checkpoint by reviewing Git status before running the gate.
+The gate copies tracked and unignored source files into a temporary directory and works there. It checks the source inventory first and rejects symlinks, private configuration paths and tracked generated output. It installs from the checked-in lockfiles using the public npm and PyPI registries and isolated package-manager configuration. It runs the native unit suites, strict Gherkin controls, contract and notice checks, and comparable package coverage before exiting. It removes its temporary directory on exit. Use phase `0` for the workspace and installed archive checks. Keep unknown local changes out of a checkpoint by reviewing Git status before running the gate. See the [testing guide](testing.md#software-quality-checks) for coverage details.
+
+Run the [changed-source coverage check](testing.md#changed-source-coverage) against the comparison commit before accepting a behavior change. The pull request workflow enforces the source thresholds against GitHub's tested merge result and runs the existing browser verifier. For changes to guarded service writes or SDK response handling, run the [bounded mutation gate](testing.md#bounded-mutation-checks) with the appropriate scope.
 
 Individual commands for development in the working tree are:
 

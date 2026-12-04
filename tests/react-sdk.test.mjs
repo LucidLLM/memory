@@ -138,3 +138,140 @@ test("React suppresses stale query, filters and session results when transports 
   assert.equal(history.length, afterUnmount);
   assert.ok(history.every(([, id]) => id !== "old" && id !== "cancelled old result"));
 });
+
+test("React public hooks report the missing MemoryProvider", (t) => {
+  const originalError = console.error;
+  t.mock.method(console, "error", (...args) => {
+    if (typeof args[0] === "string" && args[0].includes("The above error occurred in the <UnprovidedHook> component")) return;
+    originalError(...args);
+  });
+
+  for (const ComponentHook of [
+    useMemoryClient,
+    () => useMemorySearch({ userId: "fixture", query: "fixture" }),
+  ]) {
+    function UnprovidedHook() {
+      ComponentHook();
+      return null;
+    }
+    assert.throws(() => act(() => create(createElement(UnprovidedHook))), {
+      name: "Error",
+      message: "Wrap this component in a MemoryProvider.",
+    });
+  }
+});
+
+function mountControlledSearch(t) {
+  const requests = [];
+  const visibleIds = [];
+  const client = {
+    search: (input, { signal }) => new Promise((resolve, reject) => {
+      requests.push({ input, signal, resolve, reject });
+    }),
+  };
+  let view;
+  let renderer;
+  function Search({ limit, enabled }) {
+    view = useMemorySearch({ userId: "fixture", query: "fixture", limit }, { enabled });
+    if (view.items) visibleIds.push(...view.items.map(({ id }) => id));
+    return null;
+  }
+  t.after(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+  });
+  return {
+    requests,
+    visibleIds,
+    get view() { return view; },
+    async render({ limit, enabled = true } = {}) {
+      const tree = createElement(MemoryProvider, { client, sessionKey: "fixture-session" },
+        createElement(Search, { limit, enabled }));
+      await act(async () => {
+        if (renderer) renderer.update(tree);
+        else renderer = create(tree);
+      });
+    },
+    async unmount() {
+      await act(async () => renderer.unmount());
+      renderer = undefined;
+    },
+  };
+}
+
+test("React search replaces the request when only the limit changes", async (t) => {
+  const search = mountControlledSearch(t);
+  await search.render({ limit: 7 });
+  assert.equal(search.view.status, "loading");
+  assert.equal(search.requests.length, 1);
+  const original = search.requests[0];
+  assert.deepEqual(original.input, { userId: "fixture", query: "fixture", limit: 7 }, "The initial limit reaches the scoped request.");
+  assert.equal(original.signal.aborted, false);
+
+  await search.render({ limit: 3 });
+  assert.equal(search.requests.length, 2, "A limit-only change replaces the request.");
+  const replacement = search.requests[1];
+  assert.deepEqual(replacement.input, { userId: "fixture", query: "fixture", limit: 3 });
+  assert.equal(original.signal.aborted, true);
+  assert.equal(replacement.signal.aborted, false);
+  const items = [{ id: "replacement" }];
+  await act(async () => replacement.resolve({ items }));
+  await act(async () => original.resolve({ items: [{ id: "superseded" }] }));
+  assert.equal(search.view.status, "success");
+  assert.deepEqual(search.view.items, items);
+  assert.equal(search.visibleIds.includes("superseded"), false);
+  assert.equal(search.requests.length, 2);
+});
+
+test("React search safely reports current failures and typed cancellation before explicit recovery", async (t) => {
+  const search = mountControlledSearch(t);
+  await search.render();
+  assert.equal(search.view.status, "loading");
+  assert.equal(search.requests.length, 1);
+  const rawRequest = search.requests[0];
+  assert.equal(rawRequest.signal.aborted, false);
+  const rawError = new Error("synthetic-private-transport-detail");
+  await act(async () => rawRequest.reject(rawError));
+  assert.equal(search.view.status, "error");
+  const failure = search.view.error;
+  assert.ok(
+    failure instanceof MemoryApiError && failure.kind === "network" &&
+      failure.message === "The Memory service could not be reached." && failure !== rawError &&
+      !Object.hasOwn(failure, "cause") && !String(failure.stack).includes(rawError.message),
+    "The current raw rejection becomes a generic MemoryApiError.",
+  );
+  assert.equal(Object.hasOwn(search.view, "items"), false);
+  assert.equal(search.requests.length, 1);
+
+  await search.render({ enabled: false });
+  assert.equal(search.view.status, "idle");
+  assert.equal(search.requests.length, 1);
+  await search.render();
+  assert.equal(search.view.status, "loading");
+  assert.equal(search.requests.length, 2);
+  const typedRequest = search.requests[1];
+  assert.deepEqual(typedRequest.input, rawRequest.input);
+  assert.equal(typedRequest.signal.aborted, false);
+  await act(async () => typedRequest.reject(new MemoryApiError("cancelled")));
+  assert.equal(search.view.status, "cancelled", "The current transport cancellation renders cancelled.");
+  assert.equal(Object.hasOwn(search.view, "error"), false);
+  assert.equal(Object.hasOwn(search.view, "items"), false);
+  assert.equal(search.requests.length, 2);
+
+  await search.render({ enabled: false });
+  assert.equal(search.view.status, "idle");
+  assert.equal(search.requests.length, 2);
+  await search.render();
+  assert.equal(search.view.status, "loading");
+  assert.equal(search.requests.length, 3);
+  const retried = search.requests[2];
+  assert.deepEqual(retried.input, { userId: "fixture", query: "fixture" });
+  assert.equal(retried.signal.aborted, false);
+  const items = [{ id: "recovered" }];
+  await act(async () => retried.resolve({ items }));
+  assert.equal(search.view.status, "success");
+  assert.deepEqual(search.view.items, items);
+  assert.equal(Object.hasOwn(search.view, "error"), false);
+  await search.unmount();
+  assert.equal(retried.signal.aborted, true);
+  assert.equal(search.requests.length, 3);
+});

@@ -43,7 +43,7 @@ export function Example() {
     finally { setChanging(false); }
   }
   return <>
-    <h1>Memory React example</h1>
+    <h1>LucidLLM Memory React example</h1>
     {error && <p role="alert">The application session could not be loaded.</p>}
     {session && <p>Signed in as {session.alias}</p>}
     <button disabled={changing || saving || session === undefined} onClick={() => void signIn("Mira")}>Select Mira</button>
@@ -72,7 +72,9 @@ function Search({ userId, onSaving }: { userId: string; onSaving: (value: boolea
     pending.current = controller;
     setWriting(true);
     onSaving(true);
-    createKey.current ??= crypto.randomUUID();
+    if (createKey.current == null) {
+      createKey.current = crypto.randomUUID();
+    }
     setError("");
     try {
       const receipt = await client.add({ userId, text: "Keeps a synthetic notebook for planning." },

@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, request as socketRequest } from "node:http";
 import test from "node:test";
-import { createMemoryClient } from "@lucidnodes/memory";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
+import { schemas } from "@lucidnodes/memory-contracts";
 import { createDemoApp } from "../demo/server/dist/index.js";
+import { handleDemoError } from "../demo/server/dist/app.js";
 import { demoConfig } from "../demo/server/dist/config.js";
 import { main as startDemo } from "../demo/server/dist/cli.js";
 import { App } from "../demo/frontend/dist/app.js";
@@ -17,6 +22,74 @@ const actor = "demo-mira";
 const sessionUrl = "/api/demo/session";
 const memory = "/api/memory/v1/memories";
 
+async function requestWithoutFraming(url, method, headers) {
+  const target = new URL(url);
+  const outgoing = socketRequest(target, {
+    method, setDefaultHeaders: false, signal: AbortSignal.timeout(5_000),
+    headers: { ...Object.fromEntries(headers), host: target.host },
+  });
+  const received = once(outgoing, "response");
+  const closed = new Promise((resolve) => outgoing.once("close", resolve));
+  let failed = false;
+  outgoing.on("error", () => { failed = true; });
+  outgoing.end();
+  let response;
+  try {
+    const [reply] = await received;
+    const chunks = [];
+    for await (const chunk of reply) chunks.push(chunk);
+    response = new Response(chunks.length ? Buffer.concat(chunks) : null, { status: reply.statusCode, headers: reply.headers });
+  } finally {
+    outgoing.destroy();
+    await closed;
+  }
+  assert.equal(failed, false, "The absent-body fixture must receive a complete response.");
+  return response;
+}
+
+async function serveDemo(t, options, key, inspectRequest) {
+  const app = createDemoApp({ origin, ...options });
+  const listener = createServer((incoming, response) => {
+    inspectRequest?.(incoming);
+    app(incoming, response);
+  });
+  t.after(() => new Promise((resolve) => {
+    listener.close(resolve);
+    listener.closeAllConnections();
+  }));
+  const listening = once(listener, "listening", { signal: AbortSignal.timeout(5_000) });
+  listener.listen(0, "127.0.0.1");
+  await listening;
+  const base = `http://127.0.0.1:${listener.address().port}`;
+  return async function request(path, { method = "GET", token, csrf, from, body, rawBody, extra = {}, unframed = false } = {}) {
+    const headers = new Headers(extra);
+    if (token) headers.set("Cookie", token);
+    if (from !== undefined) headers.set("Origin", from);
+    if (csrf) headers.set("X-Memory-CSRF", csrf);
+    if (body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const payload = rawBody ?? (body === undefined ? undefined : JSON.stringify(body));
+    const reply = unframed
+      ? await requestWithoutFraming(base + path, method, headers)
+      : await fetch(base + path, { method, headers, signal: AbortSignal.timeout(5_000),
+        ...(payload === undefined ? {} : { body: payload }) });
+    assert.equal(reply.headers.get("cache-control"), "no-store");
+    const requestId = reply.headers.get("x-request-id");
+    const text = await reply.text();
+    assert.ok(!text.includes(key), "The host response omits the private upstream credential");
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); }
+      catch { assert.fail("The demo response must contain valid JSON"); }
+    }
+    if (reply.status === 503 && path === "/api/demo/health") {
+      assert.ok(isDeepStrictEqual(data, { status: "ok", service: "unavailable" }), "The demo health failure uses its public status envelope");
+    } else if (reply.status >= 400 && method !== "HEAD") {
+      assert.ok(data?.error?.request_id === requestId, "The host error matches its response correlation");
+    }
+    return { status: reply.status, data, cookie: reply.headers.get("set-cookie"), text, requestId };
+  };
+}
+
 test("demo and example modules are import-safe and private settings fail closed", async () => {
   assert.equal(typeof App, "function");
   assert.equal(typeof Example, "function");
@@ -28,11 +101,340 @@ test("demo and example modules are import-safe and private settings fail closed"
   assert.throws(() => demoConfig({ ...valid, DEMO_MEMORY_BASE_URL: "http://unapproved.test" }), /Check DEMO_MEMORY_BASE_URL/);
 });
 
+const compiledDemo = fileURLToPath(new URL("../demo/server/dist/cli.js", import.meta.url));
+const syntheticDemoEnv = {
+  DEMO_MEMORY_BASE_URL: "http://127.0.0.1:8787",
+  DEMO_MEMORY_API_KEY: "synthetic-demo-cli-key",
+};
+
+function closeDemoListener(listener) {
+  return new Promise((resolve, reject) => {
+    listener.close((error) => error ? reject(error) : resolve());
+    listener.closeAllConnections();
+  });
+}
+
+async function listenForDemoTest(t, listener) {
+  t.after(async () => {
+    if (listener.listening) await closeDemoListener(listener);
+  });
+  const ready = once(listener, "listening", { signal: AbortSignal.timeout(5_000) });
+  listener.listen(0, "127.0.0.1");
+  await ready;
+  const address = listener.address();
+  assert.equal(address.address, "127.0.0.1");
+  return address.port;
+}
+
+async function demoObservation(promise, description, timeout = 7_000) {
+  let timer;
+  const limit = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${description}.`)), timeout);
+  });
+  try {
+    return await Promise.race([promise, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function launchCompiledDemo(t, settings, preload, coverage = process.env.NODE_V8_COVERAGE) {
+  const env = { PATH: process.env.PATH, LANG: "C.UTF-8", ...settings };
+  if (coverage) env.NODE_V8_COVERAGE = coverage;
+  const args = ["--enable-source-maps", ...(preload ? ["--import", preload] : []), compiledDemo];
+  const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  let overflow = false;
+  const closed = once(child, "close").then(([code, signal]) => ({ code, signal, overflow }),
+    () => ({ spawnFailed: true, overflow }));
+  const { promise: firstLine, resolve: started } = Promise.withResolvers();
+  const output = { stdout: "", stderr: "" };
+  for (const pipe of ["stdout", "stderr"]) {
+    child[pipe].setEncoding("utf8");
+    child[pipe].on("data", (chunk) => {
+      if (output[pipe].length + chunk.length > 16_384) {
+        overflow = true;
+        child.kill("SIGKILL");
+        return;
+      }
+      output[pipe] += chunk;
+      const end = output.stdout.indexOf("\n");
+      if (end !== -1) started(output.stdout.slice(0, end));
+    });
+  }
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await demoObservation(closed, "owned demo child cleanup");
+  });
+  return { child, closed, firstLine, output };
+}
+
+test("demo configuration accepts exact loopback origins and validates startup settings", () => {
+  const defaults = demoConfig(syntheticDemoEnv);
+  assert.equal(defaults.origin, origin);
+  assert.equal(defaults.port, 3001);
+  for (const [DEMO_FRONTEND_ORIGIN, DEMO_PORT] of [["http://localhost:5173", "1"], ["https://[::1]:5173", "65535"]]) {
+    const settings = demoConfig({ ...syntheticDemoEnv, DEMO_FRONTEND_ORIGIN, DEMO_PORT });
+    assert.equal(settings.origin, DEMO_FRONTEND_ORIGIN);
+    assert.equal(settings.port, Number(DEMO_PORT));
+  }
+  const requireMemory = { message: "Set DEMO_MEMORY_BASE_URL and DEMO_MEMORY_API_KEY." };
+  assert.throws(() => demoConfig({ DEMO_MEMORY_BASE_URL: syntheticDemoEnv.DEMO_MEMORY_BASE_URL }), requireMemory);
+  assert.throws(() => demoConfig({ DEMO_MEMORY_API_KEY: syntheticDemoEnv.DEMO_MEMORY_API_KEY }), requireMemory);
+  assert.throws(() => demoConfig({ ...syntheticDemoEnv, DEMO_MEMORY_BASE_URL: "http://127.0.0.1:bad-port" }),
+    { message: "Check DEMO_MEMORY_BASE_URL and DEMO_MEMORY_API_KEY." });
+  for (const DEMO_FRONTEND_ORIGIN of ["fixture-not-a-url", origin + "/", "ftp://127.0.0.1:5173", "https://fixture.invalid"]) {
+    assert.throws(() => demoConfig({ ...syntheticDemoEnv, DEMO_FRONTEND_ORIGIN }),
+      { message: "Set DEMO_FRONTEND_ORIGIN to an exact loopback HTTP or HTTPS origin." },
+      "Reject a malformed or unsupported demo origin.");
+  }
+  for (const DEMO_PORT of ["fixture", "0", "65536"]) {
+    assert.throws(() => demoConfig({ ...syntheticDemoEnv, DEMO_PORT }),
+      { message: "Set DEMO_PORT from 1 to 65535." }, "Reject an invalid demo port.");
+  }
+
+  const fetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+  assert.ok(fetchDescriptor, "The Node test host supplies fetch.");
+  const unavailable = new Error("synthetic upstream adapter bootstrap detail");
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    get() { throw unavailable; },
+  });
+  try {
+    assert.throws(() => demoConfig(syntheticDemoEnv), (error) => error === unavailable);
+  } finally {
+    Object.defineProperty(globalThis, "fetch", fetchDescriptor);
+  }
+});
+
+async function startupFixture(t) {
+  let upstreamRequests = 0;
+  const holder = createServer((_incoming, outgoing) => {
+    upstreamRequests += 1;
+    outgoing.writeHead(500);
+    outgoing.end();
+  });
+  const port = await listenForDemoTest(t, holder);
+  const settings = {
+    ...syntheticDemoEnv, DEMO_MEMORY_BASE_URL: `http://127.0.0.1:${port}`, DEMO_PORT: String(port),
+  };
+  return {
+    settings,
+    assertNoTraffic() {
+      assert.equal(holder.listening, true);
+      assert.equal(upstreamRequests, 0);
+    },
+  };
+}
+
+async function assertStartupDiagnostic(t, settings, expected, preload) {
+  const focusedCoverage = process.env.NODE_V8_COVERAGE ? undefined : process.env.LUCID_DEMO_CLI_COVERAGE;
+  const demo = launchCompiledDemo(t, settings, preload, focusedCoverage || process.env.NODE_V8_COVERAGE);
+  assert.deepEqual(await demoObservation(demo.closed, "demo diagnostic exit"), { code: 1, signal: null, overflow: false });
+  assert.equal(demo.output.stdout, "");
+  assert.ok(demo.output.stderr === expected + "\n", "Emit only the expected safe startup diagnostic.");
+  if (focusedCoverage) t.diagnostic(`Demo startup coverage child: ${demo.child.pid}`);
+}
+
+test("compiled demo CLI reports an occupied bind safely", { timeout: 20_000 }, async (t) => {
+  const fixture = await startupFixture(t);
+  const bound = launchCompiledDemo(t, fixture.settings);
+  assert.deepEqual(await demoObservation(bound.closed, "occupied demo bind exit"), { code: 1, signal: null, overflow: false });
+  assert.equal(bound.output.stdout, "");
+  assert.ok(bound.output.stderr === "Demo host could not bind the configured port.\n", "Emit only the fixed bind diagnostic.");
+  await assert.rejects(startDemo(fixture.settings), { message: "Demo host could not bind the configured port." });
+  fixture.assertNoTraffic();
+});
+
+test("compiled demo CLI emits the allowlisted configuration diagnostic", { timeout: 20_000 }, async (t) => {
+  const fixture = await startupFixture(t);
+  await assertStartupDiagnostic(t, { ...fixture.settings, DEMO_FRONTEND_ORIGIN: "fixture-not-a-url" },
+    "Set DEMO_FRONTEND_ORIGIN to an exact loopback HTTP or HTTPS origin.");
+  fixture.assertNoTraffic();
+});
+
+for (const [kind, failure] of [
+  ["an unexpected Error", 'new Error("synthetic upstream adapter bootstrap detail")'],
+  ["a non-Error", '"synthetic non-Error bootstrap detail"'],
+]) {
+  test(`compiled demo CLI redacts ${kind} startup failure`, { timeout: 20_000 }, async (t) => {
+    const fixture = await startupFixture(t);
+    const preload = "data:text/javascript," + encodeURIComponent(
+      `Object.defineProperty(globalThis, "fetch", { get() { throw ${failure}; } });`,
+    );
+    await assertStartupDiagnostic(t, fixture.settings, "Demo host could not start.", preload);
+    fixture.assertNoTraffic();
+  });
+}
+
+test("compiled demo CLI reports upstream health and shuts down cleanly after one SIGTERM", { timeout: 20_000 }, async (t) => {
+  const probes = [];
+  const upstream = createServer((incoming, outgoing) => {
+    probes.push({ method: incoming.method, path: incoming.url, authorization: incoming.headers.authorization });
+    outgoing.writeHead(200, { "Content-Type": "application/json", "X-Request-Id": id });
+    outgoing.end('{"status":"ok"}');
+  });
+  const upstreamPort = await listenForDemoTest(t, upstream);
+  const slot = createServer();
+  const port = await listenForDemoTest(t, slot);
+  await closeDemoListener(slot);
+
+  const demo = launchCompiledDemo(t, {
+    ...syntheticDemoEnv, DEMO_MEMORY_BASE_URL: `http://127.0.0.1:${upstreamPort}`, DEMO_PORT: String(port),
+  });
+  const first = await demoObservation(Promise.race([demo.firstLine, demo.closed.then(() => undefined)]), "demo startup event");
+  assert.equal(first, JSON.stringify({ event: "demo_host_listening", port }));
+  const reply = await fetch(`http://127.0.0.1:${port}/api/demo/health`, {
+    headers: { Connection: "close" }, signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(reply.status, 200);
+  assert.deepEqual(await reply.json(), { status: "ok", service: "ready" });
+  assert.deepEqual(probes, [
+    { method: "GET", path: "/health", authorization: undefined },
+    { method: "GET", path: "/ready", authorization: undefined },
+  ]);
+
+  assert.equal(demo.child.kill("SIGTERM"), true);
+  assert.deepEqual(await demoObservation(demo.closed, "demo SIGTERM shutdown"), { code: 0, signal: null, overflow: false },
+    "One SIGTERM must result in a clean daemon exit.");
+  assert.equal(demo.output.stderr, "");
+  const logs = demo.output.stdout.trimEnd().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(logs.filter(({ event }) => event === "demo_host_stopped"), [{ event: "demo_host_stopped" }]);
+});
+
+test("compiled demo CLI forces an incomplete create to close before a fresh session starts", { timeout: 25_000 }, async (t) => {
+  const upstreamRequests = [];
+  const upstream = createServer((incoming, outgoing) => {
+    upstreamRequests.push({ method: incoming.method, path: incoming.url, authorization: incoming.headers.authorization });
+    incoming.resume();
+    const healthy = incoming.method === "GET" && ["/health", "/ready"].includes(incoming.url);
+    outgoing.writeHead(healthy ? 200 : 500, { "Content-Type": "application/json", "X-Request-Id": id });
+    outgoing.end('{"status":"ok"}');
+  });
+  const upstreamPort = await listenForDemoTest(t, upstream);
+  const slot = createServer();
+  const port = await listenForDemoTest(t, slot);
+  await closeDemoListener(slot);
+  const address = `http://127.0.0.1:${port}`;
+  const settings = {
+    ...syntheticDemoEnv,
+    DEMO_MEMORY_BASE_URL: `http://127.0.0.1:${upstreamPort}`,
+    DEMO_FRONTEND_ORIGIN: address,
+    DEMO_PORT: String(port),
+  };
+  async function startDemoChild() {
+    const demo = launchCompiledDemo(t, settings);
+    const first = await demoObservation(Promise.race([demo.firstLine, demo.closed.then(() => undefined)]), "demo startup event");
+    assert.ok(first === JSON.stringify({ event: "demo_host_listening", port }), "The owned demo child reports its startup.");
+    return demo;
+  }
+  const call = (path, options = {}) => fetch(address + path, {
+    ...options, headers: { Connection: "close", ...options.headers }, signal: AbortSignal.timeout(5_000),
+  });
+  async function newSession() {
+    const reply = await call(sessionUrl, {
+      method: "POST", headers: { Origin: address, "Content-Type": "application/json" }, body: '{"alias":"Mira"}',
+    });
+    assert.equal(reply.status, 200);
+    const cookie = reply.headers.get("set-cookie")?.split(";")[0];
+    const { session } = await reply.json().catch(() => assert.fail("The demo session must return JSON."));
+    assert.ok(/^memory_demo_session=[a-f0-9]{64}$/.test(cookie ?? "") &&
+      session?.userId === actor && /^[a-f0-9]{64}$/.test(session.csrf), "The demo issues its normal scoped session.");
+    return { cookie, csrf: session.csrf };
+  }
+
+  const demo = await startDemoChild();
+  const session = await newSession();
+  const createKey = "fixture-demo-forced-drain";
+  const text = "Synthetic incomplete demo BFF create";
+  const payload = JSON.stringify({ user_id: actor, text });
+  const partial = socketRequest(address + memory, { method: "POST", headers: {
+    Origin: address, Cookie: session.cookie, "X-Memory-CSRF": session.csrf, "Idempotency-Key": createKey,
+    "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) + 1, Expect: "100-continue",
+  } });
+  const socketClosed = Promise.withResolvers();
+  const accepted = once(partial, "continue", { signal: AbortSignal.timeout(2_000) }).then(() => true, () => false);
+  let socket;
+  const finalStatuses = [];
+  partial.once("socket", (assigned) => {
+    socket = assigned;
+    assigned.once("close", () => socketClosed.resolve(performance.now()));
+  });
+  partial.on("error", () => {});
+  partial.on("response", (reply) => {
+    finalStatuses.push(reply.statusCode);
+    reply.resume();
+  });
+
+  let elapsed;
+  let processElapsed;
+  let stopped;
+  try {
+    partial.flushHeaders();
+    assert.ok(await accepted && socket && !socket.destroyed, "The active demo socket receives HTTP 100 Continue.");
+    // The body contains valid JSON. One advertised trailing whitespace byte remains unwritten.
+    assert.ok(partial.write(payload) && !partial.writableEnded, "The authenticated create remains incomplete.");
+    assert.equal(upstreamRequests.length, 0, "The complete JSON prefix must not dispatch before the frame ends.");
+    const signaledAt = performance.now();
+    const exitDeadline = signaledAt + 7_250;
+    assert.equal(demo.child.kill("SIGTERM"), true);
+    elapsed = await demoObservation(socketClosed.promise, "the demo forced-drain deadline to close its active socket") - signaledAt;
+    assert.ok(elapsed >= 4_500 && elapsed < 6_750, "The active demo socket closes near its five-second drain deadline.");
+    stopped = await demoObservation(demo.closed, "the demo child to exit within the forced-drain deadline",
+      Math.max(1, exitDeadline - performance.now()));
+    processElapsed = performance.now() - signaledAt;
+    assert.ok(stopped.signal === null && stopped.overflow === false && Number.isInteger(stopped.code) && processElapsed < 7_250,
+      "The demo child exits within the forced-drain deadline without a terminating signal.");
+    assert.equal(finalStatuses.length, 0, "The incomplete create receives no final response.");
+    assert.equal(upstreamRequests.length, 0, "The incomplete create never reaches the upstream recorder.");
+  } finally {
+    partial.destroy();
+    if (socket) await demoObservation(socketClosed.promise, "owned demo request cleanup", 1_500);
+  }
+
+  assert.equal(demo.output.stderr.length, 0, "Forced drain does not emit unexpected diagnostics.");
+  const stoppedLine = JSON.stringify({ event: "demo_host_stopped" });
+  assert.equal(demo.output.stdout.split("\n").filter((line) => line === stoppedLine).length, 1,
+    "The demo emits its normal stopped event once.");
+  for (const marker of [syntheticDemoEnv.DEMO_MEMORY_API_KEY, session.cookie.split("=")[1], session.csrf, createKey, text]) {
+    assert.ok(!demo.output.stdout.includes(marker), "Demo diagnostics must omit synthetic credentials and create data.");
+  }
+
+  const restarted = await startDemoChild();
+  const old = await call(sessionUrl, { headers: { Cookie: session.cookie } });
+  assert.equal(old.status, 200);
+  const cleared = await old.json().catch(() => assert.fail("The restarted demo session read must return JSON."));
+  assert.ok(isDeepStrictEqual(cleared, { session: null }), "The restarted child does not reuse its previous session.");
+  const fresh = await newSession();
+  assert.ok(fresh.cookie !== session.cookie && fresh.csrf !== session.csrf, "The restarted child accepts a fresh session.");
+  const reply = await call("/api/demo/health");
+  const readiness = await reply.json().catch(() => assert.fail("The restarted demo health read must return JSON."));
+  assert.ok(reply.status === 200 && isDeepStrictEqual(readiness, { status: "ok", service: "ready" }));
+  assert.ok(isDeepStrictEqual(upstreamRequests, [
+    { method: "GET", path: "/health", authorization: undefined },
+    { method: "GET", path: "/ready", authorization: undefined },
+  ]), "Only the post-restart health probes may reach the owned upstream.");
+  assert.equal(restarted.child.kill("SIGTERM"), true);
+  assert.ok(isDeepStrictEqual(await demoObservation(restarted.closed, "the restarted demo child cleanup"),
+    { code: 0, signal: null, overflow: false }), "The restarted child shuts down normally.");
+  console.log(`Demo forced drain verified: socket closed in ${Math.round(elapsed)} ms, child exited in ${Math.round(processElapsed)} ms, observed exit ${stopped.code}, no create dispatch, and restart accepted a fresh session.`);
+});
+
 test("BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK", async (t) => {
   const sent = [];
   let clock = 1_000;
   let behavior = "ok";
   const key = "synthetic-bff-private-key";
+  const own = { id, user_id: actor, text: "synthetic permitted list item", metadata: {}, created_at: date, updated_at: date };
+  const foreign = {
+    id: "2b5d57f1-bfd5-4d21-a21c-26c0dd655a82", user_id: "demo-riley", text: "synthetic private list item",
+    metadata: { hidden: "synthetic private metadata" }, source_ref: "Fixture.ForeignSource", created_at: date, updated_at: date,
+  };
+  const nextCursor = "synthetic-private-upstream-cursor";
+  const sourced = { text: "Synthetic sourced create", source_ref: "Fixture.CreateSource" };
+  const sourcedId = "d760cc9f-efab-4a32-8d05-458c94df1c53";
+  const sourcedKey = "fixture-1c-source";
+  const privateListData = [own.text, foreign.id, foreign.user_id, foreign.text, foreign.metadata.hidden,
+    foreign.source_ref, nextCursor, sourced.text, sourced.source_ref];
   const raw = (status, payload) => new Response(payload === undefined ? null : JSON.stringify(payload), { status, headers: {
     "X-Request-Id": id, "Content-Type": "application/json",
   } });
@@ -40,37 +442,16 @@ test("BFF rotates and expires opaque sessions, validates ingress, and safely map
     sent.push({ url, init });
     if (behavior === "forbidden") return raw(401, { error: { code: "unauthenticated", message: key, request_id: id } });
     if (behavior === "conflict") return raw(409, { error: { code: "idempotency_conflict", message: key, request_id: id } });
-    if (behavior === "other-scope") return raw(200, { items: [{ id, user_id: "demo-riley", text: "wrong scope",
-      metadata: {}, created_at: date, updated_at: date }], next_cursor: null });
+    if (behavior === "other-scope") return raw(200, { items: [own, foreign], next_cursor: nextCursor });
+    if (behavior === "same-scope") return raw(200, { items: [own], next_cursor: null });
     if (String(url).endsWith("/health") || String(url).endsWith("/ready")) return raw(200, { status: "ok" });
-    if (init.method === "POST") return raw(201, { id, created_at: date });
+    if (init.method === "POST") {
+      return raw(201, { id: init.headers.get("idempotency-key") === sourcedKey ? sourcedId : id, created_at: date });
+    }
     return raw(200, { items: [], next_cursor: null });
   } });
   const logged = [];
-  const listener = createServer(createDemoApp({ client, origin, now: () => clock, sessionTtlMs: 1_000, log: (event) => logged.push(event) }));
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  t.after(() => {
-    listener.closeAllConnections();
-    return new Promise((resolve) => listener.close(resolve));
-  });
-  const base = `http://127.0.0.1:${listener.address().port}`;
-  async function request(path, { method = "GET", token, csrf, from, body, extra = {} } = {}) {
-    const headers = new Headers(extra);
-    if (token) headers.set("Cookie", token);
-    if (from !== undefined) headers.set("Origin", from);
-    if (csrf) headers.set("X-Memory-CSRF", csrf);
-    if (body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    const reply = await fetch(base + path, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    assert.equal(reply.headers.get("cache-control"), "no-store");
-    const text = await reply.text();
-    const data = text ? JSON.parse(text) : null;
-    if (reply.status >= 400) {
-      assert.equal(data.error.request_id, reply.headers.get("X-Request-Id"));
-      assert.ok(!text.includes(key));
-    }
-    return { status: reply.status, data, cookie: reply.headers.get("set-cookie"), text };
-  }
+  const request = await serveDemo(t, { client, now: () => clock, sessionTtlMs: 1_000, log: (event) => logged.push(event) }, key);
   const rejects = (reply, status, code) => {
     assert.equal(reply.status, status);
     assert.equal(reply.data.error.code, code);
@@ -108,15 +489,46 @@ test("BFF rotates and expires opaque sessions, validates ingress, and safely map
   assert.deepEqual(JSON.parse(sent[0].init.body), { user_id: actor, text: "synthetic BFF fact", metadata: { MixedCase: true } });
   assert.equal(sent[0].init.headers.get("authorization"), `Bearer ${key}`);
   assert.equal(sent[0].init.headers.get("idempotency-key"), "fixture-1c");
+  const sourcedCreate = await add(sourced, { extra: { "Idempotency-Key": sourcedKey } });
+  assert.equal(sourcedCreate.status, 201);
+  assert.ok(isDeepStrictEqual(sourcedCreate.data, { id: sourcedId, created_at: date }), "The sourced create returns its exact upstream receipt.");
+  assert.equal(sent.length, 2, "The sourced create must dispatch exactly once.");
+  const outgoing = sent[1];
+  assert.ok(String(outgoing.url) === "http://127.0.0.1:8787/v1/memories" && outgoing.init.method === "POST" &&
+    isDeepStrictEqual(JSON.parse(outgoing.init.body), { user_id: actor, ...sourced }) &&
+    outgoing.init.headers.get("idempotency-key") === sourcedKey && outgoing.init.headers.get("authorization") === `Bearer ${key}` &&
+    !outgoing.init.headers.has("cookie") && !outgoing.init.headers.has("x-memory-csrf"),
+  "The sourced create must forward the exact scoped request using only the service credential.");
 
   behavior = "conflict";
   const conflict = await add({ text: "synthetic changed" });
   rejects(conflict, 409, "idempotency_conflict");
   assert.equal(conflict.data.error.request_id, id);
   behavior = "forbidden";
-  rejects(await request(memory, { token }), 503, "unavailable");
+  const forbidden = await request(memory, { token });
+  rejects(forbidden, 503, "unavailable");
+  assert.equal(forbidden.requestId, id);
   behavior = "other-scope";
-  rejects(await request(memory, { token }), 503, "unavailable");
+  const scopeFailure = await request(memory, { token });
+  assert.equal(scopeFailure.status, 503);
+  assert.ok(schemas.RequestId.safeParse(scopeFailure.requestId).success && scopeFailure.requestId !== id,
+    "The BFF correlates the refused list locally");
+  assert.ok(isDeepStrictEqual(scopeFailure.data, { error: {
+    code: "unavailable", message: "The Memory service is unavailable.", request_id: scopeFailure.requestId,
+  } }), "The BFF refuses the entire list with a generic error");
+  assert.ok(privateListData.every((value) => !scopeFailure.text.includes(value)), "The response excludes list content and the cursor");
+  const scopeEvents = logged.filter((event) => event.request_id === scopeFailure.requestId);
+  assert.equal(scopeEvents.length, 1, "The refusal has one correlated log event");
+  const [scopeEvent] = scopeEvents;
+  assert.ok(scopeEvent.route === memory && scopeEvent.method === "GET" && scopeEvent.status === 503 &&
+    Number.isInteger(scopeEvent.duration_ms) && scopeEvent.duration_ms >= 0 &&
+    Object.keys(scopeEvent).sort().join(",") === "duration_ms,method,request_id,route,status",
+    "The refusal log contains only bounded request metadata");
+  behavior = "same-scope";
+  const recovered = await request(memory, { token });
+  assert.equal(recovered.status, 200);
+  assert.ok(isDeepStrictEqual(recovered.data, { items: [own], next_cursor: null }), "The same session reads an authorized list after recovery");
+  assert.equal(new URL(sent.at(-1).url).searchParams.get("user_id"), actor);
   behavior = "ok";
   assert.equal((await request("/api/demo/health")).data.service, "ready");
 
@@ -165,5 +577,515 @@ test("BFF rotates and expires opaque sessions, validates ingress, and safely map
   assert.match(ended.cookie, /Expires=Thu, 01 Jan 1970/);
   rejects(await request(memory, { token: renewedToken }), 401, "session_required");
   const traces = JSON.stringify(logged);
-  for (const value of [key, token, csrf, actor, "synthetic BFF fact", "fixture-1c"]) assert.ok(!traces.includes(value));
+  for (const value of [key, token, token.split("=")[1], csrf, actor, "synthetic BFF fact", "fixture-1c", ...privateListData]) {
+    assert.ok(!traces.includes(value), "BFF request logs omit credentials and private values");
+  }
+});
+
+function assertBoundaryLog(logged, reply, method, route) {
+  assert.ok(schemas.RequestId.safeParse(reply.requestId).success, "The BFF response has a valid correlation ID");
+  const events = logged.filter((event) => event.request_id === reply.requestId);
+  assert.equal(events.length, 1, "The BFF response has one matching log event");
+  const [event] = events;
+  assert.ok(isDeepStrictEqual(event, {
+    method, route, status: reply.status, request_id: reply.requestId, duration_ms: event.duration_ms,
+  }) && Number.isInteger(event.duration_ms) && event.duration_ms >= 0, "The log contains only bounded request metadata");
+}
+
+async function issueDemoSession(request) {
+  const reply = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  assert.equal(reply.status, 200);
+  const session = reply.data?.session;
+  const token = reply.cookie?.split(";")[0];
+  assert.ok(/^memory_demo_session=[a-f0-9]{64}$/.test(token ?? "") && session?.alias === "Mira" &&
+    session.userId === actor && /^[a-f0-9]{64}$/.test(session.csrf), "The host must issue a usable Mira session.");
+  return { token, session };
+}
+
+test("BFF rechecks an issued session after reading a normal request body", { timeout: 12_000 }, async (t) => {
+  let time = 800;
+  const ttl = 200;
+  const steps = [];
+  const observed = [];
+  const sent = [];
+  const logged = [];
+  const key = "synthetic-expiry-service-key";
+  const search = memory + "/search";
+  const marker = "Synthetic ordinary search text";
+  const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: key, fetch: async (url) => {
+    sent.push(String(url));
+    return Response.json({ items: [] }, { headers: { "X-Request-Id": id } });
+  } });
+  const request = await serveDemo(t, { client, now: () => {
+    const current = steps.length ? steps.shift() : time;
+    observed.push(current);
+    return current;
+  }, sessionTtlMs: ttl, log: (event) => logged.push(event) }, key);
+  const privateValues = [key, marker];
+
+  for (const [label, path, body] of [
+    ["protected search", search, { query: marker }],
+    ["session rotation", sessionUrl, { alias: "Riley" }],
+  ]) {
+    const { token, session } = await issueDemoSession(request);
+    privateValues.push(token, token.split("=")[1], session.csrf);
+    for (const badCookie of [`${token}; ${token}`, "memory_demo_session=", "memory_demo_session=invalid"]) {
+      const refusedCookie = await request(sessionUrl, { token: badCookie });
+      assert.equal(refusedCookie.status, 200);
+      assert.equal(refusedCookie.cookie, null);
+      assert.ok(isDeepStrictEqual(refusedCookie.data, { session: null }),
+        "A duplicate, empty or malformed demo cookie must not expose the issued session.");
+    }
+    const active = await request(sessionUrl, { token });
+    assert.equal(active.status, 200);
+    assert.equal(active.cookie, null);
+    assert.ok(isDeepStrictEqual(active.data, { session }), "Current session GET must return the same issued identity.");
+
+    const expires = time + ttl;
+    observed.length = 0;
+    steps.push(expires - 1, expires);
+    const refused = await request(path, { method: "POST", token, csrf: session.csrf, from: origin, body });
+    assert.equal(refused.status, 401, `The BFF must reject ${label} when its issued session expires during body reading.`);
+    assert.deepEqual(observed, [expires - 1, expires]);
+    assert.equal(refused.cookie, null, "The expired request must not issue a replacement cookie.");
+    assert.ok(isDeepStrictEqual(refused.data, { error: {
+      code: "session_required", message: "Select a demo identity to continue.", request_id: refused.requestId,
+    } }), "Expiry must return only the exact safe session refusal.");
+    assert.ok(privateValues.every((value) => !refused.text.includes(value)), "Expiry must omit session and request values.");
+    assertBoundaryLog(logged, refused, "POST", path);
+    assert.equal(sent.length, 0, "Expiry after body reading must prevent upstream dispatch.");
+
+    time = expires;
+    assert.ok(isDeepStrictEqual((await request(sessionUrl, { token })).data, { session: null }),
+      "The original expired cookie must no longer resolve to a session.");
+  }
+  const renewed = await issueDemoSession(request);
+  privateValues.push(renewed.token, renewed.token.split("=")[1], renewed.session.csrf);
+  assert.ok(isDeepStrictEqual((await request(sessionUrl, { token: renewed.token })).data, { session: renewed.session }),
+    "Explicit sign-in must give a new usable session.");
+  assert.equal(sent.length, 0);
+  const trace = JSON.stringify(logged);
+  assert.ok(privateValues.every((value) => !trace.includes(value)), "Expiry logs must omit session and request values.");
+});
+
+test("BFF bounds active sessions and replaces an expired slot at the default deadline", { timeout: 20_000 }, async (t) => {
+  const started = 1_000;
+  const lifetime = 30 * 60_000;
+  let time = started;
+  const key = "synthetic-capacity-service-key";
+  let sent = 0;
+  const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: key, fetch: async () => {
+    sent += 1;
+    return Response.json({ items: [] }, { headers: { "X-Request-Id": id } });
+  } });
+  const request = await serveDemo(t, { client, now: () => time }, key);
+  const oldest = await issueDemoSession(request);
+  const unique = new Set([oldest.token]);
+  time += 1;
+  let later;
+  for (let i = 1; i < 256; i += 1) {
+    later = await issueDemoSession(request);
+    unique.add(later.token);
+  }
+  assert.equal(unique.size, 256, "The configured test limit must contain 256 distinct issued sessions.");
+  async function requireFull() {
+    const tooMany = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+    assert.equal(tooMany.status, 503, "The 257th active session must be refused.");
+    assert.equal(tooMany.cookie, null, "A limit refusal must not issue a session cookie.");
+    assert.ok(schemas.RequestId.safeParse(tooMany.requestId).success);
+    assert.ok(isDeepStrictEqual(tooMany.data, { error: {
+      code: "sessions_full", message: "The demo has reached its active session limit.", request_id: tooMany.requestId,
+    } }), "The BFF must return only the safe capacity error.");
+  }
+  await requireFull();
+  time = started + lifetime - 1;
+  assert.ok(isDeepStrictEqual((await request(sessionUrl, { token: oldest.token })).data, { session: oldest.session }),
+    "The oldest session must remain active immediately before the default deadline.");
+  time += 1;
+  const replacement = await issueDemoSession(request);
+  assert.ok(!unique.has(replacement.token), "Deadline recovery must issue a new session.");
+  assert.ok(isDeepStrictEqual((await request(sessionUrl, { token: oldest.token })).data, { session: null }),
+    "The reclaimed session must no longer be active.");
+  assert.ok(isDeepStrictEqual((await request(sessionUrl, { token: later.token })).data, { session: later.session }),
+    "Capacity recovery must retain later unexpired sessions.");
+  await requireFull();
+  assert.equal(sent, 0, "Session capacity and recovery must never dispatch an upstream operation.");
+});
+
+test("BFF maps terminal dependency failures with only safe correlated metadata", () => {
+  const privateDetail = "Synthetic private adapter detail";
+  const localId = "dd423a20-c85a-4fa8-be79-1d3b1aadfc48";
+  const generic = "The request could not be completed.";
+  const unavailable = "The Memory service is unavailable.";
+  const badInput = "Check the request fields.";
+  const bodyFault = (type) => Object.assign(new Error(privateDetail, { cause: new Error(privateDetail) }), { type });
+  const http = (status, code, requestId = id) => new MemoryApiError("http", { status, code, requestId });
+  for (const [failure, status, code, message, upstreamId] of [
+    [bodyFault("entity.too.large"), 413, "payload_too_large", "The request exceeds the size limit."],
+    [bodyFault("encoding.unsupported"), 415, "unsupported_media_type", "Send uncompressed UTF-8 JSON."],
+    [bodyFault("request.aborted"), 400, "validation_error", badInput],
+    [bodyFault("request.size.invalid"), 400, "validation_error", badInput],
+    [bodyFault("unknown"), 500, "internal_error", generic],
+    [new URIError(privateDetail), 400, "validation_error", badInput],
+    [http(404, "not_found"), 404, "not_found", "This record is unavailable in the current scope.", id],
+    [http(404, "not_found", privateDetail), 404, "not_found", "This record is unavailable in the current scope."],
+    [http(403, "unauthenticated"), 403, "unauthenticated", generic, id],
+    [http(401, "unauthenticated"), 503, "unavailable", unavailable, id],
+    [http(502, "synthetic-unknown-code"), 503, "unavailable", unavailable, id],
+    [http(undefined, "not_found"), 503, "unavailable", unavailable, id],
+    [http(404, undefined), 503, "unavailable", unavailable, id],
+    [new MemoryApiError("network"), 503, "unavailable", unavailable],
+  ]) {
+    const writes = [];
+    let correlation = localId;
+    const response = {
+      headersSent: false,
+      getHeader(name) {
+        assert.equal(name, "X-Request-Id");
+        return correlation;
+      },
+      setHeader(name, value) {
+        writes.push(["header", name, value]);
+        correlation = value;
+        return this;
+      },
+      status(value) { writes.push(["status", value]); return this; },
+      json(value) { writes.push(["json", value]); return this; },
+    };
+    handleDemoError(failure, {}, response, () => assert.fail("An unsent response must be handled once."));
+    assert.ok(isDeepStrictEqual(writes, [
+      ...(upstreamId ? [["header", "X-Request-Id", upstreamId]] : []),
+      ["status", status], ["json", { error: { code, message, request_id: upstreamId ?? localId } }],
+    ]), `The dependency error must emit only its safe ${status} correlation and message.`);
+  }
+});
+
+test("BFF delegates a failed started response once without response access", () => {
+  const original = new Error("Synthetic original host error", { cause: new Error("Synthetic host cause") });
+  const response = new Proxy(Object.freeze({ headersSent: true }), {
+    get(target, key) {
+      assert.equal(key, "headersSent", "The terminal adapter must not read a started response.");
+      return Reflect.get(target, key);
+    },
+    set() { assert.fail("The terminal adapter must not write a started response."); },
+  });
+  const next = [];
+  handleDemoError(original, {}, response, (error) => next.push(error));
+  assert.equal(next.length, 1);
+  const [failure] = next;
+  assert.ok(failure instanceof Error && failure !== original &&
+    failure.message === "Could not complete the response." && !("cause" in failure) &&
+    !String(failure.stack).includes(original.message) && !String(failure.stack).includes(original.cause.message),
+  "A started response must delegate a fresh safe error.");
+});
+
+test("BFF distinguishes upstream readiness from liveness and recovers on the same session", { timeout: 20_000 }, async (t) => {
+  const key = "synthetic-readiness-service-key";
+  const privateReason = "synthetic upstream readiness detail";
+  const outageId = "a4b30294-33d7-4696-a458-32da327a5bf6";
+  const hostHealth = "/api/demo/health";
+  const aliases = ["/api/memory/health", "/api/memory/ready"];
+  const probes = [];
+  let ready = true;
+  const upstream = createServer((incoming, outgoing) => {
+    const { url, method, headers } = incoming;
+    probes.push({ url, method, authorization: headers.authorization, cookie: headers.cookie,
+      origin: headers.origin, csrf: headers["x-memory-csrf"] });
+    if (url === "/ready" && !ready) {
+      outgoing.writeHead(503, { "Content-Type": "application/json", "X-Request-Id": outageId });
+      outgoing.end(JSON.stringify({ error: { code: "unavailable", message: privateReason, request_id: outageId } }));
+      return;
+    }
+    if (url === "/ready" || url === "/health") {
+      outgoing.writeHead(200, { "Content-Type": "application/json", "X-Request-Id": id });
+      outgoing.end('{"status":"ok"}');
+      return;
+    }
+    outgoing.writeHead(500).end();
+  });
+  const upstreamPort = await listenForDemoTest(t, upstream);
+  const client = createMemoryClient({ baseUrl: `http://127.0.0.1:${upstreamPort}`, apiKey: key });
+  const logged = [];
+  const request = await serveDemo(t, { client, log: (event) => logged.push(event) }, key);
+
+  function expectProbes(...paths) {
+    assert.ok(isDeepStrictEqual(probes.splice(0), paths.map((url) => ({
+      url, method: "GET", authorization: undefined, cookie: undefined, origin: undefined, csrf: undefined,
+    }))), "Only the expected credential-free SDK probes reach the owned upstream");
+  }
+
+  for (const path of aliases) {
+    const refused = await request(path);
+    assert.equal(refused.status, 401);
+    assert.ok(isDeepStrictEqual(refused.data, { error: {
+      code: "session_required", message: "Select a demo identity to continue.", request_id: refused.requestId,
+    } }), "The SDK alias requires a demo session before dispatch");
+    assertBoundaryLog(logged, refused, "GET", "/api/memory");
+    expectProbes();
+  }
+
+  const session = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  assert.equal(session.status, 200);
+  assert.ok(typeof session.cookie === "string" && session.data?.session?.userId === actor, "The BFF establishes the expected session");
+  const token = session.cookie.split(";")[0];
+  const privateValues = [key, privateReason, token, token.split("=")[1], session.data.session.csrf];
+  for (const healthy of [true, false, true]) {
+    ready = healthy;
+    const summary = await request(hostHealth);
+    assert.equal(summary.status, healthy ? 200 : 503, "Demo health reports unavailable when only upstream readiness fails");
+    assert.ok(summary.requestId !== outageId && isDeepStrictEqual(summary.data, {
+      status: "ok", service: healthy ? "ready" : "unavailable",
+    }), "Demo health reports only the safe local service status");
+    assert.ok(privateValues.every((value) => !summary.text.includes(value)), "Demo health does not disclose private upstream details");
+    assertBoundaryLog(logged, summary, "GET", hostHealth);
+    expectProbes("/health", "/ready");
+
+    for (const [path, upstreamPath] of [[aliases[0], "/health"], [aliases[1], "/ready"]]) {
+      const alias = await request(path, { token });
+      if (healthy || upstreamPath === "/health") {
+        assert.equal(alias.status, 200);
+        assert.ok(isDeepStrictEqual(alias.data, { status: "ok" }), "The healthy SDK alias returns the exact status");
+      } else {
+        assert.equal(alias.status, 503);
+        assert.ok(alias.requestId === outageId && isDeepStrictEqual(alias.data, { error: {
+          code: "unavailable", message: "The Memory service is unavailable.", request_id: outageId,
+        } }), "The readiness alias retains safe upstream correlation and removes upstream details");
+      }
+      assert.ok(privateValues.every((value) => !alias.text.includes(value)), "SDK aliases do not disclose private upstream details");
+      assertBoundaryLog(logged, alias, "GET", path);
+      expectProbes(upstreamPath);
+    }
+  }
+  const traces = JSON.stringify(logged);
+  assert.ok(privateValues.every((value) => !traces.includes(value)),
+    "Readiness logs omit upstream details and all credentials");
+});
+
+test("BFF rejects invalid ingress without upstream calls and forwards exact scoped search options after correction", { timeout: 20_000 }, async (t) => {
+  const key = "synthetic-ingress-service-key";
+  const marker = "synthetic request content";
+  const baseUrl = "http://127.0.0.1:8787";
+  const content = { query: marker, limit: 7, source_ref: "Fixture.Ingress", created_from: date,
+    metadata_equals: { key: "tag", value: "" } };
+  const search = memory + "/search";
+  const sent = [];
+  const logged = [];
+  const client = createMemoryClient({ baseUrl, apiKey: key, fetch: async (url, init) => {
+    sent.push({ url: String(url), method: init.method, body: String(init.body),
+      authorization: init.headers.get("authorization"), cookie: init.headers.get("cookie"), csrf: init.headers.get("x-memory-csrf"),
+      key: init.headers.get("idempotency-key") });
+    return new Response('{"items":[]}', { headers: { "Content-Type": "application/json", "X-Request-Id": id } });
+  } });
+  let framed;
+  const request = await serveDemo(t, { client, log: (event) => logged.push(event) }, key, (incoming) => {
+    if (incoming.method === "POST" && incoming.url === search) {
+      framed = Object.hasOwn(incoming.headersDistinct, "content-length") ||
+        Object.hasOwn(incoming.headersDistinct, "transfer-encoding");
+    }
+  });
+  const session = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  assert.equal(session.status, 200);
+  assert.ok(typeof session.cookie === "string" && session.data?.session?.userId === actor, "The BFF establishes the expected session");
+  const token = session.cookie.split(";")[0];
+  const { csrf } = session.data.session;
+  const credentials = { token, csrf, from: origin, method: "POST" };
+  const json = { "Content-Type": "application/json" };
+  const valid = Buffer.from(JSON.stringify(content));
+  const malformed = Buffer.from(`{"query":"${marker}"`);
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"query":"'), Buffer.from([0xc3, 0x28]), Buffer.from('"}')]);
+  const media = "unsupported_media_type";
+  const bad = "validation_error";
+  const cases = [
+    ["absent sign-out", sessionUrl, { method: "DELETE", from: origin }, 401, "session_required", "Select a demo identity to continue."],
+    ["missing create key", memory, { ...credentials, body: { text: marker } }, 400, bad, "Check the request fields."],
+    ["missing media type", search, { ...credentials, rawBody: valid }, 415, media, "Send uncompressed UTF-8 JSON."],
+    ["wrong media type", search, { ...credentials, extra: { "Content-Type": "text/plain" }, rawBody: valid }, 415, media, "Send uncompressed UTF-8 JSON."],
+    ["unsupported charset", search, { ...credentials, extra: { "Content-Type": "application/json; charset=latin1" }, rawBody: valid }, 415, media, "Send uncompressed UTF-8 JSON."],
+    ["unsupported encoding", search, { ...credentials, extra: { ...json, "Content-Encoding": "gzip" }, rawBody: valid }, 415, media, "Send uncompressed UTF-8 JSON."],
+    ["empty JSON", search, { ...credentials, extra: json, rawBody: Buffer.alloc(0) }, 400, bad, "Check the request fields."],
+    ["absent JSON body", search, { ...credentials, extra: json, unframed: true }, 400, bad, "Check the request fields."],
+    ["null JSON", search, { ...credentials, body: null }, 400, bad, "Check the request fields."],
+    ["array JSON", search, { ...credentials, body: [] }, 400, bad, "Check the request fields."],
+    ["malformed JSON", search, { ...credentials, extra: json, rawBody: malformed }, 400, bad, "Check the request fields."],
+    ["invalid UTF-8", search, { ...credentials, extra: json, rawBody: invalidUtf8 }, 400, bad, "Check the request fields."],
+  ];
+  const privateValues = [key, marker, token, token.split("=")[1], csrf, content.source_ref];
+  for (const [label, path, options, status, code, message] of cases) {
+    const reply = await request(path, options);
+    assert.equal(reply.status, status, `The BFF rejects ${label} at ingress`);
+    assert.ok(privateValues.every((value) => !reply.text.includes(value)), "An ingress rejection omits credentials and payload values");
+    assert.ok(isDeepStrictEqual(reply.data, { error: { code, message, request_id: reply.requestId } }),
+      "The BFF returns the exact safe ingress error");
+    assertBoundaryLog(logged, reply, options.method, path);
+    assert.equal(sent.length, 0, "Rejected ingress must send no SDK request");
+    if (options.unframed) assert.equal(framed, false, "The absent JSON request must arrive without body framing.");
+  }
+
+  for (const [path, route] of [
+    [memory + "?user_id", memory], [sessionUrl + "?unexpected=yes", sessionUrl],
+  ]) {
+    const refused = await request(path, { token });
+    assert.equal(refused.status, 400, "A missing query value or prohibited query must be refused.");
+    assert.ok(isDeepStrictEqual(refused.data, { error: { code: bad, message: "Check the request fields.", request_id: refused.requestId } }));
+    assertBoundaryLog(logged, refused, "GET", route);
+  }
+  const head = await request("/api/demo/health", { method: "HEAD" });
+  assert.equal(head.status, 404, "HEAD must not dispatch the demo health GET route.");
+  assert.equal(head.text, "");
+  assertBoundaryLog(logged, head, "HEAD", "unmatched");
+  assert.equal(sent.length, 0, "Refused queries and HEAD must not dispatch an upstream call.");
+
+  const corrected = await request(search, { ...credentials, body: content,
+    extra: { "Content-Type": 'application/json; charset="utf-8"', "Content-Encoding": "identity" } });
+  assert.equal(corrected.status, 200);
+  assert.ok(isDeepStrictEqual(corrected.data, { items: [] }), "The same session reads the exact scoped search result after correction");
+  assertBoundaryLog(logged, corrected, "POST", search);
+  assert.equal(sent.length, 1, "The corrected scoped search is dispatched exactly once");
+  const [outgoing] = sent;
+  const { body, ...transport } = outgoing;
+  let forwarded;
+  try { forwarded = JSON.parse(body); }
+  catch { assert.fail("The forwarded search must contain valid JSON"); }
+  assert.ok(isDeepStrictEqual(transport, {
+    url: baseUrl + "/v1/memories/search", method: "POST", authorization: `Bearer ${key}`, cookie: null, csrf: null, key: null,
+  }) && isDeepStrictEqual(forwarded, { user_id: actor, ...content }), "The BFF forwards the exact scoped search options");
+  const traces = JSON.stringify(logged);
+  assert.ok(privateValues.every((value) => !traces.includes(value)), "Ingress logs omit credentials and payload values");
+});
+
+test("BFF scopes record and predecessor reads and forwards the exact revision on an explicit edit retry", async (t) => {
+  const key = "synthetic-record-service-key";
+  const upstream = "http://127.0.0.1:8787";
+  const upstreamRequest = "601129e3-51e3-4c0f-9726-862a93927f3f";
+  const conflictRequest = "c0f7c018-6ad3-45e7-af44-ad28139d6b57";
+  const missingRequest = "e404f946-2770-47a4-a76d-f59d98a7b642";
+  const revision = "0dd63e0c-a9c4-4b7e-99b7-7def0fb6dc3b";
+  const reviewedRevision = "329c7e31-3c31-4e9f-8f2b-79ac5b042855";
+  const savedRevision = "64089427-56e7-4872-8b1d-be98c96fb8e3";
+  const record = { id, user_id: actor, text: "Synthetic record text", metadata: { origin: "synthetic scoped metadata" },
+    source_ref: "Fixture.Record-Origin", created_at: date, updated_at: date };
+  const inconsistent = { ...record, user_id: "demo-riley", text: "Synthetic alternate record text",
+    metadata: { hidden: "synthetic alternate metadata" }, source_ref: "Fixture.Alternate" };
+  const predecessor = { revision, text: "Synthetic retained predecessor",
+    metadata: { previous: "synthetic predecessor metadata" }, updated_at: date };
+  const draft = "Synthetic explicit edit draft";
+  const invalidRevision = "synthetic invalid predecessor revision";
+  const recordPath = memory + "/" + id;
+  const recordTemplate = memory + "/{id}";
+  const historyPath = recordPath + "/previous";
+  const staged = [];
+  const sent = [];
+  const logged = [];
+  const response = (status, data, requestId = upstreamRequest) => new Response(data === undefined ? null : JSON.stringify(data), { status, headers: {
+    "X-Request-Id": requestId, "Content-Type": "application/json",
+  } });
+  const error = (status, code, requestId) => response(status, { error: { code, message: key, request_id: requestId } }, requestId);
+  const client = createMemoryClient({ baseUrl: upstream, apiKey: key, fetch: async (url, init) => {
+    const headers = new Headers(init.headers);
+    sent.push({
+      url: String(url), method: init.method, authorization: headers.get("authorization"), cookie: headers.get("cookie"),
+      csrf: headers.get("x-memory-csrf"), body: init.body === undefined ? undefined : JSON.parse(init.body),
+    });
+    assert.ok(staged.length, "the loopback host only dispatches staged upstream requests");
+    return staged.shift();
+  } });
+  const request = await serveDemo(t, { client, log: (event) => logged.push(event) }, key);
+  const session = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  assert.equal(session.status, 200);
+  assert.equal(session.data.session.userId, actor);
+  const token = session.cookie.split(";")[0];
+  const { csrf } = session.data.session;
+
+  async function exchange(path, upstreamReply, method = "GET", body) {
+    const before = sent.length;
+    staged.push(upstreamReply);
+    const reply = await request(path, { token, from: origin, csrf, method, body });
+    assert.equal(sent.length, before + 1, "one host request reaches the staged upstream");
+    const [expectedPath] = path.split("?");
+    const scoped = upstream + expectedPath.slice("/api/memory".length) + "?user_id=" + actor;
+    assert.ok(isDeepStrictEqual(sent[before], {
+      url: scoped, method, body, authorization: `Bearer ${key}`, cookie: null, csrf: null,
+    }), method === "PATCH" ? "the BFF forwards the exact if_revision and retention on PATCH" : "the BFF forwards the exact scoped request");
+    return reply;
+  }
+
+  function assertError(reply, status, code, message, expectedRequest) {
+    assert.equal(reply.status, status);
+    assert.ok(schemas.RequestId.safeParse(reply.requestId).success);
+    assert.deepEqual(reply.data, { error: { code, message, request_id: reply.requestId } });
+    if (expectedRequest) assert.equal(reply.requestId, expectedRequest);
+    else assert.notEqual(reply.requestId, upstreamRequest);
+  }
+
+  function assertLog(reply, method, route) {
+    const matches = logged.filter(({ request_id }) => request_id === reply.requestId);
+    assert.equal(matches.length, 1);
+    const [entry] = matches;
+    assert.ok(isDeepStrictEqual(entry, {
+      route, method, status: reply.status, request_id: reply.requestId, duration_ms: entry.duration_ms,
+    }) && Number.isInteger(entry.duration_ms) && entry.duration_ms >= 0, "the log contains only bounded correlation fields");
+  }
+
+  for (const path of [recordPath, historyPath]) {
+    const wrongScope = await request(path + "?user_id=demo-riley", { token });
+    assert.equal(wrongScope.status, 403);
+    assert.equal(wrongScope.data.error.code, "scope_mismatch");
+  }
+  assert.equal(sent.length, 0);
+
+  const wrongOwner = await exchange(recordPath, response(200, inconsistent));
+  assertError(wrongOwner, 503, "unavailable", "The Memory service is unavailable.");
+  assertLog(wrongOwner, "GET", recordTemplate);
+  const legacy = await exchange(recordPath, response(200, record));
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(legacy.data, record, "the same session reads the exact legacy record after a failed upstream response");
+
+  const emptyHistory = { current_revision: revision, previous: null };
+  const empty = await exchange(historyPath, response(200, emptyHistory));
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.data, emptyHistory);
+  const malformed = await exchange(historyPath, response(200, {
+    current_revision: reviewedRevision, previous: { ...predecessor, revision: invalidRevision },
+  }));
+  assertError(malformed, 503, "unavailable", "The Memory service is unavailable.", upstreamRequest);
+  assertLog(malformed, "GET", recordTemplate + "/previous");
+  const history = { current_revision: reviewedRevision, previous: predecessor };
+  const recovered = await exchange(historyPath + "?user_id=" + actor, response(200, history));
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.data, history);
+
+  const conflict = await exchange(recordPath, error(409, "revision_conflict", conflictRequest), "PATCH", { text: draft, if_revision: revision });
+  assertError(conflict, 409, "revision_conflict", "This memory changed before the edit could be applied.", conflictRequest);
+  assertLog(conflict, "PATCH", recordTemplate);
+  const latest = { ...record, revision: reviewedRevision };
+  const review = await exchange(recordPath, response(200, latest));
+  assert.equal(review.status, 200);
+  assert.deepEqual(review.data, latest);
+  const saved = { ...latest, revision: savedRevision, text: draft, metadata: { chosen: "synthetic edit metadata" } };
+  const edited = await exchange(recordPath, response(200, saved), "PATCH",
+    { text: draft, metadata: saved.metadata, if_revision: review.data.revision, retain_previous: true });
+  assert.equal(edited.status, 200);
+  assert.deepEqual(edited.data, saved);
+
+  const metadataOnly = { ...saved, revision: "d6d82d10-c9c7-4684-868d-57fb6a320de3", metadata: { chosen: "synthetic metadata-only update" } };
+  const metadataEdited = await exchange(recordPath, response(200, metadataOnly), "PATCH",
+    { metadata: metadataOnly.metadata, retain_previous: false });
+  assert.equal(metadataEdited.status, 200);
+  assert.ok(isDeepStrictEqual(metadataEdited.data, metadataOnly), "The host returns the exact metadata-only update response");
+
+  const deleted = await exchange(recordPath, response(204), "DELETE");
+  assert.equal(deleted.status, 204);
+  assert.equal(deleted.text, "");
+  const missing = await exchange(historyPath, error(404, "not_found", missingRequest));
+  assertError(missing, 404, "not_found", "This record is unavailable in the current scope.", missingRequest);
+  assertLog(missing, "GET", recordTemplate + "/previous");
+  assert.equal(staged.length, 0);
+  const refused = wrongOwner.text + malformed.text + conflict.text + missing.text;
+  const traces = JSON.stringify(logged);
+  const privateValues = [key, token, token.split("=")[1], csrf, id, actor, inconsistent.user_id, inconsistent.text,
+    inconsistent.metadata.hidden, inconsistent.source_ref, record.text, record.metadata.origin, record.source_ref,
+    predecessor.text, predecessor.metadata.previous, invalidRevision, revision, reviewedRevision, savedRevision, draft, saved.metadata.chosen,
+    metadataOnly.revision, metadataOnly.metadata.chosen];
+  assert.ok(privateValues.every((value) => !refused.includes(value) && !traces.includes(value)),
+    "errors and logs omit credentials, record identity, revision tokens and content");
 });
