@@ -19,8 +19,14 @@ const receipt = { id: sampleId, created_at: "2026-01-02T03:04:05.678Z" };
 
 function publicArgs(call, args) {
   if (call === "health" || call === "ready") return [];
-  const { user_id: userId, idempotency_key: idempotencyKey, ...rest } = args;
-  return [{ userId, ...rest }, ...(idempotencyKey ? [{ idempotencyKey }] : [])];
+  const { user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, created_from: createdFrom, metadata_equals: metadataEquals, ...rest } = args;
+  if (call === "update" && rest.patch.if_revision !== undefined) {
+    const { if_revision: ifRevision, retain_previous: retainPrevious, ...patch } = rest.patch;
+    rest.patch = { ...patch, ifRevision, ...(retainPrevious === undefined ? {} : { retainPrevious }) };
+  }
+  return [{ userId, ...rest, ...(sourceRef === undefined ? {} : { sourceRef }),
+    ...(createdFrom === undefined ? {} : { createdFrom }),
+    ...(metadataEquals === undefined ? {} : { metadataEquals }) }, ...(idempotencyKey ? [{ idempotencyKey }] : [])];
 }
 
 test("TypeScript executes shared routes, status and cross-language mapping vectors", async () => {
@@ -45,15 +51,78 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     const result = await sdk[vector.call](...publicArgs(vector.call, vector.args));
     assert.equal(sent, 1);
     if (vector.call === "delete") assert.equal(result, undefined);
+    if (vector.call === "previous") {
+      assert.equal(result.currentRevision, incoming.body.current_revision);
+      const previous = incoming.body.previous;
+      assert.deepEqual(result.previous, previous && {
+        revision: previous.revision, text: previous.text, metadata: previous.metadata, updatedAt: previous.updated_at,
+      });
+    }
     if (vector.call === "add") assert.deepEqual(result, { id: sampleId, createdAt: receipt.created_at });
+    if (vector.call === "search") {
+      const explanation = incoming.body.explanation;
+      if (explanation) assert.deepEqual(result.explanation, {
+        mode: explanation.mode, matchedOn: explanation.matched_on, sourceFilterApplied: explanation.source_filter_applied,
+      });
+      else assert.equal(Object.hasOwn(result, "explanation"), false);
+    }
     if (["list", "search", "get", "update"].includes(vector.call)) {
       const record = result.items?.[0] ?? result;
       assert.equal(record.userId, user);
       assert.ok(Object.hasOwn(record.metadata.MixedCase, "__proto__"));
       assert.equal(record.createdAt, receipt.created_at);
       assert.equal("futureField" in record, false);
+      const expected = incoming.body.items?.[0] ?? incoming.body;
+      assert.equal(record.sourceRef, expected.source_ref);
+      assert.equal(Object.hasOwn(record, "sourceRef"), expected.source_ref !== undefined);
+      assert.equal(record.revision, expected.revision);
+      assert.equal(Object.hasOwn(record, "revision"), expected.revision !== undefined);
     }
   }
+});
+
+test("TypeScript rejects malformed search cutoffs before transport", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  for (const { schema, valid, input } of contract.schemas) {
+    if (schema !== "Search" || valid || !Object.hasOwn(input, "created_from")) continue;
+    await assert.rejects(sdk.search({ userId: user, query: "fact", createdFrom: input.created_from }),
+      (failure) => failure.kind === "validation");
+  }
+});
+
+test("TypeScript rejects malformed metadata filters before transport", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  for (const { schema, valid, input } of contract.schemas) {
+    if (schema !== "Search" || valid || !Object.hasOwn(input, "metadata_equals")) continue;
+    await assert.rejects(sdk.search({ userId: user, query: "fact", metadataEquals: input.metadata_equals }),
+      (failure) => failure.kind === "validation");
+  }
+});
+
+test("explained search fails closed on malformed and unsupported responses", async () => {
+  const input = { userId: user, query: "fixture", sourceRef: "Notebook.Page-12", explain: true };
+  let attempts = 0;
+  let payload;
+  let status = 200;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (_url, init) => {
+    attempts += 1;
+    assert.equal(JSON.parse(init.body).explain, true);
+    return response(status, payload);
+  } });
+  for (const invalid of [null, 1, "true", {}]) {
+    await assert.rejects(sdk.search({ ...input, explain: invalid }), (error) => error.kind === "validation");
+  }
+  assert.equal(attempts, 0);
+  for (payload of Object.values(fixture.invalid_search_explanations)) {
+    await assert.rejects(sdk.search(input), (error) => error.kind === "response" && error.requestId === sampleId);
+  }
+  assert.equal(attempts, Object.keys(fixture.invalid_search_explanations).length);
+  status = 400;
+  payload = { error: { code: "validation_error", message: "Check the request fields.", request_id: sampleId } };
+  await assert.rejects(sdk.search(input), (error) => error.status === 400 && error.code === "validation_error" && !error.retryable);
+  assert.equal(attempts, Object.keys(fixture.invalid_search_explanations).length + 1);
 });
 
 test("safe error categories preserve bounded correlation without messages or injected faults", async () => {
@@ -89,10 +158,18 @@ test("invalid inputs do not dispatch and implicit add keys differ, including aft
     return response(201, receipt);
   } });
   for (const input of [{ userId: user, text: " " }, { userId: user, text: "fact", metadata: null },
+    { userId: user, text: "fact", sourceRef: null }, { userId: user, text: "fact", sourceRef: "line\n" },
     { userId: user, text: "fact", workspaceId: "blocked" }]) {
     await assert.rejects(sdk.add(input), (failure) => failure.kind === "validation");
   }
-  await assert.rejects(sdk.update({ userId: user, id: sampleId, patch: {} }), (failure) => failure.kind === "validation");
+  for (const sourceRef of [null, "", "space ", "source/ref", "x".repeat(129)]) {
+    await assert.rejects(sdk.search({ userId: user, query: "fact", sourceRef }), (failure) => failure.kind === "validation");
+  }
+  assert.equal(keys.length, 0);
+  for (const patch of [{}, { ifRevision: sampleId }, { text: "fact", ifRevision: null }, { text: "fact", if_revision: sampleId },
+    { text: "fact", retainPrevious: true }]) {
+    await assert.rejects(sdk.update({ userId: user, id: sampleId, patch }), (failure) => failure.kind === "validation");
+  }
   await assert.rejects(sdk.add({ userId: user, text: "fact" }), (failure) => failure.kind === "network" && !failure.retryable);
   await sdk.add({ userId: user, text: "fact" });
   assert.equal(keys.length, 2);

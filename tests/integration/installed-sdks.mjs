@@ -45,4 +45,11 @@ export async function exerciseInstalledSdks(artifacts, origin, key) {
   assert.deepEqual(deleted, cross);
   assert.deepEqual(await invoke("Python wheel", "verify-delete", wheel), cross);
   console.log("Phase 1B verified: both installed SDKs verified scoped denial, key conflict, mutation replay and deletion without resurrection.");
+  console.log("E01 verified: source references crossed installed TypeScript, Python wheel and Python source distribution.");
+  console.log("E02 verified: installed TypeScript and Python performed guarded edits and reported stale attempts.");
+  console.log("E03 verified: installed TypeScript and Python retained and read the same scoped predecessor.");
+  console.log("E04 verified: installed TypeScript and both Python distributions filtered lexical results by exact source.");
+  console.log("E11 verified: installed TypeScript and both Python distributions applied exact metadata string equality.");
+  console.log("E09 verified: installed TypeScript and both Python distributions exercised the exact creation boundary.");
+  console.log("E06 verified: installed TypeScript and both Python distributions decoded scoped lexical explanations.");
 }

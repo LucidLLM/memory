@@ -70,12 +70,16 @@ The synthetic aliases are for a private loopback demo. The host issues a 30-minu
 
 ## Walkthrough
 
+Use the optional **Source reference** field to associate a saved fact with an application identifier such as `Notebook.Page-12`. The detail view shows it as plain text under **Source reference at creation**. Edits preserve it. Switching to another identity and deleting the original record remove it from the visible detail. Use the [context preview](#assemble-an-agent-context-preview) to inspect the selected text and IDs.
+
+Under **Recall memories**, enter text and optionally an exact **Search source reference** to limit the matches. The displayed source filter applies to the submitted search. Clear the field and submit again to recall from all sources in the active scope. Choose **Created on or after (UTC, optional)** to include memories from midnight UTC on the selected date onward. The displayed date applies to the submitted search. Clear the date and submit to remove the cutoff. Select **Match metadata text** to match one literal top-level metadata key and string. Leave the value empty to match an empty string. The dashboard uses single-line fields. Use an SDK for a key or value containing a line break. Clear the checkbox and submit to search without that condition. Select **Explain matches** and submit to see the lexical criteria reported by that search. The explanation identifies live text matching and whether the exact source filter applied. It is also available on empty results.
+
 Use a fresh disposable database or fresh dedicated demo workspace. Record the generated ID and use it in API checks if needed.
 
 | Step | Interaction | Expected result |
 | --- | --- | --- |
 | 1 | Start a session as **Mira** | Dashboard shows **Mira**, an empty memory list and an enabled add form |
-| 2 | In **Memory text**, enter `Mira orders espresso before morning meetings.` and activate **Save memory** | The details show the record ID. Search `espresso`, open that result and select **Include in context** to show the same ID and text in the preview |
+| 2 | In **Memory text**, enter `Mira orders espresso before morning meetings.` and activate **Save memory** | The details show the record ID. Search `espresso`, open that result, select **Include in context**, and choose **Assemble context** to see the same ID and text |
 | 3 | End the session and open a fresh browser context or private window | App asks for a demo identity. A search requires an active host session |
 | 4 | Start a fresh session as **Mira** and search for `espresso` | The same record ID appears. Its source is the Memory service's data |
 | 5 | Switch to **Riley** and search for `espresso` | Riley's result set is empty. Opening Mira's record by ID returns the same public response as a missing record |
@@ -85,7 +89,25 @@ Use a fresh disposable database or fresh dedicated demo workspace. Record the ge
 | 9 | Restart the BFF and select **Refresh memories** | The session expires. Sign in again as Mira and recall the same ID |
 | 10 | Open the record, activate **Delete memory** and **Confirm deletion** | Both list and search reflect deletion. A subsequent scoped lookup reports the documented missing outcome |
 
-Use Tab and Enter to select an alias, save, search, inspect and confirm deletion. Keyword search uses PostgreSQL text retrieval. The context preview contains only selected records and makes no model request. On an uncertain write, recall the draft before retrying. Submitting the identical draft again in the same active session reuses its create key. While a write is in flight, the dashboard keeps its fields and identity fixed.
+Use Tab and Enter to select an alias, save, search, inspect and confirm deletion. Keyword search uses PostgreSQL text retrieval. On an uncertain write, recall the draft before retrying. Submitting the identical draft again in the same active session reuses its create key. While a write is in flight, the dashboard keeps its fields and identity fixed.
+
+If two sessions inspect the same memory, an accepted save changes its revision. A save from the older view shows an edit conflict and retains the draft. Choose **Review latest** or reselect the current record to load the latest text beside the draft. Use **Save changes** if you still want to apply your edit.
+
+The edit form lets you opt in to keeping the current text and metadata as one previous version. Use **Show previous version** to read it separately from the live record. An ordinary successful edit or deletion clears the retained version. Selecting another record or switching identity clears the displayed predecessor. Reviewing a newer version after a conflict keeps the draft and requires a fresh opt-in to retain the newer text and metadata.
+
+## Use previous text in a draft
+
+Open **Show previous version** and choose **Use previous text in draft**. The action is available when the displayed predecessor has different text and the draft matches the saved text. The dashboard rechecks the displayed revision and its retained predecessor through the current session, then puts the confirmed text into the edit field. Review or edit it and choose **Save changes** to commit a text-only guarded edit. Choose the retention checkbox again if you want to keep the currently saved text and metadata.
+
+A changed or unavailable record leaves the draft intact. If the record has changed, review the latest version before trying again. A concurrent edit in the same scope between preparing and saving the draft triggers the ordinary conflict flow. The source reference, live metadata and committed context stay intact while preparing the draft. Switching identity ends the draft and its pending reads.
+
+## Assemble an agent context preview
+
+Inspect a live memory and select **Include in context** to approve its displayed revision. The context panel keeps up to three approvals in selection order. Remove an approval from the panel or uncheck it in the record details to free a slot. Re-adding a memory puts it at the end.
+
+Choose **Assemble context** to re-read the selected records through the host in the active session. The preview appears after every read confirms the approved revision. It shows only the IDs and literal committed text. A changed, missing or unavailable record clears the previous preview and prevents partial output. Inspect the current version and approve it again, remove the selection, or retry when the service returns.
+
+Selection changes and selected-record edits or deletes in this tab clear the preview. Switching identity or signing out clears both the approvals and the preview. Each read reflects its own point in time. Edits in another tab can make the displayed preview obsolete until you assemble it again. Three is a record limit. Text can still reach the [per-record size limit](api.md#validation-and-ordering). The demo keeps the result in the current view and makes no model request.
 
 ## Checks and troubleshooting
 

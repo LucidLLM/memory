@@ -20,7 +20,7 @@ The [TypeScript SDK guide](../../docs/sdk-typescript.md) defines the exact impor
 | --- | --- |
 | Session selection | Explain the local fixture identities. Show sign-in, sign-out and switch controls and always display the current alias during editing |
 | Remember | Enter text and supported optional fields with visible validation. Disable accidental duplicate submission while pending and show the committed record on success |
-| Recall | Search inside the current user scope. Provide a loading state, keyboard-accessible results and a clear empty state. Show the current query and selected records |
+| Recall | Search inside the current user scope. Provide a loading state, keyboard-accessible results and a clear empty state. Show the current query, any submitted creation date in UTC, the selected metadata filter, and selected records |
 | Manage | List and inspect records with identified edit and delete controls. Keep the current record visible if a mutation fails. Confirm deletion and update the list, detail and search view on success |
 | Context preview | If included, list the record IDs and excerpts used. Render preview text as text. Label the preview as a set of selected memories for a host LLM, with no implied model call |
 | Service state | Render invalid session, unavailable service and recoverable request failure distinctly. Offer retry for normal reads and route uncertain writes through the documented reconciliation path |

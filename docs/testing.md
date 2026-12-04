@@ -20,7 +20,7 @@ Use the smallest boundary needed to reproduce a failure. Test the reference depl
 
 Run `bash scripts/autodev-verify 0` at the repository root. Credential-free CI runs the latest cumulative gate, including these checks. The gate includes native Node tests over compiled workspace entries, TypeScript declaration resolution, pytest metadata and import checks, documentation links, source inventory and package inventories. The clean npm consumer installs all five local tarballs, checks the public and browser imports and compiles against their types. A clean Python environment installs the wheel built from the source distribution. The gate rejects missing or skipped unit suites and requires coverage for the runnable modules. Both import checks run outside the workspace without service credentials and check for network and lifecycle side effects during initialization.
 
-Node reports line and branch coverage for emitted JavaScript from runnable TypeScript workspace sources. Type-only declarations, the test harness, scripts and third-party packages are outside that inventory. The emitted JavaScript is the coverage target for TypeScript and TSX modules. Duplicate Vite production bundles in `web-dist/` and their JavaScript browser bootstraps are outside the Node coverage inventory. Their actual runtime paths are exercised by the Chromium acceptance suite. V8 counts executed top-level ranges as branches even when a module has no conditional logic. Python reports covered and total executable lines and branches for `lucidnodes_memory`. Python tests, build tools and third-party modules are excluded. The standalone Python CLI is outside SDK coverage and runs against the live service from a clean wheel installation. `0/0` branches means there are no branch points.
+Node reports line and branch coverage for emitted JavaScript from runnable TypeScript workspace sources. Type-only declarations, the test harness, scripts and third-party packages are outside that inventory. The emitted JavaScript is the coverage target for TypeScript and TSX modules. Duplicate Vite production bundles in `web-dist/` and their JavaScript browser bootstraps are outside the Node coverage inventory. Their actual runtime paths are exercised by the Chromium acceptance suite. V8 counts executed top-level ranges as branches even when a module has no conditional logic. Python reports covered and total executable lines and branches for `lucidnodes_memory` and reports a separate total for the standalone example. Python tests, build tools and third-party modules are excluded. The CLI coverage comes from focused tests of export and offline verification behavior. The live CLI subprocess runs against the service from a clean wheel installation outside those coverage totals. `0/0` branches means there are no branch points.
 
 The live PostgreSQL suite runs from Phase 1A. Phase 1B adds installed SDK and browser bundle checks. Phase 1C runs the browser journey through the real application host and service. Phase 1D adds the clean Compose and operational release gate. Requests for a later phase fail until its required suite is available.
 
@@ -90,6 +90,102 @@ Host mapping tests can use synthetic upstream responses to trigger errors. Run a
 Run `bash scripts/autodev-verify 1D` to retain all prior suites and run the [Compose install and recovery procedure](operations.md#local-compose-install) against two isolated projects. The operational check builds the pinned image without a build cache, verifies loopback exposure and migration readiness, and stops and recreates the service and database on the retained volume. It restores a checksummed PostgreSQL dump into an independent fresh project. The live checks compare scoped reads, search and original replay receipts. Database assertions confirm schema compatibility and content-free tombstones. The script reports observations and checksums from synthetic fixtures. JavaScript harness code, image layers and PostgreSQL SQL are outside the TypeScript and Python coverage counts. The same compiled service and SDK paths already report coverage in the earlier gates.
 
 The gate stages the seven archives exercised by the clean consumers after all checks finish. See [release and distribution](releasing.md#prerelease-verification).
+
+## E01 source reference acceptance
+
+Run `bash scripts/autodev-verify E01` at the repository root. The gate repeats the entire 1D suite before staging and requires evidence of the following live cases.
+
+- Upgrade a disposable revision 1 database with original live and deleted receipts. Keep their IDs, old fingerprints and omission behavior. Refuse a gapped ledger.
+- Round-trip a scoped opaque reference through raw HTTP, installed TypeScript and Python clients, and the actual Chromium dashboard and Express BFF. Preserve it through a text edit, reject reference edits and conflicts on replay, and clear it on deletion.
+- Restore a Compose backup into an independently credentialed target. Verify the retained live reference, cleared tombstone, original receipts and restored migration ledger.
+
+## E02 guarded-edit acceptance
+
+Run `bash scripts/autodev-verify E02` from the repository root. It retains 1D and E01 and requires the following new outcomes.
+
+- Upgrade live revision 2 storage with original records, source references and receipts. Confirm the migration adds the edit field without a row rewrite.
+- Hold a synthetic record lock until two scoped edits are waiting with the same revision. Exactly one succeeds. The loser sees a safe conflict, and a different scope sees the existing missing-resource response.
+- Retain the current token across a service restart and Compose restore. Clear the stored token on deletion. Verify independent post-restore edits produce different revisions.
+- Exercise matched and stale writes through installed SDKs. Two Chromium contexts verify that a competing session can change the record and that a stale draft survives until explicit review and resubmission.
+
+## E03 previous-version acceptance
+
+Run `bash scripts/autodev-verify E03` from the repository root. The gate retains 1D, E01 and E02 and requires these additional checks.
+
+- Upgrade a revision 3 database with existing edit tokens and receipts. No predecessor is invented for old rows.
+- Verify the opt-in requires a current guard, the one predecessor reflects the previous live contents, stale and failed writes preserve it, and an ordinary edit or deletion clears it.
+- Use installed npm and Python clients to read a retained version through the same service. Chromium verifies opt-in, explicit loading, scoped absence for another identity and clearing after an ordinary edit.
+- Verify retained history survives restart and Compose backup and restore. A deleted record has a scrubbed tombstone and replay returns the unchanged receipt.
+
+## E04 exact source-filter acceptance
+
+Run `bash scripts/autodev-verify E04` from the repository root. The gate retains the full 1D and E01–E03 suites and adds these checks.
+
+- Reject invalid source values and verify that omitted and supplied filters encode correctly in the shared contract and both SDKs.
+- Use PostgreSQL 16 to check case-sensitive eligibility, both scope predicates, lexical matching and sorting before the result limit. Deleted records stay absent after create replay.
+- Use the installed TypeScript and Python clients on the same live service. Chromium exercises changing and clearing the filter through the real BFF and hides results from superseded searches and other identities. The React hook test changes only the filter on a mounted component and delivers the older result after the current one.
+- Check exact-source retrieval after isolated Compose restore. The database ledger stays at revision 4 and the gate prepares seven freshly built and tested archives.
+
+## E05 bounded context preview acceptance
+
+Run `bash scripts/autodev-verify E05` from the repository root. It retains 1D and E01–E04 and checks the dashboard through its actual BFF, Memory API and PostgreSQL.
+
+- Prove that the fourth approval is disabled, that the three unique approvals keep selection order, and that removing one frees a slot. Assembly requests only the approved IDs in the active scope. A pending read keeps the entire output hidden.
+- Verify literal committed text and IDs in the preview. Exercise a draft, source reference, metadata and retained prior text in the fixture. Changed or deleted records, service outage and a delayed response from a previous identity produce no assembled output.
+- Reapprove an inspected current revision and retry an unavailable assembly after service recovery. Confirm own edits and deletes clear the preview. The baseline Compose backup and restore checks still run. Context is a browser view without a storage migration or a separate restore path.
+
+## E06 lexical explanation acceptance
+
+Run `bash scripts/autodev-verify E06` from the repository root. It retains 1D and E01–E05 and requires the explanation checks.
+
+- Verify shared request/response vectors for omitted, false, true and invalid flags. Reject missing, inconsistent and descriptors with extra fields through both clients. Check that an older service's validation response sends no retry.
+- Compare the same ordered item arrays with and without explanations across filtered and ordinary PostgreSQL searches. Validate empty, denied and predecessor-only cases. Only the requested search criteria are eligible for disclosure.
+- Exercise both clean installed SDKs, the mounted React hook and real Chromium through the BFF. Confirm that expired or superseded results cannot supply the displayed explanation.
+- After isolated Compose restore, compare exact source-filtered queries for live and deleted records. The cumulative gate stages seven freshly built and tested archives.
+
+## E07 scoped export acceptance
+
+Run `bash scripts/autodev-verify E07` from the repository root. It retains 1D and E01–E06 and requires the installed CLI file-boundary cases.
+
+- Use the Python program with a clean installed wheel against PostgreSQL 16. Verify exact ordered live records and metadata, separate user and workspace scopes, an empty scope, invalid credentials and refusal over the 100-record bound. Filter deleted and prior versions out of the resulting file.
+- Verify mode `0600`, a private parent, atomic exclusive publication and preservation of existing files and symlinks. Race two installed processes for the same output. A failed service read leaves the destination absent and emits a fixed error without memory contents.
+- Exercise wrong user and duplicate IDs, failed file and directory sync and late destination races independently. Measure SDK and example lines and branches separately. The full isolated Compose restore still runs with the prior service assertions.
+
+## E08 lexical retrieval evaluation
+
+Run `bash scripts/autodev-verify E08` from the repository root for the full 1D and E01–E08 gate. For a focused run, build the npm workspaces and run `npm run test:demo:db` with the documented local Docker socket. Both runs seed a versioned [synthetic fixture](../tests/fixtures/retrieval/lexical-v1.json) into the disposable PostgreSQL 16 harness and run the compiled HTTP service. The fixture records expected order and relevance judgments separately from observed results. Start a new fixture version when changing the corpus or judgments to preserve comparability.
+
+The service must return the exact ordered labels at a limit of three in every round. Equal-ranked fixture rows get stable test-only timestamps so recency assertions are repeatable. Separate credentials and users demonstrate that records are searchable in their own scope and invisible to the requested scope. An immediate read after a guarded edit excludes old text even when a predecessor remains retained. An immediate read after delete or create replay excludes the retired record. The test report gives a fixture SHA-256, seeded and live row counts, and the backing table's row counts so focused and cumulative runs can be distinguished.
+
+- **Supported lexical cases** contribute to macro Recall@3 and MRR@3. Recall divides the number of returned gold labels by the case's total gold labels. Reciprocal rank is one divided by the first gold match's one-based position, or zero when no gold label appears. Each metric averages across lexical cases.
+- **Expected-empty cases** report the number of empty searches out of their separate case count, including tokenless queries, exact source mismatch, obsolete versions and foreign scopes.
+- **Semantic-only diagnostic** reports hits for a hand-labelled paraphrase with no lexical overlap. This cohort stays outside the lexical averages. The contradictory-facts case records both live candidates because deciding which fact to use belongs to the application.
+
+Latency is a local observation from one warm-up round and five measured rounds over the full stable case sequence, with one request in flight at a time. A monotonic timer measures loopback HTTP through response decoding, including the service and PostgreSQL. The report gives nearest-rank p50 and p95, measured sample count, Node and PostgreSQL versions and coarse hardware context. No time threshold determines acceptance. Interpret the result for this synthetic corpus and runtime configuration. There are no model calls or provider costs in the exercise. The stricter gate requires the report and the actual fixture assertions before packaging. The JavaScript harness and SQL fixtures stay outside product coverage totals.
+
+## E09 inclusive creation-time cutoff acceptance
+
+Search uses the persisted creation timestamp and combines the optional inclusive cutoff with scope, exact source and live text before ranking and limiting. A PostgreSQL fixture sets adjacent creation times around the cutoff. It verifies the exact boundary, a higher ranked older record edited after the cutoff, separate user and workspace positives, and excluded predecessors and tombstones.
+
+Shared contract vectors cover canonical UTC millisecond strings and rejection of malformed values. Installed TypeScript and both Python distributions prove inclusion and exclusion on adjacent milliseconds through the same service. Chromium uses a non-UTC timezone to prove the submitted UTC date, delayed-response suppression, clearing and scope through the real BFF. Compose verifies the same persisted cutoff after restart and isolated restore. The cumulative verifier requires the E08 evaluation and these E09 checks.
+
+## E10 offline export verification
+
+The focused Python suite checks fixed v1 bytes, a large escape-heavy 100-record export, strict JSON decoding, UUID order and uniqueness, bounded reads, and private filesystem behavior. The real E07 harness passes genuine zero-, two- and 100-record exports from PostgreSQL to the copied CLI in the clean wheel consumer directory. The verifier subprocess runs with no Memory environment and disables Python site packages. It returns only the version and count or a fixed error code. The harness compares input bytes, timestamps, modes and inodes, and verifies safe refusals for a scope mismatch, duplicate JSON fields, a symlink and an oversized file.
+
+Run `bash scripts/autodev-verify E10` from the repository root. The gate requires the offline outcomes and retains the complete E01–E09 and 1D checks, including the existing browser and independently restored database suites.
+
+## E11 exact metadata string acceptance
+
+Shared contract vectors and both SDKs prove closed request shape, literal keys, exact empty values, UTF-8 bounds and rejection before transport. The PostgreSQL suite checks exact metadata with lexical, workspace, user, source and creation-time predicates before rank and limit. It distinguishes text from other JSON types and Unicode variants, and checks that guarded replacement and deletion change live membership without searching retained versions.
+
+Both installed SDKs use the same live service. React checks equality by submitted key and value and suppresses a stale request when only the filter changes. Chromium submits, changes and clears the filter through the real BFF and tests denied scope. The independent Compose restore proves the same string semantics and delete behavior. Run `bash scripts/autodev-verify E11` for these checks and the complete earlier gates.
+
+## E12 previous text draft acceptance
+
+Chromium creates distinct live and retained text and metadata through the actual BFF and PostgreSQL-backed service. The browser verifies that the action refuses a dirty draft and an identical predecessor. It copies a fresh matching predecessor after one scoped read and leaves the live record and approved context unchanged. A second editor advances the revision. The old save is rejected, then an explicit review and a new text-only guarded save persist the draft while preserving live metadata and source.
+
+The browser also refuses a changed or deleted predecessor and holds a genuine response until after an identity switch to prove the prior response cannot populate the current draft. Run `bash scripts/autodev-verify E12` to include those checks with all earlier gates and the seven freshly tested release archives.
 
 ## Root commands and CI
 

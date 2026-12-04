@@ -1,5 +1,5 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { browserClientState, MemoryApiError, type HostMemoryClient, type Memory, type SearchInput } from "@lucidnodes/memory/browser";
+import { browserClientState, MemoryApiError, type HostMemoryClient, type SearchInput, type SearchResult } from "@lucidnodes/memory/browser";
 
 export const reactState = browserClientState;
 
@@ -23,14 +23,22 @@ export function useMemoryClient(): HostMemoryClient {
 
 type SearchState =
   | { status: "idle" | "loading" | "cancelled" }
-  | { status: "success" | "empty"; items: Memory[] }
+  | ({ status: "success" | "empty" } & SearchResult)
   | { status: "error"; error: MemoryApiError };
 
 export function useMemorySearch(input: SearchInput, { enabled = true }: { enabled?: boolean } = {}): SearchState & { cancel: () => void } {
   const scope = useScope();
-  const { userId, query, limit } = input;
-  const key = useMemo(() => ({ scope, userId, query, limit, enabled: enabled && query.trim().length > 0 }),
-    [scope, userId, query, limit, enabled]);
+  const { userId, query, limit, sourceRef, createdFrom, explain, metadataEquals } = input;
+  const metadataKey = metadataEquals?.key;
+  const metadataValue = metadataEquals?.value;
+  const malformedMetadata = metadataEquals !== undefined &&
+    (metadataEquals === null || typeof metadataEquals !== "object" || Array.isArray(metadataEquals) || Object.keys(metadataEquals).length !== 2 ||
+      !Object.hasOwn(metadataEquals, "key") || !Object.hasOwn(metadataEquals, "value") ||
+      typeof metadataKey !== "string" || typeof metadataValue !== "string");
+  const key = useMemo(() => ({
+    scope, userId, query, limit, sourceRef, createdFrom, metadataKey, metadataValue, malformedMetadata, explain,
+    enabled: enabled && query.trim().length > 0,
+  }), [scope, userId, query, limit, sourceRef, createdFrom, metadataKey, metadataValue, malformedMetadata, explain, enabled]);
   const [snapshot, setSnapshot] = useState<{ key: typeof key; view: SearchState }>();
   const pending = useRef<{ key: typeof key; controller: AbortController }>();
 
@@ -41,12 +49,30 @@ export function useMemorySearch(input: SearchInput, { enabled = true }: { enable
     pending.current = request;
     async function search() {
       try {
+        if (key.malformedMetadata) throw new MemoryApiError("validation");
+        const metadataEquals = key.metadataKey === undefined || key.metadataValue === undefined ?
+          undefined : { key: key.metadataKey, value: key.metadataValue };
         const result = await key.scope.client.search({
           userId: key.userId, query: key.query, ...(key.limit === undefined ? {} : { limit: key.limit }),
+          ...(key.sourceRef === undefined ? {} : { sourceRef: key.sourceRef }),
+          ...(key.createdFrom === undefined ? {} : { createdFrom: key.createdFrom }),
+          ...(metadataEquals === undefined ? {} : { metadataEquals }),
+          ...(key.explain === true ? { explain: true } : {}),
         }, { signal: controller.signal });
         if (pending.current === request) {
+          const explanation = key.explain === true ? result.explanation : undefined;
+          if (key.explain === true && (explanation?.mode !== "lexical" || explanation.matchedOn !== "live_text" ||
+            explanation.sourceFilterApplied !== (key.sourceRef !== undefined))) {
+            throw new MemoryApiError("response");
+          }
           pending.current = undefined;
-          setSnapshot({ key, view: { status: result.items.length ? "success" : "empty", items: result.items } });
+          setSnapshot({ key, view: {
+            status: result.items.length ? "success" : "empty",
+            items: result.items,
+            ...(explanation ? { explanation: {
+              mode: explanation.mode, matchedOn: explanation.matchedOn, sourceFilterApplied: explanation.sourceFilterApplied,
+            } } : {}),
+          } });
         }
       } catch (error) {
         if (pending.current === request) {

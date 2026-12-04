@@ -1,6 +1,6 @@
 {
   "name": "@lucidnodes/memory-core",
-  "version": "0.1.0-dev.0",
+  "version": "0.1.0-dev.13",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -20,6 +20,6 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidnodes/memory-contracts": "0.1.0-dev.0"
+    "@lucidnodes/memory-contracts": "0.1.0-dev.13"
   }
 }

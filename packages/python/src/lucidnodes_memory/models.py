@@ -9,6 +9,11 @@ type JsonObject = dict[str, Json]
 type FailureKind = Literal["http", "network", "timeout", "cancelled", "response", "validation", "redirect"]
 
 
+class MetadataEquals(TypedDict):
+    key: str
+    value: str
+
+
 @dataclass(frozen=True, slots=True)
 class Status:
     status: Literal["ok"]
@@ -26,6 +31,8 @@ class Memory(Receipt):
     text: str
     metadata: JsonObject
     updated_at: datetime
+    source_ref: str | None = None
+    revision: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,13 +42,37 @@ class Page:
 
 
 @dataclass(frozen=True, slots=True)
+class SearchExplanation:
+    mode: Literal["lexical"]
+    matched_on: Literal["live_text"]
+    source_filter_applied: bool
+
+
+@dataclass(frozen=True, slots=True)
 class SearchResult:
     items: list[Memory]
+    explanation: SearchExplanation | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PreviousVersion:
+    revision: str
+    text: str
+    metadata: JsonObject
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PreviousResult:
+    current_revision: str
+    previous: PreviousVersion | None
 
 
 class Patch(TypedDict, total=False):
     text: str
     metadata: JsonObject
+    if_revision: str
+    retain_previous: bool
 
 
 _MESSAGES = {

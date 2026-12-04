@@ -7,7 +7,7 @@ from typing import Any, Self
 import httpx
 
 from . import wire
-from .models import JsonObject, Memory, MemoryApiError, Page, Patch, Receipt, SearchResult, Status
+from .models import JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult, Receipt, SearchResult, Status
 from .wire import UNSET, RequestSpec, Unset
 
 
@@ -98,21 +98,28 @@ class AsyncMemoryClient:
         return await self._request(wire.ready, timeout=timeout)
 
     async def add(
-        self, *, user_id: str, text: str, metadata: JsonObject | Unset = UNSET,
+        self, *, user_id: str, text: str, metadata: JsonObject | Unset = UNSET, source_ref: str | Unset = UNSET,
         idempotency_key: str | Unset = UNSET, timeout: float | None = None,
     ) -> Receipt:
-        return await self._request(wire.add, user_id, text, metadata, idempotency_key, timeout=timeout)
+        return await self._request(wire.add, user_id, text, metadata, source_ref, idempotency_key, timeout=timeout)
 
     async def list(
         self, *, user_id: str, limit: int | Unset = UNSET, cursor: str | Unset = UNSET, timeout: float | None = None,
     ) -> Page:
         return await self._request(wire.listing, user_id, limit, cursor, timeout=timeout)
 
-    async def search(self, *, user_id: str, query: str, limit: int | Unset = UNSET, timeout: float | None = None) -> SearchResult:
-        return await self._request(wire.search, user_id, query, limit, timeout=timeout)
+    async def search(
+        self, *, user_id: str, query: str, limit: int | Unset = UNSET,
+        source_ref: str | Unset = UNSET, created_from: str | Unset = UNSET,
+        metadata_equals: MetadataEquals | Unset = UNSET, explain: bool | Unset = UNSET, timeout: float | None = None,
+    ) -> SearchResult:
+        return await self._request(wire.search, user_id, query, limit, source_ref, created_from, metadata_equals, explain, timeout=timeout)
 
     async def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
         return await self._request(wire.get, user_id, id, timeout=timeout)
+
+    async def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
+        return await self._request(wire.previous, user_id, id, timeout=timeout)
 
     async def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return await self._request(wire.update, user_id, id, patch, timeout=timeout)
@@ -170,20 +177,28 @@ class MemoryClient:
         return self._run(self._async.ready, timeout=timeout)
 
     def add(
-        self, *, user_id: str, text: str, metadata: JsonObject | Unset = UNSET,
+        self, *, user_id: str, text: str, metadata: JsonObject | Unset = UNSET, source_ref: str | Unset = UNSET,
         idempotency_key: str | Unset = UNSET, timeout: float | None = None,
     ) -> Receipt:
-        return self._run(self._async.add, user_id=user_id, text=text, metadata=metadata,
+        return self._run(self._async.add, user_id=user_id, text=text, metadata=metadata, source_ref=source_ref,
                          idempotency_key=idempotency_key, timeout=timeout)
 
     def list(self, *, user_id: str, limit: int | Unset = UNSET, cursor: str | Unset = UNSET, timeout: float | None = None) -> Page:
         return self._run(self._async.list, user_id=user_id, limit=limit, cursor=cursor, timeout=timeout)
 
-    def search(self, *, user_id: str, query: str, limit: int | Unset = UNSET, timeout: float | None = None) -> SearchResult:
-        return self._run(self._async.search, user_id=user_id, query=query, limit=limit, timeout=timeout)
+    def search(
+        self, *, user_id: str, query: str, limit: int | Unset = UNSET,
+        source_ref: str | Unset = UNSET, created_from: str | Unset = UNSET,
+        metadata_equals: MetadataEquals | Unset = UNSET, explain: bool | Unset = UNSET, timeout: float | None = None,
+    ) -> SearchResult:
+        return self._run(self._async.search, user_id=user_id, query=query, limit=limit, source_ref=source_ref,
+                         created_from=created_from, metadata_equals=metadata_equals, explain=explain, timeout=timeout)
 
     def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
         return self._run(self._async.get, user_id=user_id, id=id, timeout=timeout)
+
+    def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
+        return self._run(self._async.previous, user_id=user_id, id=id, timeout=timeout)
 
     def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return self._run(self._async.update, user_id=user_id, id=id, patch=patch, timeout=timeout)

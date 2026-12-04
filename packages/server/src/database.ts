@@ -2,14 +2,21 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Pool, PoolClient } from "pg";
 
-const schemaVersion = 1;
-let migration: Promise<{ sql: string; checksum: string }> | undefined;
+const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql"];
+type Migration = Ledger & { sql: string };
+let migrations: Promise<Migration[]> | undefined;
 
-function readMigration() {
-  migration ??= readFile(new URL("./migrations/001_memory.sql", import.meta.url), "utf8").then((sql) => ({
-    sql, checksum: createHash("sha256").update(sql, "utf8").digest("hex"),
+function readMigrations() {
+  migrations ??= Promise.all(migrationFiles.map(async (file, index) => {
+    const sql = await readFile(new URL(`./migrations/${file}`, import.meta.url), "utf8");
+    return { version: index + 1, sql, checksum: createHash("sha256").update(sql, "utf8").digest("hex") };
   }));
-  return migration;
+  return migrations;
+}
+
+function validPrefix(ledger: Ledger[], expected: Migration[]): boolean {
+  return ledger.length <= expected.length && ledger.every((entry, index) =>
+    entry.version === expected[index]?.version && entry.checksum === expected[index]?.checksum);
 }
 
 export async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -42,7 +49,7 @@ function supportedEngine(engine: Engine | undefined): boolean {
 }
 
 export async function migrate(pool: Pool): Promise<void> {
-  const { sql, checksum } = await readMigration();
+  const expected = await readMigrations();
   await transaction(pool, async (client) => {
     const { rows: engines } = await client.query<Engine>(`SELECT ${engineFields}`);
     if (!supportedEngine(engines[0])) throw new Error("PostgreSQL 16 with UTF-8 encoding is required.");
@@ -52,11 +59,10 @@ export async function migrate(pool: Pool): Promise<void> {
       version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
     )`);
     const { rows } = await client.query<Ledger>("SELECT version, checksum FROM lucid_memory.schema_migrations ORDER BY version");
-    if (rows.length === 0) {
+    if (!validPrefix(rows, expected)) throw new Error("Unsupported migration ledger.");
+    for (const { sql, version, checksum } of expected.slice(rows.length)) {
       await client.query(sql);
-      await client.query("INSERT INTO lucid_memory.schema_migrations (version, checksum) VALUES ($1, $2)", [schemaVersion, checksum]);
-    } else if (rows.length !== 1 || rows[0]?.version !== schemaVersion || rows[0].checksum !== checksum) {
-      throw new Error("Unsupported migration ledger.");
+      await client.query("INSERT INTO lucid_memory.schema_migrations (version, checksum) VALUES ($1, $2)", [version, checksum]);
     }
   });
 }
@@ -65,14 +71,15 @@ export type DatabaseStatus = "ready" | "unmigrated" | "incompatible" | "unavaila
 
 export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
   try {
-    const { checksum } = await readMigration();
+    const expected = await readMigrations();
     const ledger = await pool.query<Engine & { present: boolean }>(
       `SELECT to_regclass('lucid_memory.schema_migrations') IS NOT NULL AS present, ${engineFields}`,
     );
     if (!supportedEngine(ledger.rows[0])) return "incompatible";
     if (!ledger.rows[0]?.present) return "unmigrated";
     const { rows } = await pool.query<Ledger>("SELECT version, checksum FROM lucid_memory.schema_migrations ORDER BY version");
-    if (rows.length !== 1 || rows[0]?.version !== schemaVersion || rows[0].checksum !== checksum) return "incompatible";
+    if (!validPrefix(rows, expected)) return "incompatible";
+    if (rows.length !== expected.length) return "unmigrated";
     const { rows: capability } = await pool.query<{ usable: boolean }>(`
       SELECT has_schema_privilege('lucid_memory', 'USAGE') AND
              has_table_privilege('lucid_memory.memories', 'SELECT') AND
@@ -82,7 +89,8 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.add_receipts', 'INSERT') AS usable
     `);
     if (!capability[0]?.usable) return "unavailable";
-    await pool.query(`SELECT id, workspace_id, user_id, text, metadata, created_at, updated_at, deleted_at, search_vector
+    await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,
+                             previous_revision, previous_text, previous_metadata, previous_updated_at
                       FROM lucid_memory.memories LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at
                       FROM lucid_memory.add_receipts LIMIT 0`);

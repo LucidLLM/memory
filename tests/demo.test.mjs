@@ -120,6 +120,30 @@ test("BFF rotates and expires opaque sessions, validates ingress, and safely map
   behavior = "ok";
   assert.equal((await request("/api/demo/health")).data.service, "ready");
 
+  const search = (body) => request(memory + "/search", { method: "POST", token, csrf, from: origin, body });
+  const searchCalls = [];
+  const originalSearch = client.search;
+  let result;
+  client.search = async (input) => {
+    searchCalls.push(input);
+    return result;
+  };
+  result = { items: [] };
+  rejects(await search({ query: "fixture", explain: true }), 503, "unavailable");
+  result = { items: [], explanation: { mode: "lexical", matchedOn: "live_text", sourceFilterApplied: true, query: key } };
+  rejects(await search({ query: "fixture", explain: true }), 503, "unavailable");
+  assert.deepEqual((await search({ query: "fixture", explain: false })).data, { items: [] });
+  assert.deepEqual((await search({ query: "fixture", source_ref: "Source.A", explain: true })).data, {
+    items: [], explanation: { mode: "lexical", matched_on: "live_text", source_filter_applied: true },
+  });
+  assert.deepEqual(searchCalls, [
+    { userId: actor, query: "fixture", explain: true },
+    { userId: actor, query: "fixture", explain: true },
+    { userId: actor, query: "fixture" },
+    { userId: actor, query: "fixture", sourceRef: "Source.A", explain: true },
+  ]);
+  client.search = originalSearch;
+
   const switchTo = (alias, options = {}) => request(sessionUrl, { method: "POST", from: origin, token, csrf, body: { alias }, ...options });
   rejects(await switchTo("Riley", { csrf: undefined }), 403, "csrf_rejected");
   const switched = await switchTo("Riley");

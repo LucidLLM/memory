@@ -23,16 +23,39 @@ Construction validates configuration without making a network call. The factory 
 | --- | --- | --- |
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
-| `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
+| `add(input, options?)` | Explicit `userId`, `text` and optional `metadata` and `sourceRef`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
-| `search(input, options?)` | Explicit `userId`, `query` and optional `limit`. | `{ items }` in the returned rank order. |
+| `search(input, options?)` | Explicit `userId`, `query`, optional `limit`, `sourceRef`, `createdFrom`, `metadataEquals` and `explain`. | Ordered `items` and an optional `explanation`. |
 | `get(input, options?)` | Explicit `userId` and memory `id`. | Typed memory. |
-| `update(input, options?)` | Explicit `userId`, memory `id`, and a `patch` object containing `text` or `metadata` or both. Omitted fields stay intact and supplied metadata replaces the full object. | Updated typed memory. |
+| `previous(input, options?)` | Explicit `userId` and memory `id`. | Current revision and one retained previous version or `null`. |
+| `update(input, options?)` | Explicit `userId`, memory `id`, and a `patch` object containing `text` or `metadata` or both. Omitted fields stay intact and supplied metadata replaces the full object. Pass optional `ifRevision` with the inspected record's `revision` to guard the edit. | Updated typed memory. |
 | `delete(input, options?)` | Explicit `userId` and memory `id`. | `void` after successful response validation. |
 
 REST paths, exact field names, defaults and status behavior are defined in [the API reference](api.md). Tests must demonstrate identical scope selection and visible results through both SDK and direct HTTP on a live local service.
 
-Runtime encoding and decoding uses an explicit mapping layer for SDK DTOs. Map `userId` to `user_id` and map other compound wire keys deliberately. A typed memory exposes `id`, `userId`, `text`, `metadata`, `createdAt`, and `updatedAt`. Keep arbitrary metadata keys untouched. Use RFC 3339 timestamp strings in the TypeScript model and leave localization to the application. Use TS types that express omission with optional properties and tighten compile-time checking around optional keys. Add request options only when the service specifies their effect.
+Runtime encoding and decoding uses an explicit mapping layer for SDK DTOs. Map `userId` to `user_id` and map other compound wire keys deliberately. A typed memory exposes `id`, `userId`, `text`, `metadata`, `createdAt`, and `updatedAt`. It includes the optional `sourceRef` when the service supplies it. Use the same value on a create replay. A create request with `sourceRef` needs E01 or later. Use `client.search({ userId, query, sourceRef })` on E04 or later for exact, case-sensitive filtering. On E09 or later, pass `createdFrom` as an exact UTC millisecond string such as `2026-04-01T12:00:00.001Z` to include memories created at or after that instant. It combines with `sourceRef`. Earlier services return a validation error for the new field. Calls that omit it keep the established request shape. On E11 or later, use `metadataEquals: { key: "Ticket.Label", value: "ready" }` in `search` for exact top-level JSON string filtering. The public `MetadataEquals` type is available from both client entry points. An empty string is an exact value. When present, `revision` is the current opaque edit token. Older responses may omit it. Keep arbitrary metadata keys untouched. Use RFC 3339 timestamp strings in the TypeScript model and leave localization to the application. Use TS types that express omission with optional properties and tighten compile-time checking around optional keys. Add request options only when the service specifies their effect.
+
+## Explain a search
+
+Use `client.search({ userId, query, explain: true })` on E06 or later. A successful explained result includes `explanation` with `mode: "lexical"`, `matchedOn: "live_text"` and the boolean `sourceFilterApplied`. The descriptor is the same for every returned item and describes the search even when the result is empty. Omitting the flag or setting it to false leaves the established request and result shapes intact. A missing, malformed or inconsistent descriptor on an explained response produces a response error with normal correlation. An older service's validation error surfaces after one request.
+
+## Guard an edit
+
+```ts
+const memory = await client.get({ userId, id });
+if (memory.revision) {
+  const changed = await client.update({
+    userId, id, patch: { text: "A reviewed fact.", ifRevision: memory.revision },
+  });
+  console.log(changed.revision);
+}
+```
+
+A stale guarded write reports `MemoryApiError` with status 409 and code `revision_conflict`. Read the latest record and let the caller decide how to reconcile the draft. This applies to the Node and browser clients. Older servers reject the supplied guard.
+
+## Inspect a previous version
+
+Use `retainPrevious: true` in the same patch as `ifRevision` to keep its predecessor. Call `client.previous({ userId, id })` to read it and compare `currentRevision` to the revision displayed in the editor. The Node and browser factory types expose this method. For a custom `MemoryClient` supplied by an application, check whether it implements `previous` before invoking it.
 
 ## Errors, deadlines and requests
 
@@ -44,7 +67,7 @@ Each operation sends one attempt. The default deadline is 10 seconds. `timeoutMs
 
 The `@lucidnodes/memory/browser` entry exports `createHostMemoryClient({ basePath, fetch?, timeoutMs?, csrfToken? })`. It accepts a same-origin relative path such as `/api/memory`, uses same-origin fetch mode and sends same-origin application cookies, and has no option for a service API key. Reject absolute and protocol-relative URLs or path forms resolving outside the host prefix. Give `csrfToken` a callback that reads the current host-supplied token. The client sends it as `X-Memory-CSRF` on non-GET routes. The host validates its CSRF policy and derives the actor from the session. A browser-selected user value, if the host accepts one as an expected scope assertion, is checked after host authentication. The BFF obtains the final user ID from its host auth policy and supplies it to the upstream server-side SDK.
 
-The application creates and owns its browser client, and the provider receives that instance. With React StrictMode, duplicate development mounts or effect redraws must stay safe. Pass the browser client to `MemoryProvider`. Set `sessionKey` to a value that changes whenever the host session changes. `useMemoryClient()` retrieves the client. `useMemorySearch({ userId, query, limit? }, { enabled? })` exposes idle, loading, empty, success, error and cancelled states and a `cancel()` action. The application controls view state, routing, CSS, and any authorized user selector. Support empty, loading, successful, failed, and cancelled states, including an older search completing after a newer one. Cancellation and stale-result suppression apply across unmount, query change, and session change. React is a peer dependency and production browser builds enforce the absence of service credentials and Node-only imports.
+The application creates and owns its browser client, and the provider receives that instance. With React StrictMode, duplicate development mounts or effect redraws must stay safe. Pass the browser client to `MemoryProvider`. Set `sessionKey` to a value that changes whenever the host session changes. `useMemoryClient()` retrieves the client. `useMemorySearch({ userId, query, limit?, sourceRef?, createdFrom?, metadataEquals?, explain? }, { enabled? })` exposes idle, loading, empty, success, error and cancelled states and a `cancel()` action. The application controls view state, routing, CSS, and any authorized user selector. Support empty, loading, successful, failed, and cancelled states, including an older search completing after a newer one. Cancellation and stale-result suppression apply across unmount and changes to the query, source filter, creation cutoff, metadata filter, explanation setting or session. The completed result carries its validated explanation when requested. React is a peer dependency and production browser builds enforce the absence of service credentials and Node-only imports.
 
 ## Call the local service
 
@@ -57,7 +80,7 @@ const client = createMemoryClient({
 });
 const userId = "demo-user";
 const receipt = await client.add(
-  { userId, text: "A synthetic meeting preference." },
+  { userId, text: "A synthetic meeting preference.", sourceRef: "Notebook.Page-12" },
   { idempotencyKey: "local-sdk-smoke-1" },
 );
 const record = await client.get({ userId, id: receipt.id });

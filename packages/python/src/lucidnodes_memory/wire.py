@@ -11,7 +11,7 @@ import unicodedata
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
-from .models import Json, JsonObject, Memory, MemoryApiError, Page, Receipt, SearchResult, Status
+from .models import Json, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, Receipt, SearchExplanation, SearchResult, Status
 
 _UUID = re.compile(
     r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -19,6 +19,7 @@ _UUID = re.compile(
 )
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
 _KEY = re.compile(r"[A-Za-z0-9._~-]{1,128}")
+_SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.IGNORECASE)
@@ -132,11 +133,32 @@ def _status(value: object) -> Status:
     return Status("ok")
 
 
+def _source_reference(value: object) -> str:
+    _require(isinstance(value, str) and bool(_SOURCE_REF.fullmatch(value)))
+    assert isinstance(value, str)
+    return value
+
+
 def _memory(value: object) -> Memory:
     data = _object(value)
     receipt = _receipt(value)
     return Memory(receipt.id, receipt.created_at, _text(data.get("user_id"), 256, user=True),
-                  _text(data.get("text"), 32_768), _metadata(data.get("metadata")), _date(data.get("updated_at")))
+                  _text(data.get("text"), 32_768), _metadata(data.get("metadata")), _date(data.get("updated_at")),
+                  _source_reference(data["source_ref"]) if "source_ref" in data else None,
+                  _uuid(data["revision"]) if "revision" in data else None)
+
+
+def _previous(value: object) -> PreviousResult:
+    data = _object(value)
+    _require("previous" in data)
+    revision = _uuid(data.get("current_revision"))
+    if data["previous"] is None:
+        return PreviousResult(revision, None)
+    snapshot = _object(data["previous"])
+    return PreviousResult(revision, PreviousVersion(
+        _uuid(snapshot.get("revision")), _text(snapshot.get("text"), 32_768),
+        _metadata(snapshot.get("metadata")), _date(snapshot.get("updated_at")),
+    ))
 
 
 def _items(data: JsonObject) -> list[Memory]:
@@ -159,13 +181,25 @@ def _page(value: object) -> Page:
     return Page(_items(data), _cursor(cursor) if cursor is not None else None)
 
 
-def _search(value: object) -> SearchResult:
-    return SearchResult(_items(_object(value)))
+def _search(value: object, expected_source_filter: bool | None) -> SearchResult:
+    data = _object(value)
+    items = _items(data)
+    if expected_source_filter is None:
+        _require("explanation" not in data)
+        return SearchResult(items)
+    explanation = _object(data.get("explanation"))
+    _require(
+        set(explanation) == {"mode", "matched_on", "source_filter_applied"}
+        and explanation["mode"] == "lexical"
+        and explanation["matched_on"] == "live_text"
+        and explanation["source_filter_applied"] is expected_source_filter
+    )
+    return SearchResult(items, SearchExplanation("lexical", "live_text", expected_source_filter))
 
 
-def _get_path(user_id: str, id: str = "") -> str:
+def _get_path(user_id: str, id: str = "", suffix: str = "") -> str:
     path = _ROOT + ("/" + _uuid(id) if id else "")
-    return path + "?" + urlencode({"user_id": _text(user_id, 256, user=True)})
+    return path + suffix + "?" + urlencode({"user_id": _text(user_id, 256, user=True)})
 
 
 def _optional_page(limit: int | Unset) -> dict[str, int]:
@@ -183,10 +217,12 @@ def ready() -> RequestSpec[Status]:
     return RequestSpec("GET", "/ready", 200, _status, protected=False)
 
 
-def add(user_id: str, text: str, metadata: JsonObject | Unset, key: str | Unset) -> RequestSpec[Receipt]:
+def add(user_id: str, text: str, metadata: JsonObject | Unset, source_ref: str | Unset, key: str | Unset) -> RequestSpec[Receipt]:
     body: JsonObject = {"user_id": _text(user_id, 256, user=True), "text": _text(text, 32_768)}
     if not isinstance(metadata, Unset):
         body["metadata"] = _metadata(metadata)
+    if not isinstance(source_ref, Unset):
+        body["source_ref"] = _source_reference(source_ref)
     key = str(uuid4()) if isinstance(key, Unset) else key
     _require(isinstance(key, str) and bool(_KEY.fullmatch(key)))
     return RequestSpec("POST", _ROOT, 201, _receipt, body=body, key=key)
@@ -199,23 +235,51 @@ def listing(user_id: str, limit: int | Unset, cursor: str | Unset) -> RequestSpe
     return RequestSpec("GET", _ROOT + "?" + urlencode(query), 200, _page)
 
 
-def search(user_id: str, query: str, limit: int | Unset) -> RequestSpec[SearchResult]:
+def search(
+    user_id: str, query: str, limit: int | Unset, source_ref: str | Unset, created_from: str | Unset,
+    metadata_equals: MetadataEquals | Unset, explain: bool | Unset,
+) -> RequestSpec[SearchResult]:
     body: JsonObject = {"user_id": _text(user_id, 256, user=True), "query": _text(query, 1_024), **_optional_page(limit)}
-    return RequestSpec("POST", _ROOT + "/search", 200, _search, body=body)
+    if not isinstance(source_ref, Unset):
+        body["source_ref"] = _source_reference(source_ref)
+    if not isinstance(created_from, Unset):
+        _date(created_from)
+        body["created_from"] = created_from
+    if not isinstance(metadata_equals, Unset):
+        _require(isinstance(metadata_equals, dict) and set(metadata_equals) == {"key", "value"})
+        key, value = metadata_equals["key"], metadata_equals["value"]
+        _require(isinstance(key, str) and 1 <= len(_encoded(key)) <= 128)
+        _require(isinstance(value, str) and len(_encoded(value)) <= 256)
+        body["metadata_equals"] = {"key": key, "value": value}
+    _require(isinstance(explain, Unset) or type(explain) is bool)
+    if explain is True:
+        body["explain"] = True
+    expected_source_filter = "source_ref" in body if explain is True else None
+    return RequestSpec("POST", _ROOT + "/search", 200, lambda data: _search(data, expected_source_filter), body=body)
 
 
 def get(user_id: str, id: str) -> RequestSpec[Memory]:
     return RequestSpec("GET", _get_path(user_id, _uuid(id)), 200, _memory)
 
 
+def previous(user_id: str, id: str) -> RequestSpec[PreviousResult]:
+    return RequestSpec("GET", _get_path(user_id, _uuid(id), "/previous"), 200, _previous)
+
+
 def update(user_id: str, id: str, patch: object) -> RequestSpec[Memory]:
     data = _object(patch)
-    _require(bool(data) and data.keys() <= {"text", "metadata"})
+    _require(bool(data.keys() & {"text", "metadata"}) and data.keys() <= {"text", "metadata", "if_revision", "retain_previous"})
     body: JsonObject = {}
     if "text" in data:
         body["text"] = _text(data["text"], 32_768)
     if "metadata" in data:
         body["metadata"] = _metadata(data["metadata"])
+    if "if_revision" in data:
+        body["if_revision"] = _uuid(data["if_revision"])
+    if "retain_previous" in data:
+        retain = data["retain_previous"]
+        _require(isinstance(retain, bool) and (not retain or "if_revision" in body))
+        body["retain_previous"] = retain
     return RequestSpec("PATCH", _get_path(user_id, _uuid(id)), 200, _memory, body=body)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@lucidnodes/memory-example-react",
-  "version": "0.1.0-dev.0",
+  "version": "0.1.0-dev.13",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,10 +9,10 @@
     "dev": "vite --host 127.0.0.1"
   },
   "dependencies": {
-    "@lucidnodes/memory-react": "0.1.0-dev.0",
+    "@lucidnodes/memory-react": "0.1.0-dev.13",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "@lucidnodes/memory": "0.1.0-dev.0"
+    "@lucidnodes/memory": "0.1.0-dev.13"
   },
   "devDependencies": {
     "@types/react": "18.3.28",

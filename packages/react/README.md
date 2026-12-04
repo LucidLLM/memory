@@ -8,7 +8,7 @@ React 18 bindings for applications using the [framework-independent browser SDK]
 
 - `MemoryProvider` accepts a host client built with `createHostMemoryClient` and exposes it to child components.
 - `useMemoryClient` returns the scoped client with a readable setup error when used outside the provider.
-- `useMemorySearch` coordinates an explicit search term, loading and empty views, success, failure, and cancellation. Protect the view from data returned by requests superseded by a newer term, session or component lifetime.
+- `useMemorySearch` coordinates an explicit search term, loading and empty views, success, failure, and cancellation. Protect the view from data returned by requests superseded by a newer term, source filter, `createdFrom` cutoff or `metadataEquals` condition, a different session or an unmount.
 
 Declare React 18 as a peer and keep the package-root export compatible with React 18.3.1 and Vite 6.4.4 consumers. The application owns styling, routing, identity, error presentation, session changes, and access controls. Browser requests reach a same-origin BFF that decides authorized upstream scope and credential use. Keep default session credentials and CSRF behavior in the [host-client integration](../../docs/sdk-typescript.md).
 

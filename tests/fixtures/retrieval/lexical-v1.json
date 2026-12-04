@@ -1,0 +1,42 @@
+{
+  "format": "lucid-memory-lexical",
+  "version": 1,
+  "k": 3,
+  "cases": [
+    {"label":"exact","cohort":"lexical","query":"agenda","gold":["atlas-agenda"],"expected_order":["atlas-agenda"]},
+    {"label":"unicode","cohort":"lexical","query":"CAFÉ","gold":["atlas-agenda"],"expected_order":["atlas-agenda"]},
+    {"label":"conjunction","cohort":"lexical","query":"Atlas agenda","gold":["atlas-agenda"],"expected_order":["atlas-agenda"]},
+    {"label":"broad-atlas","cohort":"lexical","query":"Atlas","gold":["atlas-agenda"],"expected_order":["atlas-overview","atlas-agenda"]},
+    {"label":"rank","cohort":"lexical","query":"trail","gold":["trail-guide","trail-note"],"expected_order":["trail-guide","trail-note"]},
+    {"label":"contradiction","cohort":"lexical","query":"espresso","gold":["espresso-yes","espresso-no"],"expected_order":["espresso-yes","espresso-no"]},
+    {"label":"exact-source","cohort":"lexical","query":"reviewtopic","source_ref":"Doc.Main","gold":["source-main"],"expected_order":["source-main"]},
+    {"label":"top-three-cutoff","cohort":"lexical","query":"riverroute","gold":["river-one","river-two","river-three","river-four"],"expected_order":["river-four","river-three","river-two"]},
+    {"label":"fresh-text","cohort":"lexical","query":"freshcalendar","gold":["calendar"],"expected_order":["calendar"]},
+    {"label":"wrong-source-case","cohort":"empty","query":"reviewtopic","source_ref":"DOC.Main","gold":[],"expected_order":[]},
+    {"label":"previous-only","cohort":"empty","query":"retiredcalendar","gold":[],"expected_order":[]},
+    {"label":"deleted","cohort":"empty","query":"retiredbudget","gold":[],"expected_order":[]},
+    {"label":"other-user","cohort":"empty","query":"userisolated","gold":[],"expected_order":[],"control":{"scope":"other_user","expected_order":["other-user"]}},
+    {"label":"other-workspace","cohort":"empty","query":"workspaceisolated","gold":[],"expected_order":[],"control":{"scope":"other_workspace","expected_order":["other-workspace"]}},
+    {"label":"tokenless","cohort":"empty","query":"!!!","gold":[],"expected_order":[]},
+    {"label":"paraphrase","cohort":"semantic_only","query":"pedals to work","gold":["commute"],"expected_order":[]}
+  ],
+  "records": [
+    {"label":"atlas-agenda","scope":"owner","text":"Café Atlas meeting agenda."},
+    {"label":"atlas-overview","scope":"owner","text":"Atlas meeting overview."},
+    {"label":"trail-guide","scope":"owner","text":"Trail trail trail planning details."},
+    {"label":"trail-note","scope":"owner","text":"Trail planning starts at nine."},
+    {"label":"espresso-yes","scope":"owner","text":"Espresso espresso is preferred on travel days."},
+    {"label":"espresso-no","scope":"owner","text":"Avoid espresso on travel days."},
+    {"label":"commute","scope":"owner","text":"Commutes by bicycle."},
+    {"label":"calendar","scope":"owner","text":"Retiredcalendar slot is Thursday.","update":{"before_query":"retiredcalendar","after_query":"freshcalendar","text":"Freshcalendar slot is Friday."}},
+    {"label":"retired-budget","scope":"owner","text":"Retiredbudget is approved for this project.","delete_query":"retiredbudget"},
+    {"label":"other-user","scope":"other_user","text":"Userisolated synthetic note."},
+    {"label":"other-workspace","scope":"other_workspace","text":"Workspaceisolated synthetic note."},
+    {"label":"source-main","scope":"owner","text":"Reviewtopic notes from the main source.","source_ref":"Doc.Main"},
+    {"label":"source-variant","scope":"owner","text":"Reviewtopic draft from the other source.","source_ref":"doc.Main"},
+    {"label":"river-one","scope":"owner","text":"Riverroute stop one."},
+    {"label":"river-two","scope":"owner","text":"Riverroute stop two."},
+    {"label":"river-three","scope":"owner","text":"Riverroute stop three."},
+    {"label":"river-four","scope":"owner","text":"Riverroute stop four."}
+  ]
+}

@@ -50,7 +50,8 @@ button { padding: .58rem .85rem; border: 1px solid transparent; }
 .panel { background: white; border: 1px solid var(--border); border-radius: 13px; padding: clamp(1rem, 2.8vw, 1.55rem); box-shadow: 0 1px 2px #2233490a; }
 .remember { border-top: 3px solid #3778ba; }
 .context { border-top: 3px solid #20988b; }
-.context ul, .records { list-style: none; padding: 0; margin: .8rem 0 0; }
+.records { list-style: none; padding: 0; margin: .8rem 0 0; }
+.context ol { padding-left: 1.4rem; margin: .8rem 0; }
 .context li { padding: .6rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .records { display: grid; gap: .5rem; }
 .record { width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; background: #f7fafc; color: var(--ink); border-color: var(--border); font-weight: 530; }
@@ -63,7 +64,7 @@ summary { color: #275a87; cursor: pointer; }
 pre { padding: .65rem; overflow: auto; background: #f1f5fa; border-radius: 6px; }
 code { overflow-wrap: anywhere; font-size: .82rem; }
 .checkbox { display: flex; gap: .48rem; align-items: center; }
-.record-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.record-text, .previous-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .notice, .confirm, .feedback { padding: .6rem .85rem; border-radius: 8px; margin: .65rem 0; }
 .notice, .confirm { border: 1px solid #e2ad9d; background: #fff1ea; color: #723727; }
 .feedback { background: #e9f7ee; border: 1px solid #9dceab; color: #23523a; }

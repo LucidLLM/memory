@@ -8,7 +8,7 @@ Python 3.12+ HTTP SDK for connecting to the same Memory v1 service as Node appli
 
 - `MemoryClient` and `AsyncMemoryClient`, with context managers and explicit close behavior.
 - `MemoryApiError`, with status and request ID when present, machine-readable code and local retry classification, and a diagnostic category.
-- Typed health, readiness, add, list, search, get, update and delete results and idiomatic snake_case input models.
+- Typed health, readiness, add, list, search, get, update and delete results and idiomatic snake_case input models. Pass `created_from` to search from an inclusive UTC millisecond cutoff on E09 or later. On E11 or later, use `metadata_equals` for single-key exact metadata string filtering.
 
 The caller supplies HTTPS host configuration and a backend-only API key, or uses the documented local loopback host for development. Each operation that touches memory takes an explicit application-authorized `user_id`. Expose the same route and error semantics as TypeScript. Keep the public package independent of the Node toolchain and service internals after installation. See the [Python SDK guide](../../docs/sdk-python.md) for request behavior, versioning and lifecycle.
 

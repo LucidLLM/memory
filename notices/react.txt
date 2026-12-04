@@ -1,9 +1,9 @@
 # Third-party dependency notices
 
 Lockfile digests (SHA-256)
-- package-lock.json  af8ac084c9cc5333f685a987a5b5495cd600fe8bae964a92d0bdb63003dc3f95
-- packages/python/uv.lock  39a8761d53f3186c8e10eba33f307ea3d83db6199a541105bdf8d7c03cbf4fb6
-- packages/python/pyproject.toml  10c854167b66f5486245a7b87c0d707190690a546c19b01faa2deb7a313f67cc
+- package-lock.json  f8cd42f043b33c2f2aea9d085212d563a7bd62d242ed43e24b526593a3aa9b03
+- packages/python/uv.lock  cf19112fa69cfd80c0c49cb9a88c76d463c0e3073d70ff907197bfdc35b50e09
+- packages/python/pyproject.toml  1128e652c8937152232bda8ada4f010cc238f5b3e7323566061a6e03ad3cbf7f
 
 ## Locked dependencies
 
@@ -79,11 +79,11 @@ Scope: packages/react
 
 - package/LICENSE (SHA-256 52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85)
 
-### zod 4.1.13 (npm)
+### zod 4.6.7 (npm)
 
-Source: https://registry.npmjs.org/zod/-/zod-4.1.13.tgz
+Source: https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
 
-Integrity: sha512-AvvthqfqrAhNH9dnfmrfKzX5upOdjUVJYFqNSlkmGf64gRaTzlPwz99IHYnVs28qYAybvAlBV+H7pn0saFY4Ig==
+Integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==
 
 Declared terms: "MIT"
 

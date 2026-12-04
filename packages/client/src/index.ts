@@ -1,7 +1,7 @@
 import { contractState } from "@lucidnodes/memory-contracts";
 import { memoryMethods } from "./client.js";
 import { requester, safePrefix } from "./transport.js";
-import { MemoryApiError, type MemoryClient } from "./types.js";
+import { MemoryApiError, type MemoryHistoryClient } from "./types.js";
 
 export const clientState = contractState;
 export { MemoryApiError } from "./types.js";
@@ -9,7 +9,7 @@ export type * from "./types.js";
 
 export type MemoryClientOptions = { baseUrl: string; apiKey: string; fetch?: typeof globalThis.fetch; timeoutMs?: number };
 
-export function createMemoryClient(options: MemoryClientOptions): MemoryClient {
+export function createMemoryClient(options: MemoryClientOptions): MemoryHistoryClient {
   const { baseUrl, apiKey } = options;
   const raw = typeof baseUrl === "string" && /^https?:\/\/[^/]+(\/.*)?$/.exec(baseUrl);
   if (!raw || /[\\\s?#]/.test(baseUrl) || typeof apiKey !== "string" || !/^[A-Za-z0-9._~-]{1,512}$/.test(apiKey)) {

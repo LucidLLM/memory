@@ -1,9 +1,9 @@
 # Third-party dependency notices
 
 Lockfile digests (SHA-256)
-- package-lock.json  af8ac084c9cc5333f685a987a5b5495cd600fe8bae964a92d0bdb63003dc3f95
-- packages/python/uv.lock  39a8761d53f3186c8e10eba33f307ea3d83db6199a541105bdf8d7c03cbf4fb6
-- packages/python/pyproject.toml  10c854167b66f5486245a7b87c0d707190690a546c19b01faa2deb7a313f67cc
+- package-lock.json  f8cd42f043b33c2f2aea9d085212d563a7bd62d242ed43e24b526593a3aa9b03
+- packages/python/uv.lock  cf19112fa69cfd80c0c49cb9a88c76d463c0e3073d70ff907197bfdc35b50e09
+- packages/python/pyproject.toml  1128e652c8937152232bda8ada4f010cc238f5b3e7323566061a6e03ad3cbf7f
 
 ## Locked dependencies
 
@@ -933,11 +933,11 @@ Scope: packages/server, services/memory
 
 - package/LICENSE (SHA-256 71f83c4c0621102a56d9853812777b85751bce7e9726f686f5b056c1f8a4b0e6)
 
-### ajv 8.17.1 (npm)
+### ajv 8.20.0 (npm)
 
-Source: https://registry.npmjs.org/ajv/-/ajv-8.17.1.tgz
+Source: https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz
 
-Integrity: sha512-B/gBuNg5SiMTrPkC+A2+cW0RszwxYmn6VYxB/inlBStS5nx6xHIt/ehKRhIMhqusl7a8LjQoZnjCs5vhwxOQ1g==
+Integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==
 
 Declared terms: "MIT"
 
@@ -2302,11 +2302,11 @@ Scope: packages/server, services/memory
 
 - package/LICENSE (SHA-256 bd47ce7b88c7759630d1e2b9fcfa170a0f1fde522be09e13fb1581a79d090400)
 
-### vite 6.4.4 (npm)
+### vite 6.4.6 (npm)
 
-Source: https://registry.npmjs.org/vite/-/vite-6.4.4.tgz
+Source: https://registry.npmjs.org/vite/-/vite-6.4.6.tgz
 
-Integrity: sha512-xGjU/SyjeNyb0E4KxXBvYz/1C+3JXuujvf2hXNOtnlcE+58o5ajd9N2/n2VhkiJvpCP2qQasnUpx5PXNeI+p1Q==
+Integrity: sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==
 
 Declared terms: "MIT"
 
@@ -2326,11 +2326,11 @@ Scope: packages/server, services/memory
 
 - package/LICENSE (SHA-256 82e67379203d5794e7c44549847d8d64ae6904591381682360470898bd306821)
 
-### zod 4.1.13 (npm)
+### zod 4.6.7 (npm)
 
-Source: https://registry.npmjs.org/zod/-/zod-4.1.13.tgz
+Source: https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
 
-Integrity: sha512-AvvthqfqrAhNH9dnfmrfKzX5upOdjUVJYFqNSlkmGf64gRaTzlPwz99IHYnVs28qYAybvAlBV+H7pn0saFY4Ig==
+Integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==
 
 Declared terms: "MIT"
 

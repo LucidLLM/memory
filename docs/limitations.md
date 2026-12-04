@@ -8,7 +8,8 @@ See [testing](testing.md) for the checks supported by this snapshot.
 - Keyword search is bounded by tokenization and exact lexical matches. Use known tokens to validate the local installation. See [the API](api.md) for ordering and search limits.
 - The initial service exposes one bootstrap workspace credential. The trusted caller and the application session enforce their own user authorization. Multi-project keys, RBAC and SSO are later capabilities.
 - Deletion removes active Memory content. Operational data retention includes transaction logs, backup copies and identifier-bearing receipts or tombstones.
-- Updates are last committed write wins until a revision precondition is introduced. Expose write uncertainty and preserve the same key on add replay.
+- A rollback from a pre-upgrade backup recovers data through that backup timestamp. Reconcile later writes and deletions before serving from the restored database. The measurements describe a local synthetic fixture run.
+- Updates without a revision precondition use last committed write wins. For guarded edits, pass the revision from the current scoped read and resolve a conflict before trying to write again. Preserve the original key and request when replaying an uncertain create.
 - The starter defines an independent API and independent package names. Integrations using a different API need an explicit compatibility or migration adapter when available.
 
 ## Diagnose failures

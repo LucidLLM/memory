@@ -15,6 +15,7 @@ The [development guide](development.md) covers source builds and local verificat
 | Migrations, backup, upgrade and operations | [Operations](operations.md) |
 | Trust boundaries, credentials and data handling | [Security](security.md) |
 | Local development, CI and package builds | [Development](development.md) and [releasing](releasing.md) |
+| Self-hosted verification | [Commercial readiness](commercial-readiness.md) |
 | Event log and proposed delivery | [Events and webhooks](events-and-webhooks.md) and [catalog status](event-catalog.md) |
 | Known boundaries and troubleshooting | [Limitations](limitations.md) |
 | Later product milestones | [Roadmap](roadmap.md) |

@@ -8,6 +8,7 @@ import { MemoryStore } from "./storage.js";
 
 const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
+  revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",
   not_found: "The resource was not found.",
@@ -204,8 +205,25 @@ export function createMemoryApp(options: MemoryAppOptions) {
           case "searchMemories": {
             const body = parse(schemas.Search, await readJson(request, response));
             await requireReady();
-            const items = await store.search({ workspace: authority, user: body.user_id }, body.query, body.limit ?? limits.defaultPage);
-            response.status(200).json({ items });
+            const items = await store.search(
+              { workspace: authority, user: body.user_id }, body.query, body.limit ?? limits.defaultPage,
+              body.source_ref, body.created_from, body.metadata_equals,
+            );
+            response.status(200).json({
+              items,
+              ...(body.explain === true ? { explanation: {
+                mode: "lexical", matched_on: "live_text", source_filter_applied: body.source_ref !== undefined,
+              } } : {}),
+            });
+            return;
+          }
+          case "getPreviousMemory": {
+            const { user_id: user } = parse(schemas.UserQuery, query);
+            const { id } = parse(schemas.IdPath, request.params);
+            await requireReady();
+            const previous = await store.previous({ workspace: authority, user }, id);
+            if (!previous) throw missing();
+            response.status(200).json(previous);
             return;
           }
           case "getMemory":
@@ -222,6 +240,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
               return;
             }
             const result = patch ? await store.patch(scope, id, patch) : await store.get(scope, id);
+            if (result === "conflict") throw new HttpError(409, "revision_conflict");
             if (!result) throw missing();
             response.status(200).json(result);
           }

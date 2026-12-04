@@ -18,16 +18,36 @@ A downstream app reads service URL and key from its secret configuration, author
 | --- | --- | --- |
 | `health()` | Optional per-call deadline options. | Typed process liveness response. |
 | `ready()` | Optional per-call deadline options. | Typed service readiness response. |
-| `add(...)` | Keyword-only `user_id`, `text`, optional `metadata` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
+| `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
 | `list(...)` | Keyword-only `user_id`, optional `limit` and `cursor`. | `items` and opaque `next_cursor` in a typed page. |
-| `search(...)` | Keyword-only `user_id`, `query`, and optional `limit`. | Typed `items` in returned rank order. |
+| `search(...)` | Keyword-only `user_id`, `query`, optional `limit`, `source_ref`, `created_from`, `metadata_equals` and `explain`. | Ordered `items` and an optional `SearchExplanation`. |
 | `get(...)` | Keyword-only `user_id` and memory `id`. | Typed memory. |
-| `update(...)` | Keyword-only `user_id`, memory `id`, and a patch containing `text` or `metadata` or both. Supplied metadata replaces the full object. | Updated typed memory. |
+| `previous(...)` | Keyword-only `user_id` and memory `id`. | `PreviousResult` with `current_revision` and optional retained snapshot. |
+| `update(...)` | Keyword-only `user_id`, memory `id`, and a patch containing `text` or `metadata` or both. Supplied metadata replaces the full object. Optional `if_revision` guards the edit with the inspected memory's `revision`. | Updated typed memory. |
 | `delete(...)` | Keyword-only `user_id` and memory `id`. | `None` upon successful response validation. |
 
-Use idiomatic snake_case field names. Separate transport decoding from public models so a well-formed future optional server property can be accepted without becoming an accidental public method or property. Represent partial updates with a typed omission sentinel or an equally precise option model. Omit unsupplied keys and reject explicit `None` for `text` and `metadata`. Decode UTC RFC 3339 timestamps into timezone-aware `datetime` values in public models. A typed memory includes `id`, `user_id`, `text`, `metadata`, `created_at`, and `updated_at`. Validate dates, JSON objects, and status-dependent envelopes in one decoding path. Reuse published contract examples to validate successful shape and error payloads. Preserve arbitrary JSON metadata keys and values exactly.
+Use idiomatic snake_case field names. Separate transport decoding from public models so a well-formed future optional server property can be accepted without becoming an accidental public method or property. Represent partial updates with a typed omission sentinel or an equally precise option model. Omit unsupplied keys and reject explicit `None` for `text` and `metadata`. Decode UTC RFC 3339 timestamps into timezone-aware `datetime` values in public models. A typed memory includes `id`, `user_id`, `text`, `metadata`, `created_at`, and `updated_at`. Its optional `source_ref` and `revision` fields are `None` when their wire properties are absent. Omit the add keyword for a record with no source reference. A create request with `source_ref` needs E01 or later. On E04 or later, use `client.search(user_id=user_id, query=query, source_ref=reference)` for exact, case-sensitive filtering in either client. On E09 or later, pass `created_from` as an exact UTC millisecond string such as `2026-04-01T12:00:00.001Z` to include memories created at or after that instant. It combines with `source_ref`. Earlier services return a validation error for the new field. On E11 or later, either client also accepts `metadata_equals={"key": "Ticket.Label", "value": "ready"}`, which uses the public `MetadataEquals` type. An empty string is an exact value. Omit a filter keyword when unused. Validate dates, JSON objects, and status-dependent envelopes in one decoding path. Reuse published contract examples to validate successful shape and error payloads. Preserve arbitrary JSON metadata keys and values exactly.
 
 Export `MemoryApiError` for expected operation errors, with status, string code and request ID when available, plus SDK-derived retry classification. The name is distinct from the Python built-in `MemoryError`. Network, timeout, redirect, malformed response and HTTP failures have separate kinds. Async caller cancellation propagates as `asyncio.CancelledError`. Preserve the package's approved exception chaining without embedding auth headers, user content or raw bodies in exception messages or repr output. A caller can correlate an operation with service logs by request ID.
+
+## Explain a search
+
+Use `client.search(user_id=user_id, query=query, explain=True)` with either client on E06 or later. The returned `SearchExplanation` exposes `mode`, `matched_on` and `source_filter_applied`. The same criteria describe the completed search with or without results. Ordinary calls and calls with `explain=False` send the established request and set the result's `explanation` to `None`. A missing, malformed or inconsistent requested descriptor produces a response error. Older services surface their validation error after one request.
+
+## Guard an edit
+
+```python
+record = client.get(user_id=user_id, id=memory_id)
+if record.revision is not None:
+    changed = client.update(user_id=user_id, id=record.id,
+                            patch={"text": "A reviewed fact.", "if_revision": record.revision})
+```
+
+When a guarded write receives `409 revision_conflict`, fetch the current record and review it before deciding whether to resubmit. Both synchronous and asynchronous clients expose the same error fields and treat the conflict as terminal for that request.
+
+## Inspect a previous version
+
+Set `retain_previous=True` in a patch that includes `if_revision`. Both client classes expose `previous(user_id=user_id, id=memory_id)` for explicit inspection. The result has a current revision and either `None` or a typed snapshot of the prior text, metadata, revision and UTC last-update time. Use the current revision to associate the snapshot with the displayed record.
 
 ## Retry and lifecycle behavior
 
@@ -49,6 +69,7 @@ with MemoryClient(
     receipt = client.add(
         user_id="demo-user",
         text="A synthetic meeting preference.",
+        source_ref="Notebook.Page-12",
         idempotency_key="local-python-smoke-1",
     )
     record = client.get(user_id="demo-user", id=receipt.id)

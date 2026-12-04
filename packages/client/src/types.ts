@@ -1,20 +1,30 @@
-import type { JsonObject } from "@lucidnodes/memory-contracts";
+import type { JsonObject, MetadataEquals } from "@lucidnodes/memory-contracts";
 
-export type { Json, JsonObject } from "@lucidnodes/memory-contracts";
+export type { Json, JsonObject, MetadataEquals } from "@lucidnodes/memory-contracts";
 
 export type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
 export type AddOptions = RequestOptions & { idempotencyKey?: string };
 export type Status = { status: "ok" };
 export type Receipt = { id: string; createdAt: string };
-export type Memory = Receipt & { userId: string; text: string; metadata: JsonObject; updatedAt: string };
+export type Memory = Receipt & { userId: string; text: string; metadata: JsonObject; updatedAt: string; sourceRef?: string; revision?: string };
 export type Page = { items: Memory[]; nextCursor: string | null };
-export type SearchResult = { items: Memory[] };
+export type SearchExplanation = { mode: "lexical"; matchedOn: "live_text"; sourceFilterApplied: boolean };
+export type SearchResult = { items: Memory[]; explanation?: SearchExplanation };
 export type UserScope = { userId: string };
 export type MemoryId = UserScope & { id: string };
-export type AddInput = UserScope & { text: string; metadata?: JsonObject };
+export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string };
 export type ListInput = UserScope & { limit?: number; cursor?: string };
-export type SearchInput = UserScope & { query: string; limit?: number };
-export type Patch = { text?: string; metadata?: JsonObject };
+export type SearchInput = UserScope & {
+  query: string;
+  limit?: number;
+  sourceRef?: string;
+  createdFrom?: string;
+  metadataEquals?: MetadataEquals;
+  explain?: boolean;
+};
+export type Patch = { text?: string; metadata?: JsonObject; ifRevision?: string; retainPrevious?: boolean };
+export type PreviousVersion = { revision: string; text: string; metadata: JsonObject; updatedAt: string };
+export type PreviousResult = { currentRevision: string; previous: PreviousVersion | null };
 
 export interface MemoryClient {
   health(options?: RequestOptions): Promise<Status>;
@@ -23,9 +33,12 @@ export interface MemoryClient {
   list(input: ListInput, options?: RequestOptions): Promise<Page>;
   search(input: SearchInput, options?: RequestOptions): Promise<SearchResult>;
   get(input: MemoryId, options?: RequestOptions): Promise<Memory>;
+  previous?(input: MemoryId, options?: RequestOptions): Promise<PreviousResult>;
   update(input: MemoryId & { patch: Patch }, options?: RequestOptions): Promise<Memory>;
   delete(input: MemoryId, options?: RequestOptions): Promise<void>;
 }
+
+export type MemoryHistoryClient = MemoryClient & Required<Pick<MemoryClient, "previous">>;
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {

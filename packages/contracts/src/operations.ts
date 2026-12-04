@@ -22,6 +22,7 @@ export const operations = [
   { id: "listMemories", method: "get", path: "/v1/memories", protected: true, success: 200, response: "ListResult", query: "ListQuery", errors: [400, 401, 500, 503] },
   { id: "searchMemories", method: "post", path: "/v1/memories/search", protected: true, success: 200, response: "SearchResult", body: "Search", errors: [400, 401, 413, 415, 500, 503] },
   { id: "getMemory", method: "get", path: "/v1/memories/{id}", protected: true, success: 200, response: "Memory", params: "IdPath", query: "UserQuery", errors: [400, 401, 404, 500, 503] },
-  { id: "patchMemory", method: "patch", path: "/v1/memories/{id}", protected: true, success: 200, response: "Memory", body: "Patch", params: "IdPath", query: "UserQuery", errors: [400, 401, 404, 413, 415, 500, 503] },
+  { id: "getPreviousMemory", method: "get", path: "/v1/memories/{id}/previous", protected: true, success: 200, response: "PreviousResult", params: "IdPath", query: "UserQuery", errors: [400, 401, 404, 500, 503] },
+  { id: "patchMemory", method: "patch", path: "/v1/memories/{id}", protected: true, success: 200, response: "Memory", body: "Patch", params: "IdPath", query: "UserQuery", errors: [400, 401, 404, 409, 413, 415, 500, 503] },
   { id: "deleteMemory", method: "delete", path: "/v1/memories/{id}", protected: true, success: 204, params: "IdPath", query: "UserQuery", errors: [400, 401, 404, 500, 503] },
 ] as const satisfies readonly Operation[];

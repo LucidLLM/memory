@@ -26,9 +26,19 @@ Use coordinated npm versions and exact internal dependencies for the five packag
 
 ## Prerelease verification
 
-Run `bash scripts/autodev-verify 1D` at the repository root. It reruns the workspace, PostgreSQL, installed SDK, example and browser gates before starting isolated Compose install and restore checks. It stages exactly five npm tarballs, one Python wheel and one Python sdist under ignored `dist/autodev-release/`. It prints SHA-256 checksums and leaves the checksum manifest for GitHub's separate upload staging. Before a new run it moves a recognized earlier archive set to `dist/autodev-previous-*/`. Unexpected files or changed checksums require inspection before retrying.
+Run `bash scripts/autodev-verify 1D` at the repository root. Run `bash scripts/autodev-verify E12` for cumulative verification, including the guarded previous-text draft flow. It reruns the workspace, PostgreSQL, installed SDK, example and browser gates before starting isolated Compose install and restore checks. It stages exactly five npm tarballs, one Python wheel and one Python sdist under ignored `dist/autodev-release/`. It prints SHA-256 checksums and leaves the checksum manifest for GitHub's separate upload staging. Before a new run it moves a recognized earlier archive set to `dist/autodev-previous-*/`. Unexpected files or changed checksums require inspection before retrying.
 
-This snapshot uses npm `0.1.0-dev.0`, Python `0.1.0.dev0`, and PostgreSQL schema revision 1. Build from the exact checkout and review the archived packages before distribution.
+The service uses PostgreSQL 16 and requires schema revision 4 for readiness. Use explicit migrations for earlier compatible schemas. Build from the exact checkout and review the prepared packages before distribution.
+
+## Candidate package set
+
+| Surface | Candidate target |
+| --- | --- |
+| Coordinated npm packages | `0.1.0-dev.13`, Node.js 24, React 18 for the optional React integration |
+| Python wheel and source distribution | `0.1.0.dev13`, Python 3.12 |
+| Self-hosted service | Source-built Node.js 24 service and PostgreSQL 16, HTTP v1, schema revision 4 for readiness |
+
+Explicit forward migrations accept checksummed schema revision 1, 2 or 3 ledgers. See the [operations guide](operations.md#local-compose-install) for backup and rollback requirements. The [self-hosted preview evidence](commercial-readiness.md) describes historical verification.
 
 ## npm artifacts
 

@@ -1,7 +1,7 @@
 import { contractState } from "@lucidnodes/memory-contracts";
 import { memoryMethods } from "./client.js";
 import { requester, safePrefix } from "./transport.js";
-import { MemoryApiError, type MemoryClient } from "./types.js";
+import { MemoryApiError, type MemoryClient, type MemoryHistoryClient } from "./types.js";
 
 export const browserClientState = contractState;
 export { MemoryApiError } from "./types.js";
@@ -15,7 +15,7 @@ export type HostMemoryClientOptions = {
 };
 export type HostMemoryClient = MemoryClient;
 
-export function createHostMemoryClient(options: HostMemoryClientOptions): HostMemoryClient {
+export function createHostMemoryClient(options: HostMemoryClientOptions): MemoryHistoryClient {
   const base = typeof options.basePath === "string" && safePrefix(options.basePath);
   if (!base) throw new MemoryApiError("validation");
   return memoryMethods(requester({

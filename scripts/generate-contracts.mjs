@@ -41,7 +41,7 @@ for (const operation of operations) {
   for (const status of [operation.success, ...operation.errors]) {
     const body = status === operation.success ? operation.response : "Error";
     responses[status] = {
-      description: statuses[status],
+      description: status === 409 && operation.id === "patchMemory" ? "Memory revision conflict" : statuses[status],
       headers: { "X-Request-Id": { required: true, schema: reference("RequestId") } },
       ...(body ? { content: json(body) } : {}),
     };

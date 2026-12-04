@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { createHostMemoryClient, MemoryApiError, type JsonObject, type Memory } from "@lucidnodes/memory/browser";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
+import { createHostMemoryClient, MemoryApiError, type JsonObject, type Memory, type MetadataEquals, type PreviousResult } from "@lucidnodes/memory/browser";
 import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidnodes/memory-react";
 
 type Alias = "Mira" | "Riley";
 type Session = { alias: Alias; userId: string; csrf: string; generation: string };
 type Notice = { message: string; requestId?: string };
-type Intent = { text: string; metadata: string; key: string };
+type Intent = { text: string; metadata: string; sourceRef: string; key: string };
+type ApprovedMemory = { id: string; revision: string };
+type ContextMemory = Pick<Memory, "id" | "text">;
+const contextLimit = 3;
 
 async function sessionRequest(method: "GET" | "POST" | "DELETE", options: { alias?: Alias; csrf?: string; signal?: AbortSignal } = {}) {
   const headers = new Headers();
@@ -32,7 +35,8 @@ function failure(error: unknown, action: "read" | "write"): Notice {
   if (!(error instanceof MemoryApiError)) return { message: "The demo could not complete this action." };
   let message: string;
   if (error.code === "not_found") message = "This record is unavailable for the current session.";
-  else if (error.code === "validation_error" || error.kind === "validation") message = "Check the memory text and metadata.";
+  else if (error.code === "validation_error" || error.kind === "validation") message = "Check the memory text, source reference and metadata.";
+  else if (error.code === "revision_conflict") message = "This memory changed. Review the latest text before saving your draft.";
   else if (error.code === "idempotency_conflict") message = "This save key belongs to a different draft.";
   else if (action === "write") message = "The write could not be confirmed. Recall the record before retrying.";
   else message = "Memory is unavailable. Retry this read when the service is ready.";
@@ -125,18 +129,26 @@ export function App() {
   </>;
 }
 
-function SearchResults({ userId, term, open, onExpired }: {
-  userId: string; term: string; open: (id: string) => void; onExpired: () => void;
+function SearchResults({ userId, term, sourceRef, createdFrom, metadataEquals, explain, open, onExpired }: {
+  userId: string; term: string; sourceRef?: string; createdFrom?: string; metadataEquals?: MetadataEquals; explain: boolean; open: (id: string) => void; onExpired: () => void;
 }) {
-  const state = useMemorySearch({ userId, query: term });
+  const state = useMemorySearch({ userId, query: term, explain,
+    ...(sourceRef === undefined ? {} : { sourceRef }), ...(createdFrom === undefined ? {} : { createdFrom }),
+    ...(metadataEquals === undefined ? {} : { metadataEquals }),
+  });
   useEffect(() => {
     if (state.status === "error" && state.error.code === "session_required") onExpired();
   }, [state.status, state.status === "error" ? state.error : undefined, onExpired]);
   if (state.status === "loading") return <p role="status">Searching…</p>;
-  if (state.status === "empty") return <p className="empty">No matching memories.</p>;
   if (state.status === "error") return <NoticeBox notice={failure(state.error, "read")} />;
-  if (state.status === "success") return <ul className="records">{state.items.map((item) =>
-    <li key={item.id}><button className="record" type="button" onClick={() => open(item.id)}>{item.text}</button></li>)}</ul>;
+  if (state.status === "empty" || state.status === "success") return <>
+    {state.explanation && <p className="keyline" role="note" aria-label="Search explanation">
+      Lexical search checks live memory text.{state.explanation.sourceFilterApplied && " Exact source filter applied."}
+    </p>}
+    {state.status === "empty" ? <p className="empty">No matching memories.</p> :
+      <ul className="records">{state.items.map((item) =>
+        <li key={item.id}><button className="record" type="button" onClick={() => open(item.id)}>{item.text}</button></li>)}</ul>}
+  </>;
   return null;
 }
 
@@ -149,18 +161,32 @@ function Workspace({ userId, onExpired, onWritePending }: {
   const [listNotice, setListNotice] = useState<Notice>();
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState("");
-  const [term, setTerm] = useState("");
-  const [attempt, setAttempt] = useState(0);
+  const [searchSource, setSearchSource] = useState("");
+  const [searchDate, setSearchDate] = useState("");
+  const [filterMetadata, setFilterMetadata] = useState(false);
+  const [metadataKey, setMetadataKey] = useState("");
+  const [metadataValue, setMetadataValue] = useState("");
+  const [metadataLineBreak, setMetadataLineBreak] = useState(false);
+  const [explainSearch, setExplainSearch] = useState(false);
+  const [search, setSearch] = useState({ term: "", source: "", date: "", metadata: null as MetadataEquals | null, explain: false, attempt: 0 });
   const [draft, setDraft] = useState("");
   const [metadata, setMetadata] = useState("");
+  const [sourceRef, setSourceRef] = useState("");
   const [detail, setDetail] = useState<Memory>();
   const [edit, setEdit] = useState("");
+  const [retainPrevious, setRetainPrevious] = useState(false);
+  const [history, setHistory] = useState<PreviousResult>();
+  const [staleEdit, setStaleEdit] = useState(false);
   const [confirm, setConfirm] = useState(false);
-  const [selected, setSelected] = useState<Memory[]>([]);
+  const [selected, setSelected] = useState<ApprovedMemory[]>([]);
+  const [contextPreview, setContextPreview] = useState<ContextMemory[]>();
+  const [contextNotice, setContextNotice] = useState<Notice>();
+  const [assembling, setAssembling] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController>();
+  const editField = useRef<HTMLTextAreaElement>(null);
   const intent = useRef<Intent>();
   const expire = useRef(onExpired);
   expire.current = onExpired;
@@ -196,7 +222,10 @@ function Workspace({ userId, onExpired, onWritePending }: {
     } catch (error) {
       if (!controller.signal.aborted) {
         if (error instanceof MemoryApiError && error.code === "session_required") onExpired();
-        else setNotice(failure(error, action));
+        else {
+          if (error instanceof MemoryApiError && error.code === "revision_conflict") setStaleEdit(true);
+          setNotice(failure(error, action));
+        }
       }
     } finally {
       if (active.current === controller) active.current = undefined;
@@ -208,10 +237,99 @@ function Workspace({ userId, onExpired, onWritePending }: {
   }
 
   function reload() { setRevision((value) => value + 1); }
+
+  function clearContextPreview() {
+    setContextPreview(undefined);
+    setContextNotice(undefined);
+  }
+
+  function unselect(id: string) {
+    if (!selected.some((item) => item.id === id)) return;
+    setSelected((records) => records.filter((item) => item.id !== id));
+    clearContextPreview();
+  }
+
+  function markEditorStale(id: string) {
+    if (detail?.id !== id) return;
+    setStaleEdit(true);
+    setHistory(undefined);
+  }
+
+  async function readCurrent<T>(id: string, signal: AbortSignal, read: () => Promise<T>) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!signal.aborted && error instanceof MemoryApiError && error.code === "not_found") {
+        unselect(id);
+        markEditorStale(id);
+      }
+      throw error;
+    }
+  }
+
+  async function readDetail(id: string, signal: AbortSignal) {
+    const record = await readCurrent(id, signal, () => client.get({ userId, id }, { signal }));
+    if (!signal.aborted && selected.some((item) => item.id === id && item.revision !== record.revision)) unselect(id);
+    return record;
+  }
+
+  function select(record: Memory) {
+    if (active.current || !record.revision) return;
+    const { id, revision } = record;
+    setSelected((records) => records.length < contextLimit && !records.some((item) => item.id === id)
+      ? [...records, { id, revision }] : records);
+    clearContextPreview();
+  }
+
+  function assembleContext() {
+    if (active.current || selected.length === 0) return;
+    clearContextPreview();
+    setAssembling(true);
+    void run("read", async (signal) => {
+      try {
+        return await Promise.all(selected.map(async ({ id, revision }) => {
+          try {
+            return { id, revision, record: await client.get({ userId, id }, { signal }) };
+          } catch (error) {
+            return { id, revision, error };
+          }
+        }));
+      } finally {
+        if (!signal.aborted) setAssembling(false);
+      }
+    }, (checks) => {
+      const records: ContextMemory[] = [];
+      let failure: { error: unknown } | undefined;
+      for (const check of checks) {
+        if ("error" in check) {
+          const code = check.error instanceof MemoryApiError ? check.error.code : undefined;
+          if (code === "not_found") markEditorStale(check.id);
+          else if (!failure || code === "session_required") failure = { error: check.error };
+        } else if (check.record.id === check.id) {
+          if (check.record.revision === check.revision) records.push({ id: check.id, text: check.record.text });
+          else if (detail?.revision !== check.record.revision) markEditorStale(check.id);
+        }
+      }
+      if (failure) throw failure.error;
+      if (records.length === selected.length) setContextPreview(records);
+      else setContextNotice({ message: "A selection changed or is unavailable. Remove it or review and select it again." });
+    });
+  }
+
   function inspect(id: string) {
-    void run("read", (signal) => client.get({ userId, id }, { signal }), (record) => {
+    if (detail?.id === id) {
+      if (staleEdit) {
+        reviewLatest();
+        return;
+      }
+      if (edit !== detail.text) return;
+    }
+    void run("read", (signal) => readDetail(id, signal), (record) => {
       setDetail(record);
       setEdit(record.text);
+      setRetainPrevious(false);
+      setHistory(undefined);
+      setStaleEdit(false);
       setConfirm(false);
     });
   }
@@ -230,20 +348,25 @@ function Workspace({ userId, onExpired, onWritePending }: {
       setNotice({ message: "Enter memory text and a JSON object for optional metadata." });
       return;
     }
-    if (!intent.current || intent.current.text !== draft || intent.current.metadata !== metadata) {
-      intent.current = { text: draft, metadata, key: crypto.randomUUID() };
+    if (!intent.current || intent.current.text !== draft || intent.current.metadata !== metadata || intent.current.sourceRef !== sourceRef) {
+      intent.current = { text: draft, metadata, sourceRef, key: crypto.randomUUID() };
     }
     const idempotencyKey = intent.current.key;
     void run("write", async (signal) => {
-      const receipt = await client.add({ userId, text: draft, ...(attributes === undefined ? {} : { metadata: attributes }) },
-        { signal, idempotencyKey });
-      return client.get({ userId, id: receipt.id }, { signal });
+      const receipt = await client.add({ userId, text: draft,
+        ...(attributes === undefined ? {} : { metadata: attributes }),
+        ...(sourceRef === "" ? {} : { sourceRef }) }, { signal, idempotencyKey });
+      return readDetail(receipt.id, signal);
     }, (record) => {
       setDraft("");
       setMetadata("");
+      setSourceRef("");
       intent.current = undefined;
       setDetail(record);
       setEdit(record.text);
+      setRetainPrevious(false);
+      setHistory(undefined);
+      setStaleEdit(false);
       setConfirm(false);
       setFeedback("Memory saved.");
       reload();
@@ -252,27 +375,103 @@ function Workspace({ userId, onExpired, onWritePending }: {
 
   function update(event: FormEvent) {
     event.preventDefault();
-    if (!detail) return;
-    const id = detail.id;
-    void run("write", (signal) => client.update({ userId, id, patch: { text: edit } }, { signal }), (record) => {
+    if (!detail?.revision || staleEdit || active.current) return;
+    const { id, revision } = detail;
+    unselect(id);
+    setHistory(undefined);
+    void run("write", (signal) => client.update({ userId, id, patch: {
+      text: edit, ifRevision: revision, ...(retainPrevious ? { retainPrevious: true } : {}),
+    } }, { signal }), (record) => {
       setDetail(record);
-      setSelected((records) => records.map((item) => item.id === id ? record : item));
+      setRetainPrevious(false);
       setFeedback("Memory updated.");
       reload();
     });
   }
 
+  function reviewLatest() {
+    if (!detail || !staleEdit) return;
+    const { id, revision } = detail;
+    void run("read", (signal) => readDetail(id, signal), (record) => {
+      if (record.revision !== revision) setRetainPrevious(false);
+      setDetail(record);
+      setStaleEdit(false);
+      setHistory(undefined);
+      setFeedback("Latest memory loaded. Your edit draft is intact.");
+      reload();
+    });
+  }
+
+  function showPrevious() {
+    if (!detail?.revision || staleEdit || !client.previous) return;
+    const { id, revision } = detail;
+    const previous = client.previous.bind(client);
+    setHistory(undefined);
+    void run("read", (signal) => readCurrent(id, signal, () => previous({ userId, id }, { signal })), (result) => {
+      if (result.currentRevision !== revision) {
+        refuseChangedHistory(id);
+        return;
+      }
+      setHistory(result);
+    });
+  }
+
+  function refuseChangedHistory(id: string) {
+    unselect(id);
+    markEditorStale(id);
+    setNotice({ message: "This memory changed. Review the latest text before using its previous version." });
+  }
+
+  const displayedPrevious = detail?.revision && history?.currentRevision === detail.revision ? history.previous : undefined;
+  const canUsePreviousText = !!displayedPrevious && !!detail && !busy && !staleEdit && !confirm &&
+    edit === detail.text && displayedPrevious.text !== detail.text;
+
+  function usePreviousText() {
+    if (!canUsePreviousText || active.current || !detail?.revision || !displayedPrevious || !client.previous) return;
+    const { id, revision } = detail;
+    const previous = client.previous.bind(client);
+    editField.current?.focus();
+    setHistory(undefined);
+    void run("read", (signal) => readCurrent(id, signal, () => previous({ userId, id }, { signal })), (result) => {
+      if (result.currentRevision !== revision) {
+        refuseChangedHistory(id);
+        return;
+      }
+      if (result.previous?.revision !== displayedPrevious.revision || result.previous.text !== displayedPrevious.text) {
+        setNotice({ message: "The previous version is no longer available. Show it again before using its text." });
+        return;
+      }
+      setHistory(result);
+      setEdit(result.previous.text);
+      setRetainPrevious(false);
+      setFeedback("Previous text is in your draft. Save changes to update the memory.");
+    });
+  }
+
   function remove() {
-    if (!detail) return;
+    if (!detail || active.current) return;
     const id = detail.id;
+    unselect(id);
     void run("write", (signal) => client.delete({ userId, id }, { signal }), () => {
       setDetail(undefined);
+      setHistory(undefined);
+      setRetainPrevious(false);
+      setStaleEdit(false);
       setConfirm(false);
-      setSelected((records) => records.filter((item) => item.id !== id));
       setFeedback("Memory deleted.");
       reload();
     });
   }
+
+  function rejectMetadataLineBreak(event: ClipboardEvent<HTMLInputElement> | DragEvent<HTMLInputElement>) {
+    const transfer = "clipboardData" in event ? event.clipboardData : event.dataTransfer;
+    if (/[\r\n]/.test(transfer.getData("text/plain"))) {
+      event.preventDefault();
+      setMetadataLineBreak(true);
+    }
+  }
+
+  const detailSelected = selected.some((item) => item.id === detail?.id);
 
   return <>
     {feedback && <p className="feedback" role="status">{feedback}</p>}
@@ -281,12 +480,46 @@ function Workspace({ userId, onExpired, onWritePending }: {
       <div className="stack">
         <section className="panel" aria-labelledby="recall">
           <h2 id="recall">Recall memories</h2>
-          <form className="search" onSubmit={(event) => { event.preventDefault(); setTerm(query.trim()); setAttempt(attempt + 1); }}>
+          <form className="search" onSubmit={(event) => {
+            event.preventDefault();
+            if (filterMetadata && metadataLineBreak) return;
+            setSearch((prior) => ({
+              term: query.trim(), source: searchSource, date: searchDate,
+              metadata: filterMetadata ? { key: metadataKey, value: metadataValue } : null,
+              explain: explainSearch, attempt: prior.attempt + 1,
+            }));
+          }}>
             <label htmlFor="query">Search text</label>
-            <div className="inline"><input id="query" value={query} onChange={(event) => setQuery(event.target.value)} />
-              <button className="primary" type="submit">Search</button></div>
+            <input id="query" value={query} onChange={(event) => setQuery(event.target.value)} />
+            <label htmlFor="search-source">Search source reference (optional)</label>
+            <div className="inline">
+              <input id="search-source" value={searchSource} onChange={(event) => setSearchSource(event.target.value)} />
+              <button className="primary" type="submit" disabled={filterMetadata && metadataLineBreak}>Search</button>
+            </div>
+            <label htmlFor="search-date">Created on or after (UTC, optional)</label>
+            <input id="search-date" type="date" min="0001-01-01" max="9999-12-31" value={searchDate}
+              onChange={(event) => setSearchDate(event.target.value)} />
+            <label className="checkbox"><input type="checkbox" checked={filterMetadata}
+              onChange={(event) => { setFilterMetadata(event.target.checked); setMetadataLineBreak(false); }} />Match metadata text</label>
+            {filterMetadata && <>
+              <label htmlFor="metadata-key">Metadata key</label>
+              <input id="metadata-key" required value={metadataKey} onPaste={rejectMetadataLineBreak}
+                onDrop={rejectMetadataLineBreak} onChange={(event) => { setMetadataKey(event.target.value); setMetadataLineBreak(false); }} />
+              <label htmlFor="metadata-value">Metadata value (empty matches an empty string)</label>
+              <input id="metadata-value" value={metadataValue} onPaste={rejectMetadataLineBreak}
+                onDrop={rejectMetadataLineBreak} onChange={(event) => { setMetadataValue(event.target.value); setMetadataLineBreak(false); }} />
+              {metadataLineBreak && <p role="alert">Enter the metadata key and value on a single line.</p>}
+            </>}
+            <label className="checkbox"><input type="checkbox" checked={explainSearch}
+              onChange={(event) => setExplainSearch(event.target.checked)} />Explain matches</label>
           </form>
-          {term && <SearchResults key={`${term}:${attempt}:${revision}`} userId={userId} term={term} open={inspect} onExpired={onExpired} />}
+          {search.term && search.source && <p className="keyline">Source filter: {search.source}</p>}
+          {search.term && search.date && <p className="keyline">Creation filter: {search.date} UTC</p>}
+          {search.term && search.metadata && <p className="keyline">Metadata filter submitted</p>}
+          {search.term && <SearchResults key={`${search.attempt}:${revision}`} userId={userId} term={search.term}
+            explain={search.explain} {...(search.source === "" ? {} : { sourceRef: search.source })}
+            {...(search.date === "" ? {} : { createdFrom: `${search.date}T00:00:00.000Z` })}
+            {...(search.metadata === null ? {} : { metadataEquals: search.metadata })} open={inspect} onExpired={onExpired} />}
         </section>
         <section className="panel" aria-labelledby="stored">
           <div className="section-row"><h2 id="stored">Stored memories</h2><button className="quiet" onClick={reload}>Refresh memories</button></div>
@@ -299,16 +532,40 @@ function Workspace({ userId, onExpired, onWritePending }: {
         {detail && <section className="panel" aria-labelledby="details">
           <h2 id="details">Memory details</h2>
           <p className="record-text">{detail.text}</p><p className="keyline">Record ID <code>{detail.id}</code></p>
+          {detail.sourceRef !== undefined && <p className="keyline">Source reference at creation <code>{detail.sourceRef}</code></p>}
           {Object.keys(detail.metadata).length > 0 && <pre aria-label="Stored metadata">{JSON.stringify(detail.metadata, null, 2)}</pre>}
-          <label className="checkbox"><input type="checkbox" checked={selected.some((item) => item.id === detail.id)}
-            onChange={(event) => setSelected(event.target.checked ? [...selected, detail] : selected.filter((item) => item.id !== detail.id))} />
+          <label className="checkbox"><input type="checkbox" checked={detailSelected}
+            disabled={busy || !detail.revision || (!detailSelected && (staleEdit || selected.length >= contextLimit))}
+            onChange={(event) => event.target.checked ? select(detail) : unselect(detail.id)} />
             Include in context</label>
           <form onSubmit={update} className="edit">
             <label htmlFor="edit-text">Edit memory text</label>
-            <textarea id="edit-text" readOnly={busy} value={edit} required onChange={(event) => setEdit(event.target.value)} />
-            <div className="actions"><button type="submit" className="primary" disabled={busy}>Save changes</button>
+            <textarea id="edit-text" ref={editField} readOnly={busy} value={edit} required onChange={(event) => setEdit(event.target.value)} />
+            <label className="checkbox"><input type="checkbox" checked={retainPrevious} disabled={busy || !detail.revision}
+              onChange={(event) => setRetainPrevious(event.target.checked)} />Keep the current text and metadata as the previous version</label>
+            {!detail.revision && <p>Editing requires a service that returns revision tokens.</p>}
+            <div className="actions"><button type="submit" className="primary" disabled={busy || staleEdit || !detail.revision}>Save changes</button>
+              {staleEdit && <button type="button" className="quiet" disabled={busy} onClick={reviewLatest}>Review latest</button>}
               <button type="button" className="quiet danger" disabled={busy} onClick={() => setConfirm(true)}>Delete memory</button></div>
           </form>
+          <button type="button" className="quiet" disabled={busy || staleEdit || !detail.revision || !client.previous}
+            onClick={showPrevious}>Show previous version</button>
+          {history && <section aria-label="Previous version">
+            <h3>Previous version</h3>
+            {history.previous === null ? <p>No previous version retained.</p> : <>
+              <p className="previous-text">{history.previous.text}</p>
+              <p>Last updated <time dateTime={history.previous.updatedAt}>{history.previous.updatedAt}</time></p>
+              {Object.keys(history.previous.metadata).length > 0 &&
+                <pre aria-label="Previous metadata">{JSON.stringify(history.previous.metadata, null, 2)}</pre>}
+              {displayedPrevious && displayedPrevious.text !== detail.text && <>
+                <button type="button" className="quiet" disabled={!canUsePreviousText} onClick={usePreviousText}>
+                  Use previous text in draft
+                </button>
+                {edit !== detail.text && edit !== displayedPrevious.text &&
+                  <p>Save your draft or match the saved text before using previous text.</p>}
+              </>}
+            </>}
+          </section>}
           {confirm && <div className="confirm" role="group" aria-label="Confirm deletion">
             <p>Delete this memory from the current scope?</p>
             <div className="actions"><button className="danger action" disabled={busy} onClick={remove}>Confirm deletion</button>
@@ -322,6 +579,10 @@ function Workspace({ userId, onExpired, onWritePending }: {
           <form onSubmit={save}>
             <label htmlFor="memory-text">Memory text</label>
             <textarea id="memory-text" readOnly={busy} required rows={5} value={draft} onChange={(event) => setDraft(event.target.value)} />
+            <label htmlFor="memory-source">Source reference (optional)</label>
+            <input id="memory-source" readOnly={busy} maxLength={128} pattern="[A-Za-z0-9._~\-]+"
+              title="Use letters, numbers, periods, underscores, tildes or hyphens" value={sourceRef}
+              onChange={(event) => setSourceRef(event.target.value)} />
             <details><summary>Optional metadata</summary><label htmlFor="metadata">Metadata JSON</label>
               <textarea id="metadata" readOnly={busy} rows={3} value={metadata} onChange={(event) => setMetadata(event.target.value)} /></details>
             <div className="actions"><button className="primary" type="submit" disabled={busy}>Save memory</button>
@@ -330,8 +591,23 @@ function Workspace({ userId, onExpired, onWritePending }: {
         </section>
         <section className="panel context" aria-labelledby="context">
           <h2 id="context">Agent context preview</h2>
-          {selected.length === 0 ? <p className="empty">Select a stored memory to preview its context.</p> :
-            <ul>{selected.map((item) => <li key={item.id}><p>{item.text}</p><code>{item.id}</code></li>)}</ul>}
+          <p className="keyline">{selected.length} of {contextLimit} selected</p>
+          {selected.length === 0 ? <p className="empty">Select a stored memory to preview its context.</p> : <>
+            <ol aria-label="Selected memory IDs">{selected.map(({ id }) => <li key={id}>
+              <div className="section-row"><code>{id}</code>
+                <button className="quiet" type="button" disabled={busy}
+                  aria-label={`Remove ${id} from context`} onClick={() => unselect(id)}>Remove</button></div>
+            </li>)}</ol>
+            <button className="primary" type="button" disabled={busy} onClick={assembleContext}>Assemble context</button>
+          </>}
+          {assembling && <p role="status">Checking selected memories…</p>}
+          {contextNotice && <NoticeBox notice={contextNotice} />}
+          {contextPreview && <>
+            <h3>Assembled context</h3>
+            <ol aria-label="Assembled context">{contextPreview.map(({ id, text }) => <li key={id}>
+              <p className="record-text">{text}</p><code>{id}</code>
+            </li>)}</ol>
+          </>}
         </section>
       </div>
     </div>

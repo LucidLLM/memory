@@ -50,6 +50,21 @@ Use an ID from this run for the scoped get, patch and delete calls described in 
 
 Use `bash scripts/autodev-verify 1D` to build, install and stage the seven verified release archives. See [prerelease verification](releasing.md#prerelease-verification). For your own source-built service, follow the TypeScript and Python SDK guides above. Keep service URLs and bearer credentials in trusted configuration. Applications using the React kit keep the bearer key in their backend.
 
+## Install candidate packages
+
+In a new consumer directory, set `MEMORY_ARTIFACT_DIR` to the absolute path of the supplied package set. Compare its `SHA256SUMS` with the release handoff before installing. The commands below install the Node client and Python wheel. Package managers need access to the registries for third-party dependencies. Run the Python commands with Python 3.12 and the npm command with Node.js 24.
+
+```sh
+(cd "${MEMORY_ARTIFACT_DIR:?Set the artifact directory}" && sha256sum -c SHA256SUMS)
+npm install --ignore-scripts \
+  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-contracts-0.1.0-dev.13.tgz" \
+  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-0.1.0-dev.13.tgz"
+python3.12 -m venv .venv
+.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidnodes_memory-0.1.0.dev13-py3-none-any.whl"
+```
+
+To install from source, use the `.tar.gz` in a separate Python environment. The TypeScript and Python SDK guides show how to configure your local service URL and perform a scoped write and read.
+
 ## Verify and troubleshoot
 
 Use [testing](testing.md) for repeatable checks and [limitations](limitations.md) to diagnose failures. Use [operations](operations.md) for migration, network exposure, backup, restore and upgrades. Capture a request ID instead of copying raw response payloads or credentials into a bug report.

@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, quote_plus
 import httpx
 import pytest
 
-from lucidnodes_memory import AsyncMemoryClient, MemoryApiError, MemoryClient
+from lucidnodes_memory import AsyncMemoryClient, MemoryApiError, MemoryClient, SearchExplanation
 
 _FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/sdk-http.json").read_text())
 _KEY = "synthetic-bearer"
@@ -37,7 +37,17 @@ def check_request(request, vector):
     assert (json.loads(request.content) if request.content else None) == expected["body"]
 
 
-def check_result(which, result):
+def check_result(which, result, wire):
+    if which == "previous":
+        assert result.current_revision == wire["current_revision"]
+        if wire["previous"] is None:
+            assert result.previous is None
+        else:
+            assert result.previous.revision == wire["previous"]["revision"]
+            assert result.previous.text == wire["previous"]["text"]
+            assert result.previous.metadata == wire["previous"]["metadata"]
+            assert result.previous.updated_at.tzinfo is UTC
+            assert not hasattr(result.previous, "future")
     if which == "delete":
         assert result is None
     if which in ("health", "ready"):
@@ -53,8 +63,14 @@ def check_result(which, result):
         assert memory.metadata["MixedCase"]["__proto__"] is True
         assert memory.updated_at == memory.created_at
         assert not hasattr(memory, "futureField")
+        expected = wire["items"][0] if which in ("list", "search") else wire
+        assert memory.source_ref == expected.get("source_ref")
+        assert memory.revision == expected.get("revision")
     if which == "list":
         assert result.next_cursor is None
+    if which == "search":
+        explanation = wire.get("explanation")
+        assert result.explanation == (SearchExplanation(**explanation) if explanation else None)
 
 
 @pytest.mark.parametrize("vector", _FIXTURE["vectors"], ids=lambda vector: vector["call"])
@@ -66,13 +82,41 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
         return reply(**vector["response"])
 
     with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
-        check_result(vector["call"], getattr(client, vector["call"])(**vector["args"]))
+        check_result(vector["call"], getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
 
     async def exercise():
         async with AsyncMemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
-            check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]))
+            check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_invalid_search_cutoffs_never_reach_transport():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+
+    def handler(request):
+        raise AssertionError("Unexpected request.")
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for vector in contract["schemas"]:
+            if vector["schema"] == "Search" and not vector["valid"] and "created_from" in vector["input"]:
+                with pytest.raises(MemoryApiError) as caught:
+                    client.search(user_id=_USER, query="fact", created_from=vector["input"]["created_from"])
+                assert caught.value.kind == "validation"
+
+
+def test_invalid_metadata_filters_never_reach_transport():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+
+    def handler(request):
+        raise AssertionError("Unexpected request.")
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for vector in contract["schemas"]:
+            if vector["schema"] == "Search" and not vector["valid"] and "metadata_equals" in vector["input"]:
+                with pytest.raises(MemoryApiError) as caught:
+                    client.search(user_id=_USER, query="fact", metadata_equals=vector["input"]["metadata_equals"])
+                assert caught.value.kind == "validation"
 
 
 @pytest.mark.parametrize("vector", _FIXTURE["errors"], ids=lambda vector: str(vector["status"]))
@@ -96,6 +140,36 @@ def test_safe_error_envelopes(vector):
     assert len(calls) == 1
 
 
+def test_explained_search_fails_closed_on_malformed_and_unsupported_responses():
+    attempts = []
+    status = 200
+    payload = None
+
+    def handler(request):
+        args = json.loads(request.content)
+        attempts.append(args["explain"])
+        assert args["explain"] is True
+        return reply(status, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for invalid in (None, 1, "true", {}):
+            with pytest.raises(MemoryApiError) as caught:
+                client.search(user_id=_USER, query="fixture", source_ref="Notebook.Page-12", explain=invalid)
+            assert caught.value.kind == "validation"
+        assert attempts == []
+        for payload in _FIXTURE["invalid_search_explanations"].values():
+            with pytest.raises(MemoryApiError) as caught:
+                client.search(user_id=_USER, query="fixture", source_ref="Notebook.Page-12", explain=True)
+            assert caught.value.kind == "response" and caught.value.request_id == _ID
+        assert len(attempts) == len(_FIXTURE["invalid_search_explanations"])
+        status = 400
+        payload = {"error": {"code": "validation_error", "message": "Check the request fields.", "request_id": _ID}}
+        with pytest.raises(MemoryApiError) as caught:
+            client.search(user_id=_USER, query="fixture", source_ref="Notebook.Page-12", explain=True)
+        assert caught.value.status == 400 and caught.value.code == "validation_error" and not caught.value.retryable
+    assert len(attempts) == len(_FIXTURE["invalid_search_explanations"]) + 1
+
+
 def test_outbound_validation_and_generated_idempotency_keys():
     keys = []
     def handler(request):
@@ -110,6 +184,11 @@ def test_outbound_validation_and_generated_idempotency_keys():
             lambda: client.add(user_id=_USER, text="fact", metadata={"n": 9_007_199_254_740_992}),
             lambda: client.add(user_id=_USER, text="\ud800"),
             lambda: client.list(user_id=_USER, limit=True),
+            lambda: client.search(user_id=_USER, query="fact", source_ref=None),
+            lambda: client.search(user_id=_USER, query="fact", source_ref=""),
+            lambda: client.search(user_id=_USER, query="fact", source_ref="space "),
+            lambda: client.search(user_id=_USER, query="fact", source_ref="source/ref"),
+            lambda: client.search(user_id=_USER, query="fact", source_ref="x" * 129),
             lambda: client.update(user_id=_USER, id=_ID, patch={"text": None}),
             lambda: client.update(user_id=_USER, id=_ID, patch={}),
             lambda: client.get(user_id=_USER, id="../"),

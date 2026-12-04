@@ -201,7 +201,7 @@ wheels = [
 
 [[package]]
 name = "lucidnodes-memory"
-version = "0.1.0.dev0"
+version = "0.1.0.dev13"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

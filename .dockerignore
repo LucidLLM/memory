@@ -22,7 +22,7 @@
 !packages/core/src/*.ts
 !packages/server/src/*.ts
 !packages/server/migrations/
-!packages/server/migrations/001_memory.sql
+!packages/server/migrations/00[1234]_*.sql
 !services/
 !services/memory/
 !services/memory/package.json

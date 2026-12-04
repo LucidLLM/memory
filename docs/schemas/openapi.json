@@ -336,10 +336,10 @@
             "in": "query",
             "required": true,
             "schema": {
-              "x-maxUtf8Bytes": 256,
               "type": "string",
               "minLength": 1,
-              "maxLength": 256
+              "maxLength": 256,
+              "x-maxUtf8Bytes": 256
             }
           },
           {
@@ -347,10 +347,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "default": 20,
               "type": "integer",
               "minimum": 1,
-              "maximum": 100
+              "maximum": 100,
+              "default": 20
             }
           },
           {
@@ -630,10 +630,10 @@
             "in": "query",
             "required": true,
             "schema": {
-              "x-maxUtf8Bytes": 256,
               "type": "string",
               "minLength": 1,
-              "maxLength": 256
+              "maxLength": 256,
+              "x-maxUtf8Bytes": 256
             }
           }
         ],
@@ -771,10 +771,10 @@
             "in": "query",
             "required": true,
             "schema": {
-              "x-maxUtf8Bytes": 256,
               "type": "string",
               "minLength": 1,
-              "maxLength": 256
+              "maxLength": 256,
+              "x-maxUtf8Bytes": 256
             }
           }
         ],
@@ -845,6 +845,24 @@
           },
           "404": {
             "description": "Resource missing",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Memory revision conflict",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -958,10 +976,10 @@
             "in": "query",
             "required": true,
             "schema": {
-              "x-maxUtf8Bytes": 256,
               "type": "string",
               "minLength": 1,
-              "maxLength": 256
+              "maxLength": 256,
+              "x-maxUtf8Bytes": 256
             }
           }
         ],
@@ -1069,6 +1087,149 @@
           }
         }
       }
+    },
+    "/v1/memories/{id}/previous": {
+      "get": {
+        "operationId": "getPreviousMemory",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "x-maxUtf8Bytes": 256
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviousResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or pagination cursor",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource missing",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1077,22 +1238,28 @@
         "type": "object",
         "properties": {
           "user_id": {
-            "x-maxUtf8Bytes": 256,
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "x-maxUtf8Bytes": 256
           },
           "text": {
-            "x-maxUtf8Bytes": 32768,
             "type": "string",
             "minLength": 1,
-            "maxLength": 32768
+            "maxLength": 32768,
+            "x-maxUtf8Bytes": 32768
           },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
             "x-maxCanonicalUtf8Bytes": 16384,
             "x-maxDepth": 16
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])"
           }
         },
         "required": [
@@ -1105,22 +1272,67 @@
         "type": "object",
         "properties": {
           "user_id": {
-            "x-maxUtf8Bytes": 256,
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "x-maxUtf8Bytes": 256
           },
           "query": {
-            "x-maxUtf8Bytes": 1024,
             "type": "string",
             "minLength": 1,
-            "maxLength": 1024
+            "maxLength": 1024,
+            "x-maxUtf8Bytes": 1024
           },
           "limit": {
-            "default": 20,
             "type": "integer",
             "minimum": 1,
-            "maximum": 100
+            "maximum": 100,
+            "default": 20
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])"
+          },
+          "created_from": {
+            "type": "string",
+            "minLength": 24,
+            "maxLength": 24,
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+            "not": {
+              "pattern": "^0000"
+            },
+            "description": "Inclusive creation-time lower bound in UTC, with exactly three fractional digits and a year from 0001 to 9999."
+          },
+          "metadata_equals": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\u0000\\uD800-\\uDFFF]*(?![\\s\\S])",
+                "x-maxUtf8Bytes": 128,
+                "description": "Literal top-level metadata key."
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\u0000\\uD800-\\uDFFF]*(?![\\s\\S])",
+                "x-maxUtf8Bytes": 256,
+                "description": "Exact metadata string, including an empty string."
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "explain": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1130,38 +1342,73 @@
         "additionalProperties": false
       },
       "Patch": {
-        "minProperties": 1,
         "type": "object",
         "properties": {
           "text": {
-            "x-maxUtf8Bytes": 32768,
             "type": "string",
             "minLength": 1,
-            "maxLength": 32768
+            "maxLength": 32768,
+            "x-maxUtf8Bytes": 32768
           },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
             "x-maxCanonicalUtf8Bytes": 16384,
             "x-maxDepth": 16
+          },
+          "if_revision": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "retain_previous": {
+            "type": "boolean"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 1,
+        "anyOf": [
+          {
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "required": [
+              "metadata"
+            ]
+          }
+        ],
+        "if": {
+          "properties": {
+            "retain_previous": {
+              "const": true
+            }
+          },
+          "required": [
+            "retain_previous"
+          ]
+        },
+        "then": {
+          "required": [
+            "if_revision"
+          ]
+        }
       },
       "ListQuery": {
         "type": "object",
         "properties": {
           "user_id": {
-            "x-maxUtf8Bytes": 256,
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "x-maxUtf8Bytes": 256
           },
           "limit": {
-            "default": 20,
             "type": "integer",
             "minimum": 1,
-            "maximum": 100
+            "maximum": 100,
+            "default": 20
           },
           "cursor": {
             "type": "string",
@@ -1178,10 +1425,10 @@
         "type": "object",
         "properties": {
           "user_id": {
-            "x-maxUtf8Bytes": 256,
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "x-maxUtf8Bytes": 256
           }
         },
         "required": [
@@ -1261,22 +1508,33 @@
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$"
           },
           "user_id": {
-            "x-maxUtf8Bytes": 256,
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "x-maxUtf8Bytes": 256
           },
           "text": {
-            "x-maxUtf8Bytes": 32768,
             "type": "string",
             "minLength": 1,
-            "maxLength": 32768
+            "maxLength": 32768,
+            "x-maxUtf8Bytes": 32768
           },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
             "x-maxCanonicalUtf8Bytes": 16384,
             "x-maxDepth": 16
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "updated_at": {
             "type": "string",
@@ -1291,6 +1549,62 @@
           "text",
           "metadata",
           "updated_at"
+        ],
+        "additionalProperties": {}
+      },
+      "PreviousResult": {
+        "type": "object",
+        "properties": {
+          "current_revision": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32768,
+                    "x-maxUtf8Bytes": 32768
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "x-maxCanonicalUtf8Bytes": 16384,
+                    "x-maxDepth": 16
+                  },
+                  "updated_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "text",
+                  "metadata",
+                  "updated_at"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "current_revision",
+          "previous"
         ],
         "additionalProperties": {}
       },
@@ -1314,22 +1628,33 @@
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$"
                 },
                 "user_id": {
-                  "x-maxUtf8Bytes": 256,
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256
+                  "maxLength": 256,
+                  "x-maxUtf8Bytes": 256
                 },
                 "text": {
-                  "x-maxUtf8Bytes": 32768,
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 32768
+                  "maxLength": 32768,
+                  "x-maxUtf8Bytes": 32768
                 },
                 "metadata": {
                   "type": "object",
                   "additionalProperties": true,
                   "x-maxCanonicalUtf8Bytes": 16384,
                   "x-maxDepth": 16
+                },
+                "source_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                 },
                 "updated_at": {
                   "type": "string",
@@ -1367,6 +1692,28 @@
         ],
         "additionalProperties": {}
       },
+      "SearchExplanation": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "lexical"
+          },
+          "matched_on": {
+            "type": "string",
+            "const": "live_text"
+          },
+          "source_filter_applied": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "matched_on",
+          "source_filter_applied"
+        ],
+        "additionalProperties": false
+      },
       "SearchResult": {
         "type": "object",
         "properties": {
@@ -1387,22 +1734,33 @@
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$"
                 },
                 "user_id": {
-                  "x-maxUtf8Bytes": 256,
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256
+                  "maxLength": 256,
+                  "x-maxUtf8Bytes": 256
                 },
                 "text": {
-                  "x-maxUtf8Bytes": 32768,
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 32768
+                  "maxLength": 32768,
+                  "x-maxUtf8Bytes": 32768
                 },
                 "metadata": {
                   "type": "object",
                   "additionalProperties": true,
                   "x-maxCanonicalUtf8Bytes": 16384,
                   "x-maxDepth": 16
+                },
+                "source_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])"
+                },
+                "revision": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                 },
                 "updated_at": {
                   "type": "string",
@@ -1420,6 +1778,28 @@
               ],
               "additionalProperties": {}
             }
+          },
+          "explanation": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "const": "lexical"
+              },
+              "matched_on": {
+                "type": "string",
+                "const": "live_text"
+              },
+              "source_filter_applied": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "mode",
+              "matched_on",
+              "source_filter_applied"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -1434,20 +1814,21 @@
             "type": "object",
             "properties": {
               "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80,
                 "x-knownCodes": [
                   "validation_error",
                   "invalid_cursor",
                   "unauthenticated",
                   "not_found",
                   "idempotency_conflict",
+                  "revision_conflict",
                   "payload_too_large",
                   "unsupported_media_type",
                   "internal_error",
                   "unavailable"
-                ],
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
+                ]
               },
               "message": {
                 "type": "string",

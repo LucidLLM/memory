@@ -25,6 +25,8 @@ An operator should be able to inspect what was stored, why the system returned i
 
 Evaluate semantic recall and ranking with reproducible datasets, reported quality metrics, latency percentiles, index freshness and estimated provider costs. Split comparisons by retrieval mode and workload. Keep deterministic, provider-free acceptance as a baseline. Report hosted and local model results only after separately running each. These checks are the basis for claims about speed and cost.
 
+The [E08 lexical evaluation](testing.md#e08-lexical-retrieval-evaluation) provides the first synthetic provider-free baseline, with ordered match checks and separately reported expected-empty and paraphrase cases.
+
 ## Delivery order
 
 1. Prove the installable service and both SDKs in a real developer integration.

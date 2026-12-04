@@ -17,7 +17,7 @@ const api = await load("docs/schemas/openapi.json");
 
 test("generated OpenAPI validates and describes every runtime operation", async () => {
   await SwaggerParser.validate(structuredClone(api));
-  assert.equal(Object.values(api.paths).reduce((total, path) => total + Object.keys(path).length, 0), 8);
+  assert.equal(Object.values(api.paths).reduce((total, path) => total + Object.keys(path).length, 0), 9);
   for (const op of operations) {
     const route = api.paths[op.path][op.method];
     assert.equal(route.operationId, op.id);
@@ -34,6 +34,11 @@ test("generated OpenAPI validates and describes every runtime operation", async 
 test("shared vectors agree with runtime and generated JSON schemas", () => {
   const ajv = new Ajv2020({ strictSchema: false });
   addFormats(ajv);
+  const utf8 = new TextEncoder();
+  ajv.addKeyword({
+    keyword: "x-maxUtf8Bytes", type: "string", schemaType: "number",
+    validate: (maximum, value) => utf8.encode(value).length <= maximum,
+  });
   for (const vector of fixtures.schemas) {
     assert.equal(schemas[vector.schema].safeParse(vector.input).success, vector.valid, JSON.stringify(vector));
     if (!vector.runtimeOnly) {

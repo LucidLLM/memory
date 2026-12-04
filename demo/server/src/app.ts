@@ -28,6 +28,7 @@ const messages: Record<string, string> = {
   csrf_rejected: "Reload the page before trying again.",
   scope_mismatch: "The requested user differs from the current demo session.",
   validation_error: "Check the request fields.",
+  revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is no longer valid.",
   unavailable: "The Memory service is unavailable.",
   not_found: "This record is unavailable in the current scope.",
@@ -120,6 +121,8 @@ function wire(item: Memory, userId: string) {
   return {
     id: item.id, user_id: item.userId, created_at: item.createdAt, updated_at: item.updatedAt,
     text: item.text, metadata: item.metadata,
+    ...(item.sourceRef === undefined ? {} : { source_ref: item.sourceRef }),
+    ...(item.revision === undefined ? {} : { revision: item.revision }),
   };
 }
 
@@ -273,7 +276,8 @@ export function createDemoApp(options: DemoOptions) {
           const idempotencyKey = validate(schemas.IdempotencyKey, tokens[0]);
           const data = validate(schemas.Add, withScope(await readProtectedJson(request, response, session), session));
           const receipt = await options.client.add({ userId, text: data.text,
-            ...(data.metadata === undefined ? {} : { metadata: data.metadata }) }, { idempotencyKey });
+            ...(data.metadata === undefined ? {} : { metadata: data.metadata }),
+            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }) }, { idempotencyKey });
           response.status(201).json({ id: receipt.id, created_at: receipt.createdAt });
           return;
         }
@@ -287,9 +291,38 @@ export function createDemoApp(options: DemoOptions) {
         }
         case "searchMemories": {
           const data = validate(schemas.Search, withScope(await readProtectedJson(request, response, session), session));
-          const result = await options.client.search({ userId, query: data.query,
-            ...(data.limit === undefined ? {} : { limit: data.limit }) });
-          response.json({ items: result.items.map((item) => wire(item, userId)) });
+          const result = await options.client.search({
+            userId, query: data.query,
+            ...(data.limit === undefined ? {} : { limit: data.limit }),
+            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }),
+            ...(data.created_from === undefined ? {} : { createdFrom: data.created_from }),
+            ...(data.metadata_equals === undefined ? {} : { metadataEquals: data.metadata_equals }),
+            ...(data.explain === true ? { explain: true } : {}),
+          });
+          const items = result.items.map((item) => wire(item, userId));
+          if (data.explain !== true) {
+            response.json({ items });
+            return;
+          }
+          const explanation = schemas.SearchExplanation.safeParse({
+            mode: result.explanation?.mode,
+            matched_on: result.explanation?.matchedOn,
+            source_filter_applied: result.explanation?.sourceFilterApplied,
+          });
+          if (!explanation.success || explanation.data.source_filter_applied !== (data.source_ref !== undefined)) {
+            throw new MemoryApiError("response");
+          }
+          response.json({ items, explanation: explanation.data });
+          return;
+        }
+        case "getPreviousMemory": {
+          validate(schemas.UserQuery, withScope(query(request), session));
+          const { id } = validate(schemas.IdPath, request.params);
+          if (!options.client.previous) throw new HostError(503, "unavailable");
+          const { currentRevision, previous } = await options.client.previous({ id, userId });
+          response.json({ current_revision: currentRevision, previous: previous === null ? null : {
+            revision: previous.revision, text: previous.text, metadata: previous.metadata, updated_at: previous.updatedAt,
+          } });
           return;
         }
         case "getMemory":
@@ -305,6 +338,8 @@ export function createDemoApp(options: DemoOptions) {
             const patch = {
               ...(data.text === undefined ? {} : { text: data.text }),
               ...(data.metadata === undefined ? {} : { metadata: data.metadata }),
+              ...(data.if_revision === undefined ? {} : { ifRevision: data.if_revision }),
+              ...(data.retain_previous === undefined ? {} : { retainPrevious: data.retain_previous }),
             };
             response.json(wire(await options.client.update({ userId, id, patch }), userId));
           } else {

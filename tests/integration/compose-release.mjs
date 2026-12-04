@@ -32,7 +32,11 @@ const sqlClient = ["exec", "-T", "db", "psql", "-X", "--username=postgres", "--d
 const fixtures = {
   user: "fixture-owner", otherUser: "fixture-other", active: "restoreactive",
   deleted: "restoredeleted", activeKey: "fixture-replay-active", deletedKey: "fixture-replay-deleted",
+  activeBefore: "beforeactive", activeRef: "Compose.Active-01", deletedRef: "Compose.Deleted-02",
 };
+const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql"];
+const ledgerChecksums = migrationFiles.map((file) =>
+  createHash("sha256").update(readFileSync(`packages/server/migrations/${file}`)).digest("hex"));
 const endpoint = "/v1/memories";
 const report = (message) => console.log(`Phase 1D verified: ${message}.`);
 
@@ -113,10 +117,11 @@ async function waitFor(url, path, expected) {
 
 const byId = (id, user = fixtures.user) => `${endpoint}/${id}?user_id=${user}`;
 const add = (url, replay, text) => request(url, endpoint, 201, {
-  method: "POST", replay, body: { user_id: fixtures.user, text, metadata: { fixture: true } },
+  method: "POST", replay, body: { user_id: fixtures.user, text, metadata: { fixture: true, "Restored.Label": "" },
+    source_ref: replay === fixtures.activeKey ? fixtures.activeRef : fixtures.deletedRef },
 });
-const search = (url, query) => request(url, endpoint + "/search", 200, {
-  method: "POST", body: { user_id: fixtures.user, query },
+const search = (url, query, source_ref, explain, created_from, metadata_equals) => request(url, endpoint + "/search", 200, {
+  method: "POST", body: { user_id: fixtures.user, query, source_ref, explain, created_from, metadata_equals },
 });
 
 function assertRuntimePrivileges(project) {
@@ -133,24 +138,57 @@ function assertRuntimePrivileges(project) {
 
 function assertDatabaseState(project, records) {
   assert.equal(sql(project, `
-    SELECT count(*) = 1 AND min(version) = 1 FROM lucid_memory.schema_migrations;
+    SELECT array_agg(version ORDER BY version) = ARRAY[1,2,3,4] AND
+      array_agg(checksum ORDER BY version) = ARRAY['${ledgerChecksums.join("','")}']
+      FROM lucid_memory.schema_migrations;
+    SELECT count(*) = 1 FROM lucid_memory.memories
+     WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}' AND id = '${records.active.id}'
+       AND deleted_at IS NULL AND source_ref = '${fixtures.activeRef}' AND edit_revision = '${records.revision}'
+       AND previous_revision = '${records.previous.revision}' AND previous_text = '${fixtures.activeBefore}';
     SELECT count(*) = 1 FROM lucid_memory.memories
      WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}' AND id = '${records.deleted.id}'
-       AND deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND search_vector IS NULL;
+       AND deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND search_vector IS NULL AND source_ref IS NULL AND edit_revision IS NULL
+       AND previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL AND previous_updated_at IS NULL;
     SELECT count(*) = 2 FROM lucid_memory.add_receipts
      WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}'
        AND memory_id IN ('${records.active.id}', '${records.deleted.id}');
-  `), "t\nt\nt", "Schema ledger, content-free tombstone and both receipts remain.");
+  `), "t\nt\nt\nt", "Schema ledger, active reference, content-free tombstone and both receipts remain.");
 }
 
 async function assertLiveState(url, records) {
-  assert.equal((await request(url, byId(records.active.id), 200)).id, records.active.id);
+  const active = await request(url, byId(records.active.id), 200);
+  assert.equal(active.id, records.active.id);
+  assert.equal(active.source_ref, fixtures.activeRef);
+  assert.equal(active.created_at, records.active.created_at);
+  const nextMillisecond = new Date(Date.parse(active.created_at) + 1).toISOString();
+  assert.deepEqual((await search(url, fixtures.active, fixtures.activeRef, undefined, active.created_at)).items.map(({ id }) => id),
+    [records.active.id]);
+  assert.deepEqual((await search(url, fixtures.active, fixtures.activeRef, undefined, nextMillisecond)).items, []);
+  assert.deepEqual((await search(url, fixtures.deleted, fixtures.deletedRef, undefined, records.deleted.created_at)).items, []);
+  const exactMetadata = { key: "Restored.Label", value: "" };
+  assert.deepEqual((await search(url, fixtures.active, fixtures.activeRef, undefined, active.created_at, exactMetadata))
+    .items.map(({ id }) => id), [records.active.id]);
+  assert.deepEqual((await search(url, fixtures.active, fixtures.activeRef, undefined, active.created_at, { key: "fixture", value: "true" })).items, []);
+  assert.deepEqual((await search(url, fixtures.deleted, fixtures.deletedRef, undefined, undefined, exactMetadata)).items, []);
+  assert.equal(active.revision, records.revision);
+  const historyPath = (id) => `${endpoint}/${id}/previous?user_id=${fixtures.user}`;
+  assert.deepEqual(await request(url, historyPath(records.active.id), 200),
+    { current_revision: records.revision, previous: records.previous });
+  await request(url, historyPath(records.deleted.id), 404);
+  assert.deepEqual((await search(url, fixtures.activeBefore)).items, []);
+  const stale = await request(url, byId(records.active.id), 409, {
+    method: "PATCH", body: { text: "stale retained-volume draft", if_revision: records.active.id },
+  });
+  assert.equal(stale.error.code, "revision_conflict");
   await request(url, byId(records.active.id, fixtures.otherUser), 404);
   await request(url, byId(records.active.id), 401, { userKey: random() });
   await request(url, byId(records.deleted.id), 404);
   assert.deepEqual((await search(url, fixtures.active)).items.map((item) => item.id), [records.active.id]);
   assert.deepEqual((await search(url, fixtures.deleted)).items, []);
-  assert.deepEqual(await add(url, fixtures.activeKey, fixtures.active), records.active);
+  assert.deepEqual((await search(url, fixtures.active, fixtures.activeRef)).items.map((item) => item.id), [records.active.id]);
+  assert.deepEqual((await search(url, fixtures.active, fixtures.activeRef.toLowerCase())).items, []);
+  assert.deepEqual((await search(url, fixtures.deleted, fixtures.deletedRef)).items, []);
+  assert.deepEqual(await add(url, fixtures.activeKey, fixtures.activeBefore), records.active);
   assert.deepEqual(await add(url, fixtures.deletedKey, fixtures.deleted), records.deleted);
   await request(url, byId(records.deleted.id), 204, { method: "DELETE" });
   await request(url, byId(records.deleted.id), 404);
@@ -242,10 +280,23 @@ try {
   await waitFor(url, "/ready", 200);
   report("explicit repeat migration preserved ledger and scoped runtime grants enabled readiness");
 
-  const active = await add(url, fixtures.activeKey, fixtures.active);
+  const active = await add(url, fixtures.activeKey, fixtures.activeBefore);
   const deleted = await add(url, fixtures.deletedKey, fixtures.deleted);
   for (const record of [active, deleted]) assert.match(record.id, /^[a-f0-9-]{36}$/);
-  const records = { active, deleted };
+  const revise = (base, record, revision, text, retain = false) =>
+    request(base, byId(record.id), 200, { method: "PATCH",
+      body: { text, if_revision: revision, ...(retain ? { retain_previous: true } : {}) },
+    });
+  const activeRecord = await request(url, byId(active.id), 200);
+  const deletedRecord = await request(url, byId(deleted.id), 200);
+  const editedActive = await revise(url, active, activeRecord.revision, fixtures.active, true);
+  const editedDeleted = await revise(url, deleted, deletedRecord.revision, fixtures.deleted, true);
+  assert.match(editedActive.revision, /^[a-f0-9-]{36}$/);
+  assert.notEqual(editedActive.revision, activeRecord.revision);
+  assert.notEqual(editedDeleted.revision, deletedRecord.revision);
+  const records = { active, deleted, revision: editedActive.revision, previous: {
+    revision: activeRecord.revision, text: activeRecord.text, metadata: activeRecord.metadata, updated_at: activeRecord.updated_at,
+  } };
   await request(url, byId(deleted.id), 204, { method: "DELETE" });
   assertDatabaseState(baseName, records);
 
@@ -289,6 +340,24 @@ try {
   assertDatabaseState(restored, records);
   await assertLiveState(url, records);
   report(`isolated restore from checksum ${digest} verified in ${((Date.now() - restoreStarted) / 1000).toFixed(1)} seconds; original remained available`);
+  console.log("E01 verified: isolated Compose restore preserved the live reference and scrubbed tombstone with original replay.");
+  const originalUpdate = await revise(url, active, records.revision, fixtures.active);
+  const restoredUpdate = await revise(restoreUrl, active, records.revision, fixtures.active);
+  assert.notEqual(restoredUpdate.revision, originalUpdate.revision);
+  const divergent = await request(restoreUrl, byId(active.id), 409, {
+    method: "PATCH", body: { text: "stale other branch draft", if_revision: originalUpdate.revision },
+  });
+  assert.equal(divergent.error.code, "revision_conflict");
+  console.log("E02 verified: Compose restore retained the edit token and scrubbed tombstone and rejected stale tokens.");
+  console.log("E03 verified: Compose restore preserved a live predecessor and an empty history for the deleted record.");
+  console.log("E04 verified: Compose restore returned only live lexical matches for the exact source.");
+  const plain = await search(restoreUrl, fixtures.active, fixtures.activeRef);
+  const descriptor = { mode: "lexical", matched_on: "live_text", source_filter_applied: true };
+  assert.deepEqual(await search(restoreUrl, fixtures.active, fixtures.activeRef, true), { items: plain.items, explanation: descriptor });
+  assert.deepEqual(await search(restoreUrl, fixtures.deleted, fixtures.deletedRef, true), { items: [], explanation: descriptor });
+  console.log("E06 verified: Compose restore preserved lexical explanation semantics for live and deleted records.");
+  console.log("E09 verified: Compose restore preserved the inclusive persisted creation boundary and excluded deleted rows.");
+  console.log("E11 verified: Compose restore preserved exact metadata string equality and excluded typed alternatives and deleted rows.");
 } finally {
   const cleanupErrors = [];
   for (const project of [...owned].reverse()) {

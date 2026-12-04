@@ -2,9 +2,9 @@
   "format": 1,
   "tool": "scripts/dependency-notices.py (Python 3.12)",
   "inputs": {
-    "package-lock.json": "af8ac084c9cc5333f685a987a5b5495cd600fe8bae964a92d0bdb63003dc3f95",
-    "packages/python/uv.lock": "39a8761d53f3186c8e10eba33f307ea3d83db6199a541105bdf8d7c03cbf4fb6",
-    "packages/python/pyproject.toml": "10c854167b66f5486245a7b87c0d707190690a546c19b01faa2deb7a313f67cc"
+    "package-lock.json": "f8cd42f043b33c2f2aea9d085212d563a7bd62d242ed43e24b526593a3aa9b03",
+    "packages/python/uv.lock": "cf19112fa69cfd80c0c49cb9a88c76d463c0e3073d70ff907197bfdc35b50e09",
+    "packages/python/pyproject.toml": "1128e652c8937152232bda8ada4f010cc238f5b3e7323566061a6e03ad3cbf7f"
   },
   "packages": [
     {
@@ -2046,9 +2046,9 @@
       "ecosystem": "npm",
       "location": "node_modules/ajv",
       "name": "ajv",
-      "version": "8.17.1",
-      "url": "https://registry.npmjs.org/ajv/-/ajv-8.17.1.tgz",
-      "hash": "sha512-B/gBuNg5SiMTrPkC+A2+cW0RszwxYmn6VYxB/inlBStS5nx6xHIt/ehKRhIMhqusl7a8LjQoZnjCs5vhwxOQ1g==",
+      "version": "8.20.0",
+      "url": "https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz",
+      "hash": "sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==",
       "license": "MIT",
       "flags": {
         "dev": true
@@ -4469,9 +4469,9 @@
       "ecosystem": "npm",
       "location": "node_modules/vite",
       "name": "vite",
-      "version": "6.4.4",
-      "url": "https://registry.npmjs.org/vite/-/vite-6.4.4.tgz",
-      "hash": "sha512-xGjU/SyjeNyb0E4KxXBvYz/1C+3JXuujvf2hXNOtnlcE+58o5ajd9N2/n2VhkiJvpCP2qQasnUpx5PXNeI+p1Q==",
+      "version": "6.4.6",
+      "url": "https://registry.npmjs.org/vite/-/vite-6.4.6.tgz",
+      "hash": "sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==",
       "license": "MIT",
       "flags": {
         "dev": true
@@ -4512,9 +4512,9 @@
       "ecosystem": "npm",
       "location": "node_modules/zod",
       "name": "zod",
-      "version": "4.1.13",
-      "url": "https://registry.npmjs.org/zod/-/zod-4.1.13.tgz",
-      "hash": "sha512-AvvthqfqrAhNH9dnfmrfKzX5upOdjUVJYFqNSlkmGf64gRaTzlPwz99IHYnVs28qYAybvAlBV+H7pn0saFY4Ig==",
+      "version": "4.6.7",
+      "url": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
+      "hash": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==",
       "license": "MIT",
       "flags": {},
       "scopes": [

@@ -38,4 +38,34 @@ Use `show RECORD_ID` to display text and metadata deliberately. If a write needs
 
 Optionally write with the [plain TypeScript integration](../plain/README.md) and read the same record in Python, then do the reverse. Reuse the same test workspace and user mapping with explicit IDs. This is the quickest visible proof that the languages use one protocol and one database.
 
-The example should provide focused terminal commands and useful exit codes. Print IDs and sanitized SDK errors, with memory bodies printed only on an explicit display operation. Keep dependency installation instructions in the example and SDK guides in agreement.
+## Export live memories
+
+Set the same operator-approved workspace credential and exact `MEMORY_USER_ID` used for the other commands. On Linux, choose a new absolute path in an existing private directory you own. Keep the directory outside the checkout on an operator-controlled filesystem with hard-link and sync support.
+
+```sh
+export_dir=$(mktemp -d /tmp/lucid-memory-export.XXXXXXXX)
+uv run --project packages/python --locked python examples/python/memory_example.py export --output "$export_dir/memory-v1.json"
+```
+
+The command reads one ordered page of up to 100 live memories. It succeeds for an empty scope and refuses to create a file if the service reports another page. This captures one scoped read. Concurrent changes can make the copy obsolete after the read.
+
+The UTF-8 JSON object has `format: "lucid-memory-export"`, `version: 1`, `user_id` and `items`. Each item includes `id`, `text`, `metadata`, `created_at` and `updated_at` in UTC with milliseconds. A supplied `source_ref` is included when present. The file omits revision guards, prior versions, tombstones, receipts, credentials and cursors. Treat the file as private customer data, including any sensitive values already stored in text or metadata.
+
+A successful command prints only an exported count. The command writes and syncs a private file, then publishes it with mode `0600` to a name that must be unused. Existing destinations and symlinks are preserved. Use an owner-only directory such as mode `0700`, with no symlinks along the destination path. On `export_scope_too_large`, choose an authorized user scope within the limit. On `export_private_destination_required`, choose a private existing directory. If `export_cleanup_failed` or `export_commit_uncertain` appears, inspect the destination before retrying because the complete file may already exist. Keep the directory and its ancestors stable during export. If the directory moves before writing, the command reports `export_destination_changed`. If it moves during publication, check the original directory for a complete private file. After a forced termination, inspect any `.lucid-memory-export-*.tmp` files in the private directory and remove abandoned files once you have confirmed no export still owns them. Choose a fresh name for any retry. An export is a separate operator-owned copy. Reconcile it with later deletion and expiry requirements.
+
+## Verify a saved export offline
+
+On Linux, use Python 3.12 with the example source. Supply the saved file's absolute path and the exact user ID you expected the exporter to select.
+
+```sh
+python3.12 -I examples/python/memory_example.py verify-export \
+  --input "$export_dir/memory-v1.json" --expected-user-id "your-expected-user-id"
+```
+
+The verifier needs the standard library. It reads a regular file you own in an owner-only directory. Use an owner-only file mode such as `0600` and real directories along the path. Keep the file and directory stable while it runs. The reader accepts at most 32 MiB of UTF-8 JSON and 100 records, including an empty export. It checks the v1 field and metadata limits, UTC millisecond timestamps, descending creation and ID order, and that IDs are distinct. It compares the declared user ID exactly, including case. A successful result contains `version` and `verified`, the record count. The input contents and permissions stay intact.
+
+Use the original private path on `export_private_input_required`. On `export_input_unreadable` or `export_input_changed`, verify access and the file's identity before retrying. On `export_input_too_large`, locate the original bounded export. On `export_scope_mismatch`, check the chosen file and expected ID. On `export_invalid_format` or `export_unsupported_version`, check the export source and format version. Failures emit one fixed code on stderr.
+
+Treat a successful result as a structural preflight. Check provenance and any subsequent import authorization separately. A validated export remains a private operator-owned file.
+
+The example provides focused terminal commands and useful exit codes. Print IDs and sanitized SDK errors, with memory bodies printed only on an explicit display operation. Keep dependency installation instructions in the example and SDK guides in agreement.

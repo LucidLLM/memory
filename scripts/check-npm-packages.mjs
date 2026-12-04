@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 
@@ -14,6 +14,7 @@ const packageModules = {
   client: ["browser", "client", "transport", "types"],
   react: [],
 };
+const migrations = readdirSync("packages/server/migrations").sort().map((file) => `dist/migrations/${file}`);
 for (const name of workspaces) {
   const workspace = `packages/${name}`;
   const args = ["pack", "--ignore-scripts", "--json", "--workspace", workspace, "--pack-destination", scratch];
@@ -21,7 +22,7 @@ for (const name of workspaces) {
   const [archive] = JSON.parse(execFileSync("npm", args, { encoding: "utf8" }));
   const expected = ["README.md", "package.json", "dist/LICENSE", "dist/THIRD_PARTY_NOTICES.txt", "dist/index.js", "dist/index.d.ts"];
   for (const module of packageModules[name]) expected.push(`dist/${module}.js`, `dist/${module}.d.ts`);
-  if (name === "server") expected.push("dist/migrations/001_memory.sql");
+  if (name === "server") expected.push(...migrations);
   assert.deepEqual(archive.files.map((file) => file.path).sort(), expected.sort(), workspace);
   console.log(`Packed and inspected ${archive.filename}.`);
   archives.push(join(scratch, archive.filename));
@@ -56,9 +57,10 @@ for (const name of workspaces) {
   assert.deepEqual(readFileSync(join(consumer, `node_modules/@lucidnodes/${publicName}/dist/THIRD_PARTY_NOTICES.txt`)),
     readFileSync(join("notices", `${name}.txt`)));
 }
-const migration = "dist/migrations/001_memory.sql";
-assert.deepEqual(readFileSync(join(consumer, "node_modules/@lucidnodes/memory-server", migration)),
-  readFileSync(join("packages/server", migration)));
+for (const migration of migrations) {
+  assert.deepEqual(readFileSync(join(consumer, "node_modules/@lucidnodes/memory-server", migration)),
+    readFileSync(join("packages/server", migration)));
+}
 console.log("Clean npm consumer loaded all six exports and resolved their declarations.");
 
 const plain = join(scratch, "npm-plain-consumer");
