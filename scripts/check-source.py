@@ -139,6 +139,8 @@ def main():
             raise SystemExit(f"Unsafe or missing source path: {name}. Inspect Git status and the source allowlist.")
     if (ROOT / "LICENSE").read_bytes() != (ROOT / "packages/python/LICENSE").read_bytes():
         raise SystemExit("The Python distribution license differs from the repository license.")
+    if (ROOT / "NOTICE").read_bytes() != (ROOT / "packages/python/NOTICE").read_bytes():
+        raise SystemExit("The Python distribution NOTICE differs from the repository NOTICE.")
 
     if args.mode == "docs":
         check_docs(paths)

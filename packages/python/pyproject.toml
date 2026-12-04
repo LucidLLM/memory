@@ -9,7 +9,7 @@ description = "Python HTTP SDK for LucidLLM Memory by Lucid Nodes"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]
 dependencies = ["httpx==0.28.1"]
 
 [dependency-groups]

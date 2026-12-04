@@ -30,7 +30,7 @@ for (const name of workspaces) {
   assert.equal(archive.version, manifest.version, workspace);
   assert.match(archive.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
   packedIdentity.set(name, { manifest, integrity: archive.integrity });
-  const expected = ["README.md", "package.json", "dist/LICENSE", "dist/THIRD_PARTY_NOTICES.txt", "dist/index.js", "dist/index.d.ts"];
+  const expected = ["README.md", "package.json", "dist/LICENSE", "dist/NOTICE", "dist/THIRD_PARTY_NOTICES.txt", "dist/index.js", "dist/index.d.ts"];
   for (const module of packageModules[name]) expected.push(`dist/${module}.js`, `dist/${module}.d.ts`);
   if (name === "server") expected.push(...migrations);
   assert.deepEqual(archive.files.map((file) => file.path).sort(), expected.sort(), workspace);
@@ -66,6 +66,7 @@ const installedLock = JSON.parse(readFileSync(join(consumer, "package-lock.json"
 const publicFields = ["name", "version", "description", "license", "type", "engines", "exports", "dependencies",
   "peerDependencies", "repository", "homepage", "bugs"];
 const license = readFileSync("LICENSE");
+const projectNotice = readFileSync("NOTICE");
 for (const name of workspaces) {
   const { manifest, integrity } = packedIdentity.get(name);
   const installedPath = `node_modules/${manifest.name}`;
@@ -76,6 +77,7 @@ for (const name of workspaces) {
     assert.deepEqual(installed[field], manifest[field], `${manifest.name} packed metadata field ${field}`);
   }
   assert.deepEqual(readFileSync(join(installedDir, "dist/LICENSE")), license, `${manifest.name} license bytes`);
+  assert.deepEqual(readFileSync(join(installedDir, "dist/NOTICE")), projectNotice, `${manifest.name} project NOTICE bytes`);
   assert.deepEqual(readFileSync(join(installedDir, "dist/THIRD_PARTY_NOTICES.txt")), readFileSync(join("notices", `${name}.txt`)));
 }
 console.log("Installed npm metadata, archive integrity, license and notice bytes verified.");

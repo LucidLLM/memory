@@ -27,6 +27,7 @@ wheel, sdist = map(Path, sys.argv[1:])
 project = Path("packages/python")
 notices = (project / "THIRD_PARTY_NOTICES.txt").read_bytes()
 license_bytes = Path("LICENSE").read_bytes()
+project_notice = Path("NOTICE").read_bytes()
 project_metadata = tomllib.loads((project / "pyproject.toml").read_text())["project"]
 version = project_metadata["version"]
 archive_root = f"lucidnodes_memory-{version}"
@@ -46,12 +47,16 @@ with ZipFile(wheel) as archive:
     names = [member.filename for member in archive.infolist() if not member.is_dir()]
     metadata = f"{archive_root}.dist-info/"
     expected = {f"lucidnodes_memory/{name}" for name in module} | {
-        f"{metadata}{name}" for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "licenses/THIRD_PARTY_NOTICES.txt")
+        f"{metadata}{name}" for name in (
+            "METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "licenses/NOTICE", "licenses/THIRD_PARTY_NOTICES.txt",
+        )
     }
     require_inventory(names, expected, expected)
     require_metadata(archive.read(f"{metadata}METADATA"), expected_metadata, "wheel")
     if archive.read(f"{metadata}licenses/LICENSE") != license_bytes:
         raise SystemExit("Python wheel license bytes differ from the repository license.")
+    if archive.read(f"{metadata}licenses/NOTICE") != project_notice:
+        raise SystemExit("Python wheel NOTICE differs from the repository NOTICE.")
     if archive.read(f"{metadata}licenses/THIRD_PARTY_NOTICES.txt") != notices:
         raise SystemExit("Python wheel notice bytes differ from the source inventory.")
 
@@ -67,12 +72,14 @@ with tarfile.open(sdist, "r:gz") as archive:
                 raise SystemExit("Python source distribution has an unsafe path.")
             names.append(PurePosixPath(*path.parts[1:]).as_posix())
     expected = {f"src/lucidnodes_memory/{name}" for name in module} | {
-        "LICENSE", "README.md", "PKG-INFO", "pyproject.toml", "THIRD_PARTY_NOTICES.txt",
+        "LICENSE", "NOTICE", "README.md", "PKG-INFO", "pyproject.toml", "THIRD_PARTY_NOTICES.txt",
     }
     require_inventory(names, expected, expected | {"uv.lock", "tests/test_scaffold.py", "tests/test_sdk.py", ".python-version"})
     require_metadata(archive.extractfile(f"{archive_root}/PKG-INFO").read(), expected_metadata, "sdist")
     if archive.extractfile(f"{archive_root}/LICENSE").read() != license_bytes:
         raise SystemExit("Python source license bytes differ from the repository license.")
+    if archive.extractfile(f"{archive_root}/NOTICE").read() != project_notice:
+        raise SystemExit("Python source NOTICE differs from the repository NOTICE.")
     if archive.extractfile(f"{archive_root}/THIRD_PARTY_NOTICES.txt").read() != notices:
         raise SystemExit("Python source notice bytes differ from the source inventory.")
 

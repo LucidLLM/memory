@@ -37,7 +37,7 @@ WORKDIR /app
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /usr/local/LICENSE /usr/local/LICENSE
 COPY --from=build /runtime/ ./
-COPY --chmod=0444 LICENSE notices/memory-service.txt ./
+COPY --chmod=0444 LICENSE NOTICE notices/memory-service.txt ./
 RUN dpkg-query -W > /usr/local/share/memory-os-packages.tsv && test -s /usr/local/LICENSE
 ENV NODE_ENV=production
 USER node

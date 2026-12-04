@@ -536,6 +536,13 @@ async function verifyRelease() {
   assert.equal(noticeSum.split(" ")[0], createHash("sha256").update(readFileSync("notices/memory-service.txt")).digest("hex"));
   report(`locked service image ${imageId}, non-root ${nodeVersion}, ${osPackages} OS package records with copyright files, ${expectedPackages.length} locked npm dependencies and matching notices`);
 
+  const projectNotice = docker(["run", "--rm", "--network=none", "--entrypoint=sh", imageId, "-ec", [
+    "test -f /app/NOTICE", "test ! -L /app/NOTICE",
+    'test "$(stat -c "%u:%g:%a" /app/NOTICE)" = 0:0:444', "cat /app/NOTICE",
+  ].join(" && ")], { binary: true });
+  assert.deepEqual(projectNotice, readFileSync("NOTICE"), "Memory service image must contain the exact project NOTICE.");
+  report(`service image ${imageId} contains the exact project NOTICE at /app/NOTICE`);
+
   const postgresVersion = startDatabase(baseName);
   applySqlFile(baseName, "bootstrap.sql");
   applySqlFile(baseName, "bootstrap.sql", 3);

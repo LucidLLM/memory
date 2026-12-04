@@ -21,6 +21,7 @@ for (const workspace of [...publicWorkspaces, ...privateWorkspaces]) {
 }
 for (const workspace of publicWorkspaces) {
   copyFileSync("LICENSE", `${workspace}/dist/LICENSE`);
+  copyFileSync("NOTICE", `${workspace}/dist/NOTICE`);
   copyFileSync(`notices/${workspace.split("/").at(-1)}.txt`, `${workspace}/dist/THIRD_PARTY_NOTICES.txt`);
 }
 
