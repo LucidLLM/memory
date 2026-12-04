@@ -1,0 +1,27 @@
+# Limits and troubleshooting
+
+See [testing](testing.md) for the checks supported by this snapshot.
+
+## First release boundaries
+
+- Explicit text writes bring the caller's selected facts. Model extraction, semantic ranking, profile computation and graph projection enter later under versioned contracts.
+- Keyword search is bounded by tokenization and exact lexical matches. Use known tokens to validate the local installation. See [the API](api.md) for ordering and search limits.
+- The initial service exposes one bootstrap workspace credential. The trusted caller and the application session enforce their own user authorization. Multi-project keys, RBAC and SSO are later capabilities.
+- Deletion removes active Memory content. Operational data retention includes transaction logs, backup copies and identifier-bearing receipts or tombstones.
+- Updates are last committed write wins until a revision precondition is introduced. Expose write uncertainty and preserve the same key on add replay.
+- The starter defines an independent API and independent package names. Integrations using a different API need an explicit compatibility or migration adapter when available.
+
+## Diagnose failures
+
+| Observation | Check |
+| --- | --- |
+| Connection refused on the service endpoint | Confirm process, port and bind. Use the service logs and the loopback default documented in [getting started](getting-started.md). |
+| Liveness passes and readiness fails | Verify database network and role, migration state and compatible schema. See [operations](operations.md). |
+| Browser reports session failure | Check host session cookies, frontend origin and proxy route. Keep the Memory bearer on the backend. |
+| SDK reports `401` | Verify key selection and server configuration privately. Capture the request ID for log correlation. |
+| Scoped record returns `404` | Verify the user's scope, identifier and deletion state from authorized context. |
+| Search returns an empty list | Verify the user, query tokens, existing record and text. Empty results are a valid successful response. |
+| Create retry reports key conflict | Reconcile against the original request and exact user scope. Use the same key and payload for a replay. |
+| Python and TypeScript results disagree | Reproduce with the matching public SDK and [parity fixtures](../tests/fixtures/contracts/README.md), then check the service response version. |
+
+Record the exact configuration class, package version, revision and bounded error code in acceptance reports. Treat a passing fixture run, database-backed check, live browser run and provider-backed acceptance as distinct evidence.

@@ -1,0 +1,58 @@
+x-memory-image: &memory-image
+  image: ${COMPOSE_PROJECT_NAME:-lucid-memory}-service:local
+  build:
+    context: .
+    dockerfile: ops/Memory.Dockerfile
+
+services:
+  db:
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    environment:
+      POSTGRES_DB: memory
+      POSTGRES_PASSWORD: ${MEMORY_POSTGRES_PASSWORD:?Set a private PostgreSQL bootstrap password}
+      MEMORY_MIGRATION_PASSWORD: ${MEMORY_MIGRATION_PASSWORD:?Set a private migration password}
+      MEMORY_RUNTIME_PASSWORD: ${MEMORY_RUNTIME_PASSWORD:?Set a private runtime password}
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, memory]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - memory-data:/var/lib/postgresql/data
+
+  migrate:
+    <<: *memory-image
+    profiles: [maintenance]
+    command: [migrate]
+    environment:
+      MEMORY_DATABASE_URL: postgresql://memory_migrator:${MEMORY_MIGRATION_PASSWORD}@db:5432/memory
+    depends_on:
+      db:
+        condition: service_healthy
+
+  service:
+    <<: *memory-image
+    command: [start]
+    environment:
+      MEMORY_DATABASE_URL: postgresql://memory_runtime:${MEMORY_RUNTIME_PASSWORD}@db:5432/memory
+      MEMORY_API_KEY: ${MEMORY_API_KEY:?Set a private scoped API bearer}
+      MEMORY_CURSOR_SECRET: ${MEMORY_CURSOR_SECRET:?Set a separate private cursor secret}
+      MEMORY_WORKSPACE_ID: ${MEMORY_WORKSPACE_ID:-local-memory}
+      MEMORY_HOST: 0.0.0.0
+      MEMORY_PORT: "8787"
+    ports:
+      - target: 8787
+        published: "${MEMORY_PUBLISHED_PORT:-8787}"
+        host_ip: 127.0.0.1
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, --input-type=module, -e, "const r = await fetch('http://127.0.0.1:8787/ready', {signal: AbortSignal.timeout(2500)}); if (!r.ok) process.exit(1)"]
+      interval: 2s
+      timeout: 4s
+      retries: 20
+    stop_grace_period: 10s
+
+volumes:
+  memory-data:

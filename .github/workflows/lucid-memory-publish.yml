@@ -1,0 +1,53 @@
+name: Lucid Memory prerelease publishing
+
+on:
+  workflow_run:
+    workflows: [Lucid Memory campaign verification]
+    types: [completed]
+    branches: [automation/lucid-memory-subscription]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    name: Publish the verified candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: lucid-memory-publish-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out the trusted control files
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the source run and locate its artifact
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/lucid-memory-release.py select-run
+      - name: Download the packages from the exact verified run
+        if: steps.candidate.outputs.publish == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ steps.candidate.outputs.artifact }}
+          run-id: ${{ steps.candidate.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/lucid-memory-release
+          digest-mismatch: error
+      - name: Verify checksums, then create or finish the prerelease
+        if: steps.candidate.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LUCID_PHASE: ${{ steps.candidate.outputs.phase }}
+          LUCID_SOURCE_SHA: ${{ steps.candidate.outputs.sha }}
+          LUCID_SOURCE_RUN: ${{ steps.candidate.outputs.run_id }}
+        run: python3 .github/scripts/lucid-memory-release.py publish "$RUNNER_TEMP/lucid-memory-release"

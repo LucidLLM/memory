@@ -1,0 +1,4 @@
+# Preserve upstream notice whitespace verbatim in generated text.
+notices/*.txt -whitespace
+notices/THIRD_PARTY_NOTICES.md -whitespace
+packages/python/THIRD_PARTY_NOTICES.txt -whitespace

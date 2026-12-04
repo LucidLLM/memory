@@ -1,0 +1,49 @@
+# Third-party dependency notices
+
+Lockfile digests (SHA-256)
+- package-lock.json  af8ac084c9cc5333f685a987a5b5495cd600fe8bae964a92d0bdb63003dc3f95
+- packages/python/uv.lock  39a8761d53f3186c8e10eba33f307ea3d83db6199a541105bdf8d7c03cbf4fb6
+- packages/python/pyproject.toml  10c854167b66f5486245a7b87c0d707190690a546c19b01faa2deb7a313f67cc
+
+## Locked dependencies
+
+### zod 4.1.13 (npm)
+
+Source: https://registry.npmjs.org/zod/-/zod-4.1.13.tgz
+
+Integrity: sha512-AvvthqfqrAhNH9dnfmrfKzX5upOdjUVJYFqNSlkmGf64gRaTzlPwz99IHYnVs28qYAybvAlBV+H7pn0saFY4Ig==
+
+Declared terms: "MIT"
+
+Scope: packages/client, packages/contracts, packages/core, packages/react, packages/server, services/memory
+
+- package/LICENSE (SHA-256 3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8)
+
+## Upstream license and notice texts
+
+### SHA-256 3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8
+
+~~~~text
+MIT License
+
+Copyright (c) 2025 Colin McDonnell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+~~~~

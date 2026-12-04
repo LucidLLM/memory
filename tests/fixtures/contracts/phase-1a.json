@@ -1,0 +1,19 @@
+{
+  "schemas": [
+    {"schema":"Add","valid":true,"input":{"user_id":"Fixture-A","text":"  Café 日本語  ","metadata":{"mixedCaseKey":[1,true,null]}}},
+    {"schema":"Add","valid":false,"input":{"user_id":"Fixture-A","text":"fact","workspace_id":"wrong"}},
+    {"schema":"Add","valid":false,"input":{"user_id":"Fixture-A","text":"fact","metadata":null}},
+    {"schema":"Add","valid":false,"input":{"user_id":"Fixture-A","text":"fact","metadata":{"count":9007199254740992}},"runtimeOnly":true},
+    {"schema":"Add","valid":false,"input":{"user_id":"Fixture-A","text":"\ud800"},"runtimeOnly":true},
+    {"schema":"Add","valid":false,"input":{"user_id":"Fixture-A","text":"fact","metadata":{"key":"\u0000"}},"runtimeOnly":true},
+    {"schema":"Patch","valid":false,"input":{}},
+    {"schema":"Patch","valid":false,"input":{"text":null}},
+    {"schema":"Patch","valid":true,"input":{"metadata":{}}},
+    {"schema":"ListQuery","valid":false,"input":{"user_id":"Fixture-A","limit":0}},
+    {"schema":"ListQuery","valid":true,"input":{"user_id":"Fixture-A","limit":100}},
+    {"schema":"Search","valid":false,"input":{"user_id":"Fixture-A","query":"   "},"runtimeOnly":true},
+    {"schema":"IdempotencyKey","valid":false,"input":"contains space"},
+    {"schema":"Receipt","valid":true,"input":{"id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf","created_at":"2026-01-02T03:04:05.678Z","future_additive_field":true}},
+    {"schema":"Error","valid":true,"input":{"error":{"code":"compatible_new_code","message":"A safe message.","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}}}
+  ]
+}

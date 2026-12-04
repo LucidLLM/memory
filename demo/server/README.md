@@ -1,0 +1,47 @@
+# Demo host backend
+
+Run this Express host with `npm run demo:dev:server` after building. It uses the public TypeScript client to reach the separate Memory service. See [workspace verification](../../docs/development.md#install-and-build).
+
+The proposed Express workspace owns demo session identity and the dashboard-facing route adapter. It runs as a separate process and imports the public TypeScript client from `@lucidnodes/memory`. The service under `services/memory` owns memory persistence and authorization. This Markdown scaffold defines the host integration for Phase 1.
+
+Follow [demo setup](../../docs/demo.md) for installation and walkthrough. Use the [TypeScript SDK guide](../../docs/sdk-typescript.md) and the [API reference](../../docs/api.md) when implementing this adapter.
+
+## Dependency and request boundary
+
+Use the root npm lockfile, Node 24, TypeScript 5.9.3 in ESM mode and Express 4.22.3. Resolve sibling packages through their public exports. Supply a server-only API key to the TypeScript client and configure the service URL at host startup. The host borrows the SDK transport, timeout, error and response contracts for service calls.
+
+The host binds to loopback for local use. The [demo configuration](../../docs/demo.md#install-and-configure) uses `DEMO_MEMORY_BASE_URL`, `DEMO_MEMORY_API_KEY`, `DEMO_PORT` and `DEMO_FRONTEND_ORIGIN`. The browser uses the same-origin path `/api/memory` behind a Vite dev proxy or production-style reverse proxy. Configure exact frontend origins where applicable. Validate the request origin for browser mutations and document the CSRF protections used by the browser transport. Keep session cookies scoped to this host with an explicit SameSite policy. Set the Secure flag when serving over HTTPS.
+
+| Host route | Host action |
+| --- | --- |
+| `GET /api/demo/health` | Return safe host readiness and downstream service state |
+| `GET /api/demo/session` | Return the current display alias and session state |
+| `POST /api/demo/session` | Resolve a fixture alias to a server-owned identity and issue a new session |
+| `DELETE /api/demo/session` | Invalidate the current session and clear its cookie |
+| `POST /api/memory/v1/memories` | Resolve scope and call add through the TypeScript client |
+| `GET /api/memory/v1/memories` | Resolve scope and call list through the TypeScript client |
+| `POST /api/memory/v1/memories/search` | Resolve scope and call search through the TypeScript client |
+| `GET /api/memory/v1/memories/{id}` | Resolve scope and call get through the TypeScript client |
+| `PATCH /api/memory/v1/memories/{id}` | Resolve scope and call update through the TypeScript client |
+| `DELETE /api/memory/v1/memories/{id}` | Resolve scope and call delete through the TypeScript client |
+
+The host paths are demo integration routes. Keep the public Memory service routes as specified in the [API reference](../../docs/api.md). A host status request can call the SDK's health and ready methods without granting access to memory operations.
+
+## Session and transport rules
+
+- Map a small, fixed set of synthetic identities to stable internal user IDs. **Mira** and **Riley** suffice for the acceptance walkthrough. Treat this alias selector as a local demonstration of how a real host maps authenticated users.
+- The host issues a 30-minute opaque HttpOnly cookie scoped to `/api`, with SameSite Strict and Secure on HTTPS. It rotates the session and CSRF token when switching users. A host restart may expire these local sessions while the Memory service retains scoped data.
+- Resolve user scope from the active session at every API ingress. If the browser sends an expected user scope, compare it with the active session and reject a mismatch. Derive the downstream `user_id` from the session in every SDK call.
+- Resolve workspace from host-owned credentials. Reject browser-supplied workspace overrides and keep the upstream base URL a server-owned configuration value.
+- Allowlist routes and methods. Validate input, request size and path parameters with shared contracts where possible. Preserve the incoming create idempotency key when delegating through the SDK. Forward only supported request metadata. Map documented statuses and error codes into the browser transport contract.
+- Handle a downstream timeout, unavailable service or malformed response with the SDK's documented typed error. Return a safe retry or reconciliation instruction to the browser where applicable. A repeated mutation must preserve any idempotency key required by the public API.
+- Log method, route template, status, duration and correlation identifier as permitted by the service logging rules. Keep bearer tokens, session cookies, private connection settings and memory bodies out of logs and error responses.
+
+## Acceptance
+
+- One checkout can build and start the host using the public server-side SDK entry alone. A package-boundary test rejects private runtime and persistence imports.
+- An unauthenticated browser cannot use a memory route. A tampered or stale session cannot resolve to an identity. Repeated session switching preserves correct identity.
+- A browser request claiming Riley's identity within a Mira session is rejected. Mira cannot fetch, modify or delete a Riley record by guessing its ID.
+- The BFF transmits the service's stable failure code and request identifier through the allowed response path. Neither the response nor error logs contain upstream credentials or private stack traces.
+- A readiness check observes upstream unavailability without echoing the private URL or credential. Restoring the service allows a read without cycling the browser.
+- Host process restart followed by a fresh session resolves the same identity and brings back the same records from the retained database.

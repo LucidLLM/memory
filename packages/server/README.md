@@ -1,0 +1,28 @@
+# @lucidnodes/memory-server
+
+The package exports `createMemoryApp`, `migrate` and `databaseStatus`. Pass the app an operator-owned PostgreSQL pool, trusted workspace principals and a separate cursor secret. The `serverState` scaffold export remains available. See [workspace verification](../../docs/development.md#install-and-build).
+
+Embeddable TypeScript server library for hosting the Memory v1 HTTP service. The first-party standalone host composes it from `services/memory`. The dashboard BFF connects through the public [HTTP client](../client/README.md) so it exercises the same boundary as customer applications.
+
+## Owns
+
+- The memory router factory and validated v1 routes. Use Express 4.22.3. Export the router through a documented ESM package-root entry with types.
+- Request ID handling, bounded parsing, credential verification and trusted workspace context, with uniform structured errors at the HTTP boundary.
+- PostgreSQL 16 persistence through pg 8.20.0, explicit versioned database migration entry points, service config checks, and operational readiness checks.
+- Transactional adapters for domain operations, composite workspace and user scope, expiry policies where documented, and translation of storage results to domain outcomes.
+- An explicit construction/close lifecycle appropriate for embedding in an existing host.
+
+Depend on [contracts](../contracts/README.md) and [core](../core/README.md). Keep framework and PostgreSQL dependencies in this package. Let the host configure secrets, logging, binding, proxy policy and shutdown. Library import leaves ports, database and process state untouched. Run migrations through a separate operator action before accepting requests. Expose safe startup failure behavior for mismatched schema versions and unrecoverable configuration.
+
+## Host integration sequence
+
+1. Supply validated service configuration, trusted credential resolution, and an explicit PostgreSQL pool or connection configuration.
+2. Apply the documented migrations with the administrative command and confirm the schema.
+3. Construct the service, mount its Express router, and expose liveness and readiness at the documented host paths. Keep route configuration coherent with the public SDK base URL.
+4. Stop accepting traffic, drain bounded work and close owned resources on host shutdown. Injected pools remain the responsibility of the host unless ownership was transferred explicitly.
+
+## Verification and packaging
+
+Exercise the public mount point on a real local PostgreSQL database using the host supported by the starter. Verify scope isolation including the same resource ID attempted with another user or credential, duplicate writes racing concurrently, repeated add after deletion, and readiness when storage is unavailable. Test stable mapping of errors across contract validation, domain operations, and persistence failures.
+
+Pack the documented ESM runtime entry with TypeScript declarations, runnable integration reference paths in repo docs, and license/notice material. Verify what the package actually exports in an isolated consumer. See the [HTTP contract](../../docs/api.md).

@@ -1,0 +1,39 @@
+"""Run from a clean consumer using the installed artifact and its metadata."""
+
+from importlib.metadata import distribution
+from pathlib import Path
+import socket
+import sys
+import threading
+
+attempts = 0
+
+
+def forbid_side_effect(*_args, **_kwargs):
+    global attempts
+    attempts += 1
+    raise AssertionError("Public import attempted to start networking or a thread.")
+
+
+socket.socket.connect = forbid_side_effect
+socket.create_connection = forbid_side_effect
+threading.Thread.start = forbid_side_effect
+
+import lucidnodes_memory
+
+assert attempts == 0
+assert set(lucidnodes_memory.__all__) == {
+    "AsyncMemoryClient", "FailureKind", "Json", "JsonObject", "Memory", "MemoryApiError",
+    "MemoryClient", "Page", "Patch", "Receipt", "SearchResult", "Status", "scaffold_state",
+}
+assert callable(lucidnodes_memory.MemoryClient) and callable(lucidnodes_memory.AsyncMemoryClient)
+assert distribution("httpx").version == "0.28.1"
+assert Path(sys.modules["httpx"].__file__).is_relative_to(Path(sys.prefix))
+assert lucidnodes_memory.scaffold_state == "scaffold"
+module_path = Path(lucidnodes_memory.__file__)
+assert module_path.is_relative_to(Path(sys.prefix))
+assert module_path.with_name("py.typed").is_file()
+metadata = distribution("lucidnodes-memory").metadata
+assert metadata["Version"] == "0.1.0.dev0"
+assert metadata["Requires-Python"] == ">=3.12"
+assert metadata["License-Expression"] == "Apache-2.0"

@@ -1,0 +1,31 @@
+name: Lucid Memory browser verification
+
+on:
+  pull_request:
+  push:
+    branches: [automation/lucid-memory-subscription]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - run: bash scripts/autodev-verify 1C
+      - run: git diff --exit-code && git diff --cached --exit-code && test -z "$(git status --porcelain)"

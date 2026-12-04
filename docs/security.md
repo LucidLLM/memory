@@ -1,0 +1,48 @@
+# Security and data boundaries
+
+This guide defines Phase 1 requirements for implementation and acceptance. The default target is local or private self-hosting. The operator controls the process, its credentials, PostgreSQL, deployment network and any optional outbound integrations.
+
+## Authentication and authorization
+
+| Boundary | Trusted source | Enforcement |
+| --- | --- | --- |
+| Service principal | Server-side verification of `Authorization: Bearer …` | Establish the workspace context before any storage or data work |
+| Workspace | Validated credential's configured workspace | Apply the trusted workspace to every query, mutation, cursor and receipt |
+| End-user memory scope | Explicit `user_id` in the HTTP contract, selected by the authorized caller | Validate and apply alongside workspace for every operation, including lookup by opaque memory ID |
+| Browser end user | The host application's session and trusted identity mapping | Derive the permitted `user_id` on the BFF and inject a service credential server-side |
+| Database administration | Operator permissions and explicit database target | Limit migration and runtime principals to necessary privileges |
+
+A workspace API key grants the holder access across permitted user scopes in that workspace. The integration host must authenticate its end users, map them to the correct `user_id` and prevent user selectors from overriding that mapping. The first bootstrap configures a single workspace and credential. Keep the scope enforcement intact even on a one-workspace installation so future configuration and database fixtures cannot accidentally widen access.
+
+Authenticate each protected request before selecting records. Accept the workspace only from the verified credential. Treat any workspace field supplied by a caller as an invalid request field when the body contract excludes it. Scope repository methods by trusted workspace and validated user. Apply both constraints inside PostgreSQL queries before returning records, rankings, metadata or counts. Missing and out-of-scope record IDs use the same response. Unknown, malformed or revoked credentials produce a generic authentication response without returning credential material. Scope idempotency receipts, cursor validation and tombstone lookup identically to the underlying operations.
+
+## Validation and transport
+
+- Enforce exact schemas at the Express edge for body, path, query and supported mutation headers. Bound body bytes, field lengths, list limits, filter counts and metadata before expensive work. Reject unexpected fields where the contract is closed. Return safe contract errors without raw submitted input, SQL diagnostics or stack traces.
+- Validate outgoing contract responses in tests and reject malformed upstream envelopes in both SDKs. Preserve permitted additive fields according to the API compatibility rules. Keep SQL parameterized. Pass only reviewed identifiers and bounded inputs to database helpers. Preserve scope predicates during query refactors and schema changes.
+- Treat memory content and metadata as user data when rendering or reusing it. Render as text through the frontend and leave action or prompt policy to the host. The default service stores and retrieves explicit text without making model calls.
+- Issue opaque API keys from a cryptographically secure random source with enough entropy for bearer use. Verify using an appropriate secret comparison and keep raw credentials out of database records, logs and browser-accessible configuration. Plan for rotation and revocation before any external deployment. Use a separate secret for cursor integrity.
+- Treat cursor signatures as tamper checks. Bind cursors to the workspace, user and normalized list or search parameters defined by the API. If cursors are merely encoded and signed, their embedded fields remain readable. Include only the minimal non-content position fields.
+- Default to local loopback or a private container network. Use HTTPS for network-exposed traffic. Keep CORS closed until a documented browser integration needs specific origins. Terminate TLS at a controlled endpoint and configure Express proxy trust for the actual proxy path. [Express transport security](https://expressjs.com/en/advanced/best-practice-security/) and [proxy trust](https://expressjs.com/en/guide/behind-proxies/).
+- Keep client base URLs explicit. Restrict redirects that can send authorization to a different origin and verify TLS for external endpoints. A same-origin demo route uses the BFF's fixed upstream configuration rather than a client-supplied proxy target.
+
+## Secrets, logs and data lifecycle
+
+Copy configuration names into checked-in templates with synthetic or empty placeholder values. Inject actual database credentials, service API keys and cursor secrets into only the processes that need them. The demo frontend receives no service credential in JavaScript, Vite public environment values, HTML, browser requests or browser storage. Keep credentials out of examples, Git, package contents, images, diagnostic exports, URLs, exception text and development screenshots. Remove any accidental secret exposure at its source and rotate the affected credential.
+
+Log structured operational fields such as timestamp, route template, bounded request ID, status, safe error code and duration. Omit Authorization, cookies, raw request URLs containing user identifiers, provider credentials, database DSNs, idempotency keys, memory text, search queries, and unreviewed error body details. Scrub proxy and database statement logs too. Keep telemetry local by default. Validate the offline path in an environment with no external egress after dependencies and images are available.
+
+Use storage encryption and backup access controls appropriate to the deployment. A confirmed deletion clears memory text and metadata from live storage and search and preserves the minimal tombstone within the scoped system. An existing creation receipt may retain `id` and `created_at` so replay is safe and does not restore data. Backup retention, restoration and deletion reconciliation remain operator responsibilities. Review [self-host operations](operations.md) for restore acceptance and retention documentation.
+
+## Acceptance before wider exposure
+
+| Verification | Evidence |
+| --- | --- |
+| Authentication rejection and workspace derivation | Missing and invalid keys return the uniform safe response; request fields cannot select the workspace |
+| User and workspace isolation | At least two workspaces and two users in database fixtures; all reads, lists, searches, mutations, cursors and receipts remain scoped |
+| Runtime input and output bounds | Direct HTTP and SDK tests exercise missing, unexpected, malformed and oversized inputs and verify safe error mapping |
+| Durable replay and deletion | Same request replays; changed canonical request under the same key conflicts; concurrent same-key calls converge; delete clears text and live search; receipt replay leaves deletion intact |
+| Credential containment | Browser bundle, network and storage inspections; test logs and artifacts examined for injected sentinel secrets |
+| Private defaults and failure handling | Loopback or private binding, no provider calls, clean errors when database or migration compatibility is unavailable, and database restart recovery |
+
+Use the project reporting instructions in [SECURITY.md](../SECURITY.md) to report suspected vulnerabilities. Use only synthetic input and test systems you are authorized to access when collecting verification evidence.

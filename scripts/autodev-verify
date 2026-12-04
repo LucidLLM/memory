@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+run() {
+  local recovery=$1
+  local result
+  shift
+  printf '+'
+  printf ' %q' "$@"
+  printf '\n'
+  if env -i PATH="$PATH" HOME="$workspace/home" LANG=C.UTF-8 CI=1 \
+    NPM_CONFIG_USERCONFIG=/dev/null NPM_CONFIG_GLOBALCONFIG="$workspace/home/global.npmrc" \
+    NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ NPM_CONFIG_UPDATE_NOTIFIER=false \
+    UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy "$@"; then
+    printf 'PASS (exit 0)\n'
+  else
+    result=$?
+    printf 'FAIL (exit %s). %s\n' "$result" "$recovery" >&2
+    exit "$result"
+  fi
+}
+
+if [[ $# -ne 1 ]]; then
+  printf 'Usage: bash scripts/autodev-verify PHASE\n' >&2
+  exit 2
+fi
+case $1 in
+  0|1A|1B|1C|1D) phase=$1 ;;
+  E0[1-9]|E1[0-2])
+    printf 'FAIL (exit 3). Phase %s has no implemented acceptance suite. Run phase 1D for the implemented workspace, service, SDK, browser and operational release gates.\n' "$1" >&2
+    exit 3 ;;
+  *)
+    printf 'FAIL (exit 2). Supply 0, 1A–1D, or E01–E12.\n' >&2
+    exit 2 ;;
+esac
+if [[ ! -f package.json || ! -f scripts/autodev-verify || ! -f package-lock.json ]]; then
+  printf 'FAIL (exit 2). Run bash scripts/autodev-verify 0 from the repository root.\n' >&2
+  exit 2
+fi
+
+checkout=$(pwd -P)
+configured_browser=${CHROME_BIN:-}
+workspace=$(mktemp -d /tmp/lucid-memory-verify.XXXXXXXX)
+trap 'rm -rf -- "$workspace"' EXIT
+mkdir "$workspace/home" "$workspace/artifacts"
+touch "$workspace/home/global.npmrc"
+release='Preserve unknown outputs and inspect the reported archive entry before retrying.'
+if [[ "$phase" == "1D" ]]; then
+  run "$release" python3.12 -I scripts/release-artifacts.py prepare "$checkout"
+fi
+run 'Inspect source status and the distribution rules before retrying.' \
+  python3.12 -I scripts/check-source.py snapshot "$workspace/source"
+cd "$workspace/source"
+artifact_dir="$workspace/artifacts"
+toolchain='Use Node.js 24, Python 3.12 and uv as described in docs/development.md.'
+dependencies='Check public registry connectivity and reconcile the manifest with its committed lockfile.'
+build='Fix the first compiler or test error. Retry the requested phase from the repository root.'
+packaging='Inspect artifact allowlists, build dependencies, and public exports before retrying.'
+checks='Fix the reported link or source inventory entry and rerun the verifier.'
+
+run "$toolchain" node --version
+run "$toolchain" node --input-type=module -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
+run "$toolchain" npm --version
+run "$toolchain" python3.12 --version
+run "$toolchain" uv --version
+run "$checks" python3.12 -I scripts/check-source.py distribution
+run "$dependencies" npm ci --include=dev --ignore-scripts --no-audit --no-fund
+run "$build" npm run build
+run "$build" bash -o pipefail -c 'npm test | tee "$1"' _ "$artifact_dir/node-tests.tap"
+run "$build" python3.12 scripts/check-test-report.py node "$artifact_dir/node-tests.tap"
+run "$checks" npm run check:contracts
+run "$checks" npm run check:docs
+run "$checks" npm run check:distribution
+run "$checks" npm run check:notices
+run "$packaging" node scripts/check-npm-packages.mjs "$artifact_dir"
+
+project=packages/python
+venv="$PWD/$project/.venv"
+run "$dependencies" uv sync --project "$project" --python 3.12 --locked
+run "$build" uv run --project "$project" --locked pytest -c "$project/pyproject.toml" "$project/tests" \
+  --junitxml="$artifact_dir/python-tests.xml" --cov=lucidnodes_memory --cov-branch \
+  --cov-report=term-missing --cov-report=json:"$artifact_dir/python-coverage.json"
+run "$build" python3.12 scripts/check-test-report.py python \
+  "$artifact_dir/python-tests.xml" "$artifact_dir/python-coverage.json"
+run "$packaging" uv build --project "$project" --python "$venv/bin/python" --no-build-isolation --offline --out-dir "$artifact_dir"
+run "$packaging" python3.12 scripts/check-python-packages.py \
+  "$artifact_dir/lucidnodes_memory-0.1.0.dev0-py3-none-any.whl" "$artifact_dir/lucidnodes_memory-0.1.0.dev0.tar.gz"
+
+runtime_lock="$artifact_dir/python-runtime.txt"
+run "$packaging" uv export --project "$project" --locked --no-dev --no-emit-project --no-annotate --no-header \
+  --format requirements.txt --output-file "$runtime_lock"
+printf '%s\n' 'uv_build==0.9.18' > "$artifact_dir/python-build.txt"
+for consumer in python-consumer python-sdist-consumer; do
+  target="$artifact_dir/$consumer"
+  run "$packaging" uv venv --python 3.12 "$target"
+  consumer_python="$target/bin/python"
+  run "$packaging" uv pip sync --python "$consumer_python" --require-hashes "$runtime_lock"
+  if [[ "$consumer" == "python-consumer" ]]; then
+    run "$packaging" uv pip install --python "$consumer_python" --no-deps --no-index --offline \
+      "$artifact_dir/lucidnodes_memory-0.1.0.dev0-py3-none-any.whl"
+  else
+    run "$packaging" uv pip install --python "$consumer_python" --no-deps \
+      --build-constraints "$artifact_dir/python-build.txt" "$artifact_dir/lucidnodes_memory-0.1.0.dev0.tar.gz"
+  fi
+  run "$packaging" cp tests/scaffold-import.py tests/sdk-live.py examples/python/memory_example.py "$target/"
+  run "$packaging" bash -c 'cd "$1" && output=$("$2" -IB scaffold-import.py 2>&1) && test -z "$output"' \
+    _ "$target" "$consumer_python"
+done
+
+if [[ "$phase" != "0" ]]; then
+  socket="/run/user/$(id -u)/docker.sock"
+  if [[ ! -S "$socket" ]]; then socket=/var/run/docker.sock; fi
+  live='Check the local Docker daemon and PostgreSQL 16 image. The harness only uses its own disposable database.'
+  installed=""
+  if [[ "$phase" != "1A" ]]; then installed="$artifact_dir"; fi
+  run "$live" docker --host="unix://$socket" version --format '{{.Server.Version}}'
+  if [[ "$phase" == "1C" || "$phase" == "1D" ]]; then
+    browser='Set CHROME_BIN to an executable Chrome or Chromium path, or allow the locked Playwright browser installation.'
+    run "$build" npm run build:web --workspace demo/frontend
+    run "$build" npm run build:web --workspace examples/react
+    run "$build" npm run test:demo
+    if [[ -z "$configured_browser" ]]; then
+      for candidate in google-chrome chromium google-chrome-stable chromium-browser; do
+        if configured_browser=$(command -v "$candidate"); then break; fi
+      done
+    fi
+    if [[ -n "$configured_browser" ]]; then
+      run "$browser" bash -c '[[ "$1" == /* && -x "$1" ]]' _ "$configured_browser"
+    else
+      run "$browser" env PLAYWRIGHT_BROWSERS_PATH="$workspace/browsers" \
+        node node_modules/playwright-core/cli.js install chromium --only-shell
+    fi
+    run "$browser Verify the local BFF, Memory service and Docker outcomes above before retrying." \
+      env CHROME_BIN="$configured_browser" PLAYWRIGHT_BROWSERS_PATH="$workspace/browsers" \
+      LUCID_TEST_DOCKER_SOCKET="$socket" LUCID_TEST_SDK_ARTIFACTS="$installed" \
+      bash -o pipefail -c 'npm run test:demo:ui | tee "$1"' _ "$artifact_dir/live-service.tap"
+  else
+    run "$live" bash -o pipefail -c 'LUCID_TEST_DOCKER_SOCKET="$1" LUCID_TEST_SDK_ARTIFACTS="$2" npm run test:demo:db | tee "$3"' \
+      _ "$socket" "$installed" "$artifact_dir/live-service.tap"
+  fi
+  run "$live" python3.12 scripts/check-test-report.py live "$artifact_dir/live-service.tap" "$phase"
+fi
+if [[ "$phase" == "1D" ]]; then
+  operations='Inspect the disposable Compose command outcomes. Preserve existing operator projects and volumes.'
+  run "$operations" node tests/integration/compose-release.mjs "$socket"
+  run "$release" python3.12 -I scripts/check-source.py compare "$checkout"
+  run "$release" python3.12 -I scripts/release-artifacts.py stage "$checkout" "$artifact_dir" "$PWD"
+  printf 'Phase %s verified in an isolated source copy and staged verified release archives.\n' "$phase"
+else
+  printf 'Phase %s verified in an isolated source copy. No artifacts were staged for release.\n' "$phase"
+fi

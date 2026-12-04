@@ -1,0 +1,31 @@
+[build-system]
+requires = ["uv_build==0.9.18"]
+build-backend = "uv_build"
+
+[project]
+name = "lucidnodes-memory"
+version = "0.1.0.dev0"
+description = "Python HTTP SDK for Memory by Lucid Nodes"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
+dependencies = ["httpx==0.28.1"]
+
+[dependency-groups]
+dev = [
+    "pytest==9.0.2",
+    "pytest-cov==7.0.0",
+    "uv_build==0.9.18",
+]
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source_pkgs = ["lucidnodes_memory"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true

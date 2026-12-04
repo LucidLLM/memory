@@ -1,0 +1,104 @@
+# Full dashboard demo
+
+Run the Phase 1C dashboard with Node.js 24, npm, PostgreSQL 16 and synthetic input. The browser calls a dedicated application host, which uses the public TypeScript SDK to reach Memory.
+
+## Host, service and storage
+
+```mermaid
+sequenceDiagram
+  participant Browser as React dashboard
+  participant Host as Express demo host
+  participant API as Memory service
+  participant DB as PostgreSQL
+  Browser->>Host: Save memory in active session
+  Host->>Host: Resolve session identity
+  Host->>API: Public TypeScript SDK add
+  API->>DB: Commit record and searchable state
+  DB-->>API: Record committed
+  API-->>Host: Public API response
+  Host-->>Browser: Scoped result
+  Browser->>Host: Search from a fresh session
+  Host->>API: Public TypeScript SDK search
+  API->>DB: Query within scope
+  DB-->>API: Scoped matches
+  API-->>Host: Public search response
+  Host-->>Browser: Scoped matches
+```
+
+The dashboard is a React 18.3.1 application with Vite 6.4.4. The demo host is its Express backend for session identity and SDK integration. The production-path Memory service under `services/memory` owns API authorization, validation, storage and retrieval. The demo uses those facilities in the same way another host would.
+
+| Capability | Dashboard | Demo host | Memory service |
+| --- | --- | --- | --- |
+| Select a local demo identity | Display available aliases and current session | Resolve fixture aliases into stable host identities | Receive authenticated workspace and scoped user |
+| Add, edit and delete | Form state and user feedback | Delegate the request through the public client | Validate data, enforce scope and persist the change |
+| List and search | Render memory records and typed empty or error states | Preserve public list and search semantics | Query the scoped dataset with defined ordering |
+| Recover after browser or host restart | Start a fresh host session | Issue fresh host session state | Serve existing memory from the retained database |
+| Display request failure | Show sanitized message and actionable state | Preserve the documented code and useful request identifier | Produce the canonical error |
+
+## Install and configure
+
+Use the repository root as the npm install and build context. Commit one lockfile. The full demo must resolve the authoritative service and sibling packages from the same checkout.
+
+1. Follow the repository's self-hosted setup to install locked workspace dependencies, start a dedicated PostgreSQL 16 database, apply explicit migrations and configure a service API key. Keep local database data in a dedicated volume if testing persistence.
+2. Configure the demo backend with the Memory service URL, its server-side API key and the exact approved frontend origin when the development setup needs one. Use a separate local demo workspace or key where the service provisioning flow supports one.
+3. Configure the Vite development proxy for the demo backend. Use same-origin browser requests to `/api/memory` and the host session endpoints. Static or production-style builds may use a same-origin reverse proxy.
+4. Use one of the provided synthetic identities. Define stable IDs server-side so aliases keep resolving to the same identity after the browser or the demo host restarts.
+
+| Configuration owner | Required values | Visibility |
+| --- | --- | --- |
+| Memory service | `MEMORY_DATABASE_URL`, `MEMORY_PORT`, `MEMORY_WORKSPACE_ID`, `MEMORY_API_KEY` and `MEMORY_CURSOR_SECRET` | Private process environment |
+| Demo host | `DEMO_MEMORY_BASE_URL`, `DEMO_MEMORY_API_KEY`, `DEMO_PORT` and `DEMO_FRONTEND_ORIGIN` for local browser requests | Private process environment |
+| Dashboard | Relative host API path or a public display setting when necessary | Public browser bundle |
+
+Set private values in the service or BFF process environment. The frontend proxy reads `DEMO_BFF_URL` in its Vite process, defaults to `http://127.0.0.1:3001`, and forwards only `/api` to an exact loopback target. Proxy outage logs omit scoped request URLs. The browser bundle contains public frontend code. The service and BFF keep the bearer and database configuration in their own processes.
+
+## Start the demo
+
+The local configuration binds the Memory service to `127.0.0.1:8787` and the Express demo host to `127.0.0.1:3001`. Configure `DEMO_MEMORY_BASE_URL` as `http://127.0.0.1:8787`. Open the frontend at the exact default origin `http://127.0.0.1:5173`. A same-origin Vite proxy lets the browser use that single origin for the local journey. Follow the [service setup](operations.md) for the service's private configuration.
+
+| Root command | Behavior |
+| --- | --- |
+| `npm run build:demo` | Build SDK prerequisites and both demo workspaces using root lockfile dependencies |
+| `npm run demo:dev:server` | Run the local Express host and check its own configuration |
+| `npm run demo:dev:web` | Run the React dashboard with browser requests proxied through the demo host |
+| `npm run test:demo` | Run fixtures and integration checks without live provider credentials |
+| `npm run test:demo:ui` | Run the documented browser journey through a standalone Chrome or Chromium runner against an isolated local stack |
+
+Run `npm ci --include=dev --ignore-scripts --no-audit --no-fund` and `npm run build:demo` at the repository root. Use the [service setup](getting-started.md#install-and-start-from-source) to configure the database, apply `npm run db:migrate` and start `npm run service:start`. Verify `GET /ready`. In the BFF terminal, set `DEMO_MEMORY_BASE_URL=http://127.0.0.1:8787`, supply `DEMO_MEMORY_API_KEY` from the same server-side workspace configuration, and run `npm run demo:dev:server`. In a third terminal run `npm run demo:dev:web`. A different loopback frontend address requires the matching `DEMO_FRONTEND_ORIGIN` in the BFF. Load the dashboard and check that host readiness reports the downstream service state safely. Browser-facing failures should include a documented error code and request identifier when available. Keep raw downstream bodies, stack traces, credentials and memory contents out of routine logs.
+
+The synthetic aliases are for a private loopback demo. The host issues a 30-minute opaque HttpOnly cookie scoped to `/api` with SameSite Strict. It rotates state and CSRF on identity changes, sets Secure when the configured origin uses HTTPS, and keeps sessions in memory. Non-GET Memory calls require the exact Origin and the active session's CSRF token. An anonymous selection requires the exact Origin and JSON. The service derives workspace authority from the BFF credential, and the BFF derives user scope from the session.
+
+## Walkthrough
+
+Use a fresh disposable database or fresh dedicated demo workspace. Record the generated ID and use it in API checks if needed.
+
+| Step | Interaction | Expected result |
+| --- | --- | --- |
+| 1 | Start a session as **Mira** | Dashboard shows **Mira**, an empty memory list and an enabled add form |
+| 2 | In **Memory text**, enter `Mira orders espresso before morning meetings.` and activate **Save memory** | The details show the record ID. Search `espresso`, open that result and select **Include in context** to show the same ID and text in the preview |
+| 3 | End the session and open a fresh browser context or private window | App asks for a demo identity. A search requires an active host session |
+| 4 | Start a fresh session as **Mira** and search for `espresso` | The same record ID appears. Its source is the Memory service's data |
+| 5 | Switch to **Riley** and search for `espresso` | Riley's result set is empty. Opening Mira's record by ID returns the same public response as a missing record |
+| 6 | If desired, save `Riley orders mint tea.` | Riley can find `mint`. Mira's search for `mint` has no Riley record |
+| 7 | Switch back to **Mira** and edit the original to `Mira orders oolong before morning meetings.` | The original ID now appears for `oolong`. It disappears from `espresso` results after the documented write boundary |
+| 8 | Stop Memory while the dashboard stays open and select **Refresh memories**. Restart Memory with the same database and select **Retry reading memories** | The dashboard distinguishes service failure from an empty result, and `oolong` still finds the original ID |
+| 9 | Restart the BFF and select **Refresh memories** | The session expires. Sign in again as Mira and recall the same ID |
+| 10 | Open the record, activate **Delete memory** and **Confirm deletion** | Both list and search reflect deletion. A subsequent scoped lookup reports the documented missing outcome |
+
+Use Tab and Enter to select an alias, save, search, inspect and confirm deletion. Keyword search uses PostgreSQL text retrieval. The context preview contains only selected records and makes no model request. On an uncertain write, recall the draft before retrying. Submitting the identical draft again in the same active session reuses its create key. While a write is in flight, the dashboard keeps its fields and identity fixed.
+
+## Checks and troubleshooting
+
+Use the [test plan](testing.md) for suites and release evidence.
+
+| Symptom | Check |
+| --- | --- |
+| Page loads and requests fail to connect | Check the relative browser route, Vite proxy target and whether the Express host is running |
+| Proxy responds with an auth error | Verify an active demo session first, then verify the demo host credential was provisioned for the expected workspace |
+| Host reports Memory service unavailable | Verify service URL, port and service health, then inspect the service's private migration and database readiness output |
+| A record is visible to the wrong demo identity | Stop the demonstration and capture the identity, route, returned ID and request identifier in a sanitized reproduction. Treat the result as a release blocker |
+| Previously saved data disappears after restart | Verify the service retained the same PostgreSQL volume and workspace mapping. Check that the host alias resolves to the same user ID |
+| Search misses a known memory | Confirm scope and successful commit. Use a simple token from saved content, then inspect the expected indexing boundary and the record lookup |
+| Browser build contains an API key | Remove leaked configuration, rotate the exposed credential and add a build regression before making another artifact |
+
+Stop the local dashboard, BFF and Memory processes with Ctrl+C. Use the dashboard deletion flow for individual sample records. Keep the configured database volume for persistence checks. The automated browser suite owns and removes its isolated database.

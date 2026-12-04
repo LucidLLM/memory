@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${CHROME_BIN:-}" && ( "$CHROME_BIN" != /* || ! -x "$CHROME_BIN" ) ]]; then
+  printf 'CHROME_BIN must name an absolute executable Chrome or Chromium path.\n' >&2
+  exit 2
+fi
+if [[ ! -d demo/frontend/web-dist || ! -d examples/react/web-dist ]]; then
+  printf 'Build the demo and examples from the root before starting the Chromium acceptance suite.\n' >&2
+  exit 2
+fi
+if [[ -z "${LUCID_TEST_DOCKER_SOCKET:-}" ]]; then
+  LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock"
+  if [[ ! -S "$LUCID_TEST_DOCKER_SOCKET" ]]; then LUCID_TEST_DOCKER_SOCKET=/var/run/docker.sock; fi
+fi
+export LUCID_TEST_DOCKER_SOCKET
+export LUCID_TEST_BROWSER=1
+exec npm run test:demo:db

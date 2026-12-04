@@ -1,0 +1,424 @@
+{
+  "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+  "vectors": [
+    {
+      "call": "health",
+      "args": {},
+      "request": {
+        "method": "GET",
+        "path": "/health",
+        "query": {},
+        "protected": false,
+        "idempotency_key": null,
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "status": "ok",
+          "futureField": 1
+        }
+      }
+    },
+    {
+      "call": "ready",
+      "args": {},
+      "request": {
+        "method": "GET",
+        "path": "/ready",
+        "query": {},
+        "protected": false,
+        "idempotency_key": null,
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "status": "ok"
+        }
+      }
+    },
+    {
+      "call": "add",
+      "args": {
+        "user_id": "fixture +/青",
+        "text": "Synthetic café",
+        "idempotency_key": "fixture-replay"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/memories",
+        "query": {},
+        "protected": true,
+        "idempotency_key": "fixture-replay",
+        "body": {
+          "user_id": "fixture +/青",
+          "text": "Synthetic café"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+          "created_at": "2026-01-02T03:04:05.678Z",
+          "futureField": true
+        }
+      }
+    },
+    {
+      "call": "add",
+      "args": {
+        "user_id": "fixture +/青",
+        "text": "Synthetic café",
+        "metadata": {
+          "MixedCase": {
+            "__proto__": true,
+            "items": [
+              false,
+              2,
+              null
+            ]
+          }
+        },
+        "idempotency_key": "fixture-explicit"
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/memories",
+        "query": {},
+        "protected": true,
+        "idempotency_key": "fixture-explicit",
+        "body": {
+          "user_id": "fixture +/青",
+          "text": "Synthetic café",
+          "metadata": {
+            "MixedCase": {
+              "__proto__": true,
+              "items": [
+                false,
+                2,
+                null
+              ]
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+          "created_at": "2026-01-02T03:04:05.678Z",
+          "futureField": true
+        }
+      }
+    },
+    {
+      "call": "list",
+      "args": {
+        "user_id": "fixture +/青",
+        "limit": 2,
+        "cursor": "opaque+/?="
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/memories",
+        "query": {
+          "user_id": "fixture +/青",
+          "limit": "2",
+          "cursor": "opaque+/?="
+        },
+        "protected": true,
+        "idempotency_key": null,
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "items": [
+            {
+              "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+              "created_at": "2026-01-02T03:04:05.678Z",
+              "futureField": true,
+              "updated_at": "2026-01-02T03:04:05.678Z",
+              "user_id": "fixture +/青",
+              "text": "Synthetic café",
+              "metadata": {
+                "MixedCase": {
+                  "__proto__": true,
+                  "items": [
+                    false,
+                    2,
+                    null
+                  ]
+                }
+              }
+            }
+          ],
+          "next_cursor": null,
+          "futureField": 1
+        }
+      }
+    },
+    {
+      "call": "search",
+      "args": {
+        "user_id": "fixture +/青",
+        "query": "café",
+        "limit": 1
+      },
+      "request": {
+        "method": "POST",
+        "path": "/v1/memories/search",
+        "query": {},
+        "protected": true,
+        "idempotency_key": null,
+        "body": {
+          "user_id": "fixture +/青",
+          "query": "café",
+          "limit": 1
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "items": [
+            {
+              "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+              "created_at": "2026-01-02T03:04:05.678Z",
+              "futureField": true,
+              "updated_at": "2026-01-02T03:04:05.678Z",
+              "user_id": "fixture +/青",
+              "text": "Synthetic café",
+              "metadata": {
+                "MixedCase": {
+                  "__proto__": true,
+                  "items": [
+                    false,
+                    2,
+                    null
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "get",
+      "args": {
+        "user_id": "fixture +/青",
+        "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/memories/f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+        "query": {
+          "user_id": "fixture +/青"
+        },
+        "protected": true,
+        "idempotency_key": null,
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+          "created_at": "2026-01-02T03:04:05.678Z",
+          "futureField": true,
+          "updated_at": "2026-01-02T03:04:05.678Z",
+          "user_id": "fixture +/青",
+          "text": "Synthetic café",
+          "metadata": {
+            "MixedCase": {
+              "__proto__": true,
+              "items": [
+                false,
+                2,
+                null
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "call": "update",
+      "args": {
+        "user_id": "fixture +/青",
+        "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+        "patch": {
+          "metadata": {
+            "MixedCase": {
+              "__proto__": true,
+              "items": [
+                false,
+                2,
+                null
+              ]
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "PATCH",
+        "path": "/v1/memories/f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+        "query": {
+          "user_id": "fixture +/青"
+        },
+        "protected": true,
+        "idempotency_key": null,
+        "body": {
+          "metadata": {
+            "MixedCase": {
+              "__proto__": true,
+              "items": [
+                false,
+                2,
+                null
+              ]
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+          "created_at": "2026-01-02T03:04:05.678Z",
+          "futureField": true,
+          "updated_at": "2026-01-02T03:04:05.678Z",
+          "user_id": "fixture +/青",
+          "text": "Synthetic café",
+          "metadata": {
+            "MixedCase": {
+              "__proto__": true,
+              "items": [
+                false,
+                2,
+                null
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "call": "delete",
+      "args": {
+        "user_id": "fixture +/青",
+        "id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+      },
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/memories/f5d16d2b-b99e-4871-ba0f-74885843ddcf",
+        "query": {
+          "user_id": "fixture +/青"
+        },
+        "protected": true,
+        "idempotency_key": null,
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "body": null
+      }
+    }
+  ],
+  "errors": [
+    {
+      "status": 409,
+      "body": {
+        "error": {
+          "code": "future_safe_code",
+          "message": "Synthetic upstream private detail",
+          "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+        }
+      },
+      "kind": "http",
+      "code": "future_safe_code"
+    },
+    {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "unavailable",
+          "message": "Synthetic upstream private detail",
+          "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+        }
+      },
+      "kind": "http",
+      "code": "unavailable",
+      "retryable": true
+    },
+    {
+      "status": 401,
+      "body": {
+        "error": {
+          "code": "unauthenticated",
+          "message": "Synthetic upstream private detail",
+          "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+        }
+      },
+      "kind": "http",
+      "code": "unauthenticated"
+    },
+    {
+      "status": 404,
+      "body": {
+        "error": {
+          "code": "future_safe_code",
+          "message": "Synthetic upstream private detail",
+          "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+        }
+      },
+      "request_id": "0bfd3d57-cc72-4c92-8f57-09551961ed63",
+      "kind": "response"
+    },
+    {
+      "status": 500,
+      "body": "synthetic upstream raw body",
+      "content_type": "text/plain",
+      "kind": "response"
+    },
+    {
+      "status": 500,
+      "body": {},
+      "kind": "response"
+    },
+    {
+      "status": 200,
+      "body": {
+        "status": "invalid"
+      },
+      "kind": "response"
+    },
+    {
+      "status": 202,
+      "body": {
+        "status": "ok"
+      },
+      "kind": "response"
+    },
+    {
+      "status": 200,
+      "raw": "{\"status\":\"ok\",\"future\":NaN}",
+      "kind": "response"
+    },
+    {
+      "status": 200,
+      "raw": "{\"status\":\"ok\",\"future\":Infinity}",
+      "kind": "response"
+    },
+    {
+      "status": 200,
+      "raw": "{\"status\":\"ok\",\"future\":-Infinity}",
+      "kind": "response"
+    },
+    {
+      "status": 200,
+      "raw": "{\"status\":\"ok\",}",
+      "kind": "response"
+    }
+  ]
+}

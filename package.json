@@ -1,0 +1,50 @@
+{
+  "name": "lucidnodes-memory-workspace",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "engines": {
+    "node": "24.x"
+  },
+  "workspaces": [
+    "packages/*",
+    "services/memory",
+    "demo/server",
+    "demo/frontend",
+    "examples/*"
+  ],
+  "scripts": {
+    "build": "node scripts/build-workspaces.mjs",
+    "test": "node --test --test-reporter=tap --experimental-test-coverage --test-coverage-include='**/dist/**/*.js' --test-coverage-exclude='**/node_modules/**' tests/*.test.mjs",
+    "generate:notices": "python3.12 -I scripts/dependency-notices.py generate",
+    "check:notices": "python3.12 -I scripts/dependency-notices.py check",
+    "check:docs": "python3 scripts/check-source.py docs",
+    "check:distribution": "python3 scripts/check-source.py distribution",
+    "db:status": "node services/memory/dist/cli.js status",
+    "db:migrate": "node services/memory/dist/cli.js migrate",
+    "service:start": "node services/memory/dist/cli.js start",
+    "generate:contracts": "node scripts/generate-contracts.mjs",
+    "check:contracts": "node scripts/generate-contracts.mjs --check",
+    "test:demo:db": "node --test --test-reporter=tap --experimental-test-coverage --test-coverage-include='**/dist/**/*.js' --test-coverage-exclude='**/node_modules/**' tests/integration/service.test.mjs",
+    "build:demo": "npm run build && npm run build:web --workspace demo/frontend",
+    "build:examples": "npm run build && npm run build:web --workspace examples/react",
+    "demo:dev:server": "node demo/server/dist/cli.js",
+    "demo:dev:web": "npm run dev --workspace demo/frontend -- --port 5173",
+    "demo:example:web": "npm run dev --workspace examples/react -- --port 5174",
+    "example:plain": "node examples/plain/dist/cli.js",
+    "test:demo": "node --test --test-reporter=tap tests/demo.test.mjs",
+    "test:demo:ui": "bash scripts/test-demo-ui"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "24.10.1",
+    "@apidevtools/swagger-parser": "12.1.0",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1",
+    "pg": "8.20.0",
+    "zod": "4.1.13",
+    "esbuild": "0.25.12",
+    "react-test-renderer": "18.3.1",
+    "playwright-core": "1.57.0",
+    "vite": "6.4.4"
+  }
+}
