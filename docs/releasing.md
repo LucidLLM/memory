@@ -64,15 +64,23 @@ Generate local lock-derived inventories from the repository root. Supply an exis
 
 ```sh
 : "${MEMORY_RELEASE_EVIDENCE:?Choose a private evidence directory}"
-npm sbom --package-lock-only --omit=dev --sbom-format=spdx \
-  --workspace packages/contracts --workspace packages/core --workspace packages/server \
-  --workspace packages/client --workspace packages/react \
+npm sbom --offline --package-lock-only --include=dev --sbom-format=spdx \
   > "$MEMORY_RELEASE_EVIDENCE/npm-lock.spdx.json"
 uv export --project packages/python --locked --offline --no-dev --format cyclonedx1.5 \
   > "$MEMORY_RELEASE_EVIDENCE/python-lock.cdx.json"
+sha256sum package-lock.json packages/python/uv.lock \
+  "$MEMORY_RELEASE_EVIDENCE/npm-lock.spdx.json" "$MEMORY_RELEASE_EVIDENCE/python-lock.cdx.json"
 ```
 
-These unsigned inventories describe the five packaged npm workspaces and the locked Python SDK runtime. The npm graph may include optional platform dependencies. Inspect the exact assembled package files and platform images for release-level evidence. Record the inventory hashes alongside the archive hashes. [npm SBOM command](https://docs.npmjs.com/cli/v11/commands/npm-sbom/) [uv export](https://docs.astral.sh/uv/reference/cli/#uv-export)
+The npm export is a workspace-wide lock input that includes development, demo and example dependencies. Workspace filters and `--omit=dev` can omit resolved runtime or peer dependencies needed by a release archive. The Python export describes the locked SDK runtime. [npm SBOM command](https://docs.npmjs.com/cli/v11/commands/npm-sbom/) · [uv export](https://docs.astral.sh/uv/reference/cli/#uv-export)
+
+Verify one SBOM for each of the five npm tarballs, the Python wheel and the Python source distribution.
+
+1. Read `package/package.json` in each npm tarball and trace its dependencies through the exact workspace lock. Retain runtime, peer and optional relationships, including platform restrictions and unresolved optional dependencies.
+2. Compare the Python wheel `METADATA` and source distribution `PKG-INFO` to the runtime lock, including `Requires-Dist`, `Requires-Python` and dependency markers. Record the source distribution's build backend and pinned build requirements separately from its runtime.
+3. Generate a separate standards-format SBOM for each archive. For CycloneDX, put the SHA-256 of the actual archive in `metadata.component.hashes` and use a separate archive subject for the wheel and source distribution. Validate the SBOM against the selected schema and check the resolved dependency graph, the source revision and the lock digest. [CycloneDX 1.6 JSON reference](https://cyclonedx.org/docs/1.6/json/)
+4. Record each archive filename and SHA-256 alongside its SBOM filename and SHA-256. Check that the manifest covers all seven distinct pairs and that each SBOM describes the corresponding archive bytes. Verify approved signatures and provenance through the intended distribution channel when authorized.
+
 
 For a local Linux amd64 image check, use a fresh, clean checkout of the exact candidate and a new Buildx builder backed by the pinned BuildKit image. Use a private output directory outside the checkout and set aside a separate directory and builder for each independent rebuild.
 
