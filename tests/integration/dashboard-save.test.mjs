@@ -3,7 +3,7 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { createElement } from "react";
 import { act, create } from "react-test-renderer";
-import { MemoryApiError } from "@lucidnodes/memory/browser";
+import { MemoryApiError } from "@lucidllm/memory/browser";
 import { App, failure, memoryFailureCode, whenActive, whenRevisionChanges } from "../../demo/frontend/dist/app.js";
 
 const sessionPath = "/api/demo/session";

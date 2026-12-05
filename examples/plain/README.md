@@ -9,7 +9,7 @@ This example shows a Node host integrating the Memory API through the public Typ
 1. Use the root installation and service setup instructions. Start a dedicated local instance or use an explicitly scoped test workspace.
 2. Build the SDK and example with the root `npm run build:examples` target so CI and developers use the same entry point.
 3. Configure the Memory base URL, a server-side service API key and a synthetic user ID for this example. Use a private environment file or shell-provided values.
-4. Follow the [SDK guide](../../docs/sdk-typescript.md) for `createMemoryClient`, its required options and return types. Use public package imports from `@lucidnodes/memory`.
+4. Follow the [SDK guide](../../docs/sdk-typescript.md) for `createMemoryClient`, its required options and return types. Use public package imports from `@lucidllm/memory`.
 
 ## Run the minimal journey
 

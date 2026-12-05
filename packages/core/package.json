@@ -1,5 +1,5 @@
 {
-  "name": "@lucidnodes/memory-core",
+  "name": "@lucidllm/memory-core",
   "version": "0.1.0-dev.14",
   "description": "Canonical data rules for LucidLLM Memory.",
   "license": "Apache-2.0",
@@ -21,6 +21,14 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidnodes/memory-contracts": "0.1.0-dev.14"
+    "@lucidllm/memory-contracts": "0.1.0-dev.14"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LucidLLM/memory.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "email": "support@lucidllm.dev"
   }
 }

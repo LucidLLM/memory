@@ -1,5 +1,5 @@
-import { coreState } from "@lucidnodes/memory-core";
-import type { ScaffoldState } from "@lucidnodes/memory-contracts";
+import { coreState } from "@lucidllm/memory-core";
+import type { ScaffoldState } from "@lucidllm/memory-contracts";
 
 export const serverState: ScaffoldState = coreState;
 

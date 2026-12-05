@@ -5,8 +5,8 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
 import pg from "pg";
-import { schemas } from "@lucidnodes/memory-contracts";
-import { createMemoryApp } from "@lucidnodes/memory-server";
+import { schemas } from "@lucidllm/memory-contracts";
+import { createMemoryApp } from "@lucidllm/memory-server";
 
 const cli = "services/memory/dist/cli.js";
 export const endpoint = "/v1/memories";
@@ -124,7 +124,7 @@ export function createServiceFixture() {
     throw new Error("Invalid disposable mutation database owner.");
   }
   const name = "lucid_phase1a_" + (mutationOwner ?? randomUUID().replaceAll("-", ""));
-  const labelKey = "com.lucidnodes.memory.phase1a";
+  const labelKey = "com.lucidllm.memory.phase1a";
   const dbPassword = randomBytes(24).toString("hex");
   const apiKey = randomBytes(32).toString("hex");
   const workspaceBKey = randomBytes(32).toString("hex");

@@ -1,4 +1,4 @@
-import { operations, schemas } from "@lucidnodes/memory-contracts";
+import { operations, schemas } from "@lucidllm/memory-contracts";
 import { MemoryApiError, type RequestOptions } from "./types.js";
 
 type Operation = typeof operations[number];

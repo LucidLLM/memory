@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
-import { createMemoryApp, databaseStatus, migrate } from "@lucidnodes/memory-server";
+import { createMemoryApp, databaseStatus, migrate } from "@lucidllm/memory-server";
 import { databaseUrl, readSettings } from "./config.js";
 
 function log(event: object): void {

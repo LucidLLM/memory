@@ -1,5 +1,7 @@
 # Contributing to LucidLLM Memory
 
+For ordinary support, email [support@lucidllm.dev](mailto:support@lucidllm.dev). Report suspected vulnerabilities through the [private security channel](SECURITY.md).
+
 Start with the [install and build steps](docs/development.md#install-and-build) on Linux with Node.js 24, Python 3.12 and uv. From the repository root, run the locked quality gate to check the tools, workspace, tests and guides.
 
 ~~~sh

@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { schemas } from "@lucidnodes/memory-contracts";
+import { schemas } from "@lucidllm/memory-contracts";
 import { chromium } from "playwright-core";
 
 const hosted = "/api/memory/v1/memories";

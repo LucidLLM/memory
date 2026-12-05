@@ -6,7 +6,7 @@ from urllib.parse import parse_qsl
 import httpx
 import pytest
 
-from lucidnodes_memory import AsyncMemoryClient, MemoryApiError, MemoryClient
+from lucidllm_memory import AsyncMemoryClient, MemoryApiError, MemoryClient
 
 
 MATRIX = json.loads(

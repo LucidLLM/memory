@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { createMemoryApp } from "@lucidnodes/memory-server";
+import { createMemoryApp } from "@lucidllm/memory-server";
 import { handleRequestError, requireAuthority } from "../packages/server/dist/app.js";
 
 test("server rejects invalid operator principals before accessing PostgreSQL", () => {

@@ -108,13 +108,13 @@ async function verifyScope() {
   for (const dimension of scopeControls) {
     const owner = randomUUID().replaceAll("-", "");
     const name = `lucid_phase1a_${owner}`;
-    const label = `label=com.lucidnodes.memory.phase1a=${name}`;
+    const label = `label=com.lucidllm.memory.phase1a=${name}`;
     const result = await runScopeChild(dimension, owner);
     const containers = sandboxDocker("ps", "-aq", "--no-trunc", "--filter", label);
     const named = sandboxDocker("ps", "-aq", "--no-trunc", "--filter", `name=^/${name}$`);
     if (containers || named) {
       if (/^[0-9a-f]{64}$/.test(containers) && containers === named &&
-          sandboxDocker("inspect", "--format", '{{.Name}} {{index .Config.Labels "com.lucidnodes.memory.phase1a"}}', containers) === `/${name} ${name}`) {
+          sandboxDocker("inspect", "--format", '{{.Name}} {{index .Config.Labels "com.lucidllm.memory.phase1a"}}', containers) === `/${name} ${name}`) {
         sandboxDocker("rm", "--force", "--volumes", containers);
       }
       console.error(`The ${dimension} scope control did not complete its disposable database cleanup.`);

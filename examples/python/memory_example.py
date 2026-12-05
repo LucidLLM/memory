@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import unicodedata
 
 if TYPE_CHECKING:
-    from lucidnodes_memory import Memory, MemoryClient
+    from lucidllm_memory import Memory, MemoryClient
 
 EXPORT_MAX_RECORDS = 100
 EXPORT_MAX_BYTES = 32 * 1024 * 1024
@@ -311,7 +311,7 @@ def main():
             return 1
         print(json.dumps(result))
         return 0
-    from lucidnodes_memory import MemoryApiError, MemoryClient
+    from lucidllm_memory import MemoryApiError, MemoryClient
 
     base = os.environ.get("MEMORY_BASE_URL")
     key = os.environ.get("MEMORY_API_KEY")

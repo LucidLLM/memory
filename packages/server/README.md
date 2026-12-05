@@ -1,4 +1,4 @@
-# @lucidnodes/memory-server
+# @lucidllm/memory-server
 
 The package exports `createMemoryApp`, `migrate` and `databaseStatus`. Pass the app an operator-owned PostgreSQL pool, trusted workspace principals and a separate cursor secret. The `serverState` scaffold export remains available. See [workspace verification](../../docs/development.md#install-and-build).
 

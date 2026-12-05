@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { act, create } from "react-test-renderer";
-import { MemoryProvider } from "@lucidnodes/memory-react";
+import { MemoryProvider } from "@lucidllm/memory-react";
 import { Example } from "../examples/react/dist/app.js";
 
 const sessionPath = "/api/demo/session";

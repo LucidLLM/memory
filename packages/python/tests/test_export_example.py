@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lucidnodes_memory import Memory, MemoryApiError, Page
+from lucidllm_memory import Memory, MemoryApiError, Page
 
 example_path = Path(__file__).resolve().parents[3] / "examples/python/memory_example.py"
 spec = importlib.util.spec_from_file_location("memory_example", example_path)
@@ -119,7 +119,7 @@ def test_export_cli_never_relays_unknown_upstream_codes_or_paths(tmp_path, monke
         def list(self, **_input):
             raise MemoryApiError("http", code="private-upstream-body", request_id="fixture-id")
 
-    monkeypatch.setattr("lucidnodes_memory.MemoryClient", FailingClient)
+    monkeypatch.setattr("lucidllm_memory.MemoryClient", FailingClient)
     monkeypatch.setattr(sys, "argv", ["memory_example.py", "export", "--output", str(tmp_path / "private.json")])
     monkeypatch.setenv("MEMORY_BASE_URL", "http://127.0.0.1:8787")
     monkeypatch.setenv("MEMORY_API_KEY", "fixture-private-key")
@@ -190,7 +190,7 @@ def test_verify_legacy_export_without_credentials_or_mutation(tmp_path, monkeypa
     before = input_path.stat()
     for key in ("MEMORY_BASE_URL", "MEMORY_API_KEY", "MEMORY_USER_ID"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr("lucidnodes_memory.MemoryClient", lambda **_: pytest.fail("Offline validation constructed a client."))
+    monkeypatch.setattr("lucidllm_memory.MemoryClient", lambda **_: pytest.fail("Offline validation constructed a client."))
     monkeypatch.setattr(sys, "argv", [
         "memory_example.py", "verify-export", "--input", str(input_path), "--expected-user-id", _LEGACY_OWNER,
     ])
@@ -208,7 +208,7 @@ def test_verify_safely_reports_wrong_user(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MEMORY_BASE_URL", "http://offline.invalid")
     monkeypatch.setenv("MEMORY_API_KEY", "fixture-private-credential")
     monkeypatch.setenv("MEMORY_USER_ID", _LEGACY_OWNER)
-    monkeypatch.setattr("lucidnodes_memory.MemoryClient", lambda **_: pytest.fail("Offline validation constructed a client."))
+    monkeypatch.setattr("lucidllm_memory.MemoryClient", lambda **_: pytest.fail("Offline validation constructed a client."))
     monkeypatch.setattr(sys, "argv", [
         "memory_example.py", "verify-export", "--input", str(input_path), "--expected-user-id", _LEGACY_OWNER.upper(),
     ])

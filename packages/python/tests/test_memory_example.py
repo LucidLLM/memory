@@ -8,8 +8,8 @@ import sys
 import httpx
 import pytest
 
-import lucidnodes_memory
-from lucidnodes_memory import MemoryClient
+import lucidllm_memory
+from lucidllm_memory import MemoryClient
 
 
 _EXAMPLE = Path(__file__).resolve().parents[3] / "examples/python/memory_example.py"
@@ -43,7 +43,7 @@ def test_online_cli_requires_complete_environment_before_client(online_example, 
         pytest.fail("Missing configuration must prevent client construction")
 
     monkeypatch.delenv(missing)
-    monkeypatch.setattr(lucidnodes_memory, "MemoryClient", unexpected_client)
+    monkeypatch.setattr(lucidllm_memory, "MemoryClient", unexpected_client)
     monkeypatch.setattr(sys, "argv", ["memory_example.py", "status"])
     with pytest.raises(SystemExit, match="Set MEMORY_BASE_URL, MEMORY_API_KEY and MEMORY_USER_ID."):
         online_example()
@@ -116,7 +116,7 @@ def test_online_cli_sends_exact_scoped_request_and_projects_output(
     def connected_client(*, base_url, api_key):
         return MemoryClient(base_url=base_url, api_key=api_key, transport=transport)
 
-    monkeypatch.setattr(lucidnodes_memory, "MemoryClient", connected_client)
+    monkeypatch.setattr(lucidllm_memory, "MemoryClient", connected_client)
     monkeypatch.setattr(sys, "argv", ["memory_example.py", *arguments])
     assert online_example() == 0
     captured = capsys.readouterr()

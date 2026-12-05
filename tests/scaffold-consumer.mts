@@ -1,9 +1,9 @@
-import { contractState, schemas, type Add, type ScaffoldState } from "@lucidnodes/memory-contracts";
-import { addFingerprint, coreState } from "@lucidnodes/memory-core";
-import { createMemoryApp, serverState, type MemoryAppOptions } from "@lucidnodes/memory-server";
-import { clientState } from "@lucidnodes/memory";
-import { browserClientState, createHostMemoryClient, type HostMemoryClient } from "@lucidnodes/memory/browser";
-import { reactState, MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidnodes/memory-react";
+import { contractState, schemas, type Add, type ScaffoldState } from "@lucidllm/memory-contracts";
+import { addFingerprint, coreState } from "@lucidllm/memory-core";
+import { createMemoryApp, serverState, type MemoryAppOptions } from "@lucidllm/memory-server";
+import { clientState } from "@lucidllm/memory";
+import { browserClientState, createHostMemoryClient, type HostMemoryClient } from "@lucidllm/memory/browser";
+import { reactState, MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
 
 export const states: ScaffoldState[] = [
   contractState,

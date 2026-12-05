@@ -1,6 +1,6 @@
-import type { JsonObject, MetadataEquals } from "@lucidnodes/memory-contracts";
+import type { JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
-export type { Json, JsonObject, MetadataEquals } from "@lucidnodes/memory-contracts";
+export type { Json, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
 export type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
 export type AddOptions = RequestOptions & { idempotencyKey?: string };

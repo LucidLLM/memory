@@ -1,5 +1,5 @@
 {
-  "name": "@lucidnodes/memory-demo-server",
+  "name": "@lucidllm/memory-demo-server",
   "version": "0.1.0-dev.14",
   "private": true,
   "type": "module",
@@ -7,9 +7,9 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidnodes/memory": "0.1.0-dev.14",
+    "@lucidllm/memory": "0.1.0-dev.14",
     "express": "4.22.3",
-    "@lucidnodes/memory-contracts": "0.1.0-dev.14"
+    "@lucidllm/memory-contracts": "0.1.0-dev.14"
   },
   "devDependencies": {
     "@types/express": "4.17.25"

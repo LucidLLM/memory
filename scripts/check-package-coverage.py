@@ -18,7 +18,7 @@ BASELINE_DIGEST = "f457f4183720df772c181626cd03ab86098e09cc50799789cb9e01b367246
 METRICS = ("lines", "branches")
 SUMMARY_FIELDS = {"LH", "LF", "BRH", "BRF"}
 NODE_EXCLUSION = re.compile(r"/\* node:coverage (?:disable |ignore next (?:\d+ )?)\*/")
-PYTHON_TYPE_IMPORTS = "if TYPE_CHECKING:\n    from lucidnodes_memory import Memory, MemoryClient"
+PYTHON_TYPE_IMPORTS = "if TYPE_CHECKING:\n    from lucidllm_memory import Memory, MemoryClient"
 
 
 class CoverageError(ValueError):
@@ -161,7 +161,7 @@ def python_reports(path):
         raise CoverageError("the Python report must use branch coverage")
     expected = {
         path.as_posix()
-        for root in (Path("packages/python/src/lucidnodes_memory"), Path("examples/python"))
+        for root in (Path("packages/python/src/lucidllm_memory"), Path("examples/python"))
         for path in root.rglob("*.py")
     }
     check_inventory(raw["files"], expected, "Python")

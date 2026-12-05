@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
+import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 
 const origin = process.env.SDK_BASE_URL;
 const key = process.env.SDK_API_KEY;
@@ -11,7 +11,7 @@ const sourceRef = "From.TypeScript-1";
 const idempotencyKey = "sdk-fixture-typescript";
 const metadata = { MixedCase: { tags: [1, true, null] }, "Live.Category": "1", BooleanTag: false };
 const memory = createMemoryClient({ baseUrl: origin, apiKey: key });
-assert.match(import.meta.resolve("@lucidnodes/memory"), /\/npm-plain-consumer\/node_modules\/@lucidnodes\/memory\/dist\/index\.js$/);
+assert.match(import.meta.resolve("@lucidllm/memory"), /\/npm-plain-consumer\/node_modules\/@lucidllm\/memory\/dist\/index\.js$/);
 const confirm = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const isHttp = (status, code) => (error) =>
   error instanceof MemoryApiError && error.kind === "http" && error.status === status &&

@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
-import { addFingerprint } from "@lucidnodes/memory-core";
-import { databaseStatus, migrate } from "@lucidnodes/memory-server";
+import { addFingerprint } from "@lucidllm/memory-core";
+import { databaseStatus, migrate } from "@lucidllm/memory-server";
 import { transaction } from "../packages/server/dist/database.js";
 import { MemoryStore } from "../packages/server/dist/storage.js";
 

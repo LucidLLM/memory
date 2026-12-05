@@ -170,13 +170,13 @@ fi
 
 project=packages/python
 python_version=$(python3.12 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' "$project/pyproject.toml")
-python_archive="lucidnodes_memory-$python_version"
+python_archive="lucidllm_memory-$python_version"
 venv="$PWD/$project/.venv"
 run "$dependencies" uv sync --project "$project" --python 3.12 --locked
 coverage_config=()
 if "$quality"; then coverage_config=(--cov-config="$project/pyproject.toml"); fi
 run "$build" uv run --project "$project" --locked pytest -c "$project/pyproject.toml" "$project/tests" \
-  --junitxml="$artifact_dir/python-tests.xml" --cov=lucidnodes_memory --cov=examples/python --cov-branch \
+  --junitxml="$artifact_dir/python-tests.xml" --cov=lucidllm_memory --cov=examples/python --cov-branch \
   "${coverage_config[@]}" --cov-report=term-missing --cov-report=json:"$artifact_dir/python-coverage.json"
 run "$build" python3.12 scripts/check-test-report.py python \
   "$artifact_dir/python-tests.xml" "$artifact_dir/python-coverage.json"

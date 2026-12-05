@@ -1,2 +1,2 @@
-export { browserClientState } from "@lucidnodes/memory/browser";
-export { reactState } from "@lucidnodes/memory-react";
+export { browserClientState } from "@lucidllm/memory/browser";
+export { reactState } from "@lucidllm/memory-react";

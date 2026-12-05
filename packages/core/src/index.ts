@@ -1,4 +1,4 @@
-import { contractState } from "@lucidnodes/memory-contracts";
+import { contractState } from "@lucidllm/memory-contracts";
 
 export const coreState = contractState;
 

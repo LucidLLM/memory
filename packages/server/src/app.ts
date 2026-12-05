@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import type { Pool } from "pg";
-import { limits, operations, schemas, type ErrorCode } from "@lucidnodes/memory-contracts";
+import { limits, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
 import { listCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
 import { MemoryStore } from "./storage.js";

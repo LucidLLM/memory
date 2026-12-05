@@ -1,4 +1,4 @@
-# @lucidnodes/memory-contracts
+# @lucidllm/memory-contracts
 
 The package exports the v1 `schemas`, `operations`, `limits` and `errorCodes`, with inferred request and response types. The original scaffold exports remain available. The schemas and operation registry drive generation of the [protocol references](../../docs/schemas/README.md). See [workspace verification](../../docs/development.md#install-and-build).
 

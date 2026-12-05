@@ -8,7 +8,7 @@ const workspaces = ["contracts", "core", "server", "client", "react"];
 const scratch = process.argv[2];
 const archives = [];
 const packedIdentity = new Map();
-const expectedName = (name) => name === "client" ? "@lucidnodes/memory" : "@lucidnodes/memory-" + name;
+const expectedName = (name) => name === "client" ? "@lucidllm/memory" : "@lucidllm/memory-" + name;
 const packageModules = {
   contracts: ["schema", "operations"],
   core: ["canonical"],
@@ -82,7 +82,7 @@ for (const name of workspaces) {
 }
 console.log("Installed npm metadata, archive integrity, license and notice bytes verified.");
 for (const migration of migrations) {
-  assert.deepEqual(readFileSync(join(consumer, "node_modules/@lucidnodes/memory-server", migration)),
+  assert.deepEqual(readFileSync(join(consumer, "node_modules/@lucidllm/memory-server", migration)),
     readFileSync(join("packages/server", migration)));
 }
 console.log("Clean npm consumer loaded all six exports and resolved their declarations.");
@@ -104,9 +104,9 @@ execFileSync(process.execPath, [
 ], { cwd: plain, stdio: "inherit" });
 const dependencyProbe = `
   import assert from "node:assert/strict";
-  import { createMemoryClient } from "@lucidnodes/memory";
+  import { createMemoryClient } from "@lucidllm/memory";
   assert.equal(typeof createMemoryClient, "function");
-  for (const optional of ["react", "pg", "@lucidnodes/memory-server"]) {
+  for (const optional of ["react", "pg", "@lucidllm/memory-server"]) {
     assert.throws(() => import.meta.resolve(optional), { code: "ERR_MODULE_NOT_FOUND" });
   }
 `;
@@ -121,11 +121,11 @@ const bundled = await build({
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
 });
 const graph = Object.keys(bundled.metafile.inputs);
-assert.ok(graph.some((name) => name.includes("@lucidnodes/memory/dist/browser.js")));
-assert.ok(graph.some((name) => name.includes("@lucidnodes/memory-react/dist/index.js")));
+assert.ok(graph.some((name) => name.includes("@lucidllm/memory/dist/browser.js")));
+assert.ok(graph.some((name) => name.includes("@lucidllm/memory-react/dist/index.js")));
 assert.ok(graph.some((name) => name.includes("node_modules/react/")));
 assert.ok(graph.every((name) => !name.includes("/memory-server/") && !/(?:^|\/)node_modules\/pg\//.test(name) &&
-  !name.includes("@lucidnodes/memory/dist/index.js")));
+  !name.includes("@lucidllm/memory/dist/index.js")));
 const javascript = bundled.outputFiles.map((file) => file.text).join("\n");
 assert.doesNotMatch(javascript, /Bearer |\bapiKey\b|node:crypto/);
 console.log("Isolated Node-only install and installed browser/React bundle passed.");

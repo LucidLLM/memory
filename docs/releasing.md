@@ -46,6 +46,8 @@ Check packed and installed identity, dependency metadata, license and notice byt
 
 Explicit forward migrations accept checksummed schema revision 1, 2 or 3 ledgers. See the [operations guide](operations.md#local-compose-install) for backup and rollback requirements. The [commercial readiness guide](commercial-readiness.md) records the supported profile and points to source verification evidence.
 
+The planned public Linux amd64 image repositories are **ghcr.io/lucidllm/memory** and **ghcr.io/lucidllm/memory-postgres**. Use exact version tags and verify both digests before issuing a release. The local Compose instructions build their own images and retain the existing project and volume settings.
+
 ## npm artifacts
 
 The release verifier builds the coordinated five `.tgz` archives from the locked workspace, validates their package inventories and installs those exact archives in clean consumers. Use a package file allowlist. Candidate inspection covers `package.json` metadata, `exports`, TypeScript declarations, compiled modules, essential docs, the approved license text, the project [NOTICE](../NOTICE) at `dist/NOTICE`, and applicable dependency notices. Exclude environment files, test databases, logs, ignored local data, unrelated applications and workspace-only paths. Keep demo-only and database dependencies outside browser-facing entry dependency graphs. Verify consumed internal dependency ranges match the packed release.

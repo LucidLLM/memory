@@ -1,1 +1,1 @@
-export { clientState } from "@lucidnodes/memory";
+export { clientState } from "@lucidllm/memory";

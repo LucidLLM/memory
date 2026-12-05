@@ -1,4 +1,4 @@
-# @lucidnodes/memory-react
+# @lucidllm/memory-react
 
 The package exports `MemoryProvider`, `useMemoryClient` and `useMemorySearch` from the browser-safe dependency path. Pass a changing `sessionKey` to the provider when the host session changes. See [workspace verification](../../docs/development.md#install-and-build).
 

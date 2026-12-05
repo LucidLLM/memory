@@ -1,5 +1,5 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { browserClientState, MemoryApiError, type HostMemoryClient, type SearchInput, type SearchResult } from "@lucidnodes/memory/browser";
+import { browserClientState, MemoryApiError, type HostMemoryClient, type SearchInput, type SearchResult } from "@lucidllm/memory/browser";
 
 export const reactState = browserClientState;
 

@@ -19,23 +19,23 @@ socket.socket.connect = forbid_side_effect
 socket.create_connection = forbid_side_effect
 threading.Thread.start = forbid_side_effect
 
-import lucidnodes_memory
+import lucidllm_memory
 
 assert attempts == 0
-assert set(lucidnodes_memory.__all__) == {
+assert set(lucidllm_memory.__all__) == {
     "AsyncMemoryClient", "FailureKind", "Json", "JsonObject", "Memory", "MemoryApiError",
     "MemoryClient", "MetadataEquals", "Page", "Patch", "PreviousResult", "PreviousVersion", "Receipt", "SearchExplanation", "SearchResult", "Status", "scaffold_state",
 }
-assert callable(lucidnodes_memory.MemoryClient) and callable(lucidnodes_memory.AsyncMemoryClient)
-assert lucidnodes_memory.MetadataEquals.__required_keys__ == {"key", "value"}
+assert callable(lucidllm_memory.MemoryClient) and callable(lucidllm_memory.AsyncMemoryClient)
+assert lucidllm_memory.MetadataEquals.__required_keys__ == {"key", "value"}
 assert distribution("httpx").version == "0.28.1"
 assert Path(sys.modules["httpx"].__file__).is_relative_to(Path(sys.prefix))
-assert lucidnodes_memory.scaffold_state == "scaffold"
-module_path = Path(lucidnodes_memory.__file__)
+assert lucidllm_memory.scaffold_state == "scaffold"
+module_path = Path(lucidllm_memory.__file__)
 assert module_path.is_relative_to(Path(sys.prefix))
 assert module_path.with_name("py.typed").is_file()
-metadata = distribution("lucidnodes-memory").metadata
-assert metadata["Name"] == "lucidnodes-memory"
+metadata = distribution("lucidllm-memory").metadata
+assert metadata["Name"] == "lucidllm-memory"
 assert metadata["Version"] == sys.argv[1]
 assert metadata["Summary"]
 assert metadata["Requires-Python"] == ">=3.12"

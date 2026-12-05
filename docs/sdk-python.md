@@ -1,12 +1,14 @@
 # Python SDK
 
-The `lucidnodes-memory` distribution supplies synchronous and asynchronous HTTP clients for the same self-hosted service as the [TypeScript SDK](sdk-typescript.md). Python 3.12 is the baseline. Use `uv` for repository development and install the tested wheel or source distribution into a clean consumer.
+If you installed a private preview, install the renamed distribution and update your imports to `lucidllm_memory`. Existing HTTP v1 deployments and stored records use the same protocol and schema.
 
-After a registry release, install with `python -m pip install lucidnodes-memory` or add the distribution with `uv add lucidnodes-memory`. During development test the locally built wheel in an isolated environment.
+The `lucidllm-memory` distribution supplies synchronous and asynchronous HTTP clients for the same self-hosted service as the [TypeScript SDK](sdk-typescript.md). Python 3.12 is the baseline. Use `uv` for repository development and install the tested wheel or source distribution into a clean consumer.
+
+After a registry release, install with `python -m pip install lucidllm-memory` or add the distribution with `uv add lucidllm-memory`. During development test the locally built wheel in an isolated environment.
 
 ## Client setup
 
-Import `MemoryClient` and `AsyncMemoryClient` from `lucidnodes_memory`. Pass keyword-only `base_url`, `api_key` and optional `timeout` in seconds. Both clients use the same HTTPX async transport and shared request builders, validation and typed results.
+Import `MemoryClient` and `AsyncMemoryClient` from `lucidllm_memory`. Pass keyword-only `base_url`, `api_key` and optional `timeout` in seconds. Both clients use the same HTTPX async transport and shared request builders, validation and typed results.
 
 Construction validates configuration. Use `with MemoryClient(...)` or `async with AsyncMemoryClient(...)` to close owned HTTPX connections. The synchronous client drives a private asyncio runner and must be called and closed on one thread outside a running event loop. Use the async client within one event loop. For injection, pass either an HTTPX `AsyncBaseTransport` as `transport` or an `AsyncClient` as `client`, unused on a different event loop. The caller owns injected handles and the transport must honor cancellation. A borrowed HTTPX client retains the caller's logging policy. Use the owned transport or transport injection to keep full request URLs out of HTTPX logs. Application-enabled HTTPcore DEBUG diagnostics can include upstream response headers.
 
@@ -60,7 +62,7 @@ Tests verify proper closing of owned handles, no closing of caller-owned injecti
 ```python
 import os
 
-from lucidnodes_memory import MemoryClient
+from lucidllm_memory import MemoryClient
 
 with MemoryClient(
     base_url=os.environ.get("MEMORY_BASE_URL", "http://127.0.0.1:8787"),
@@ -77,6 +79,6 @@ with MemoryClient(
 
 ## Source and distribution checks
 
-Use `packages/python/pyproject.toml` and a `src/lucidnodes_memory/` package layout. Include package type information if exported annotations are part of the public API. Keep development/test dependencies outside the base install. Build a wheel and source distribution, install each into a clean virtual environment, and verify the documented environment-variable flow and public imports. Run the Python example and both public client classes against a service built from the release candidate.
+Use `packages/python/pyproject.toml` and a `src/lucidllm_memory/` package layout. Include package type information if exported annotations are part of the public API. Keep development/test dependencies outside the base install. Build a wheel and source distribution, install each into a clean virtual environment, and verify the documented environment-variable flow and public imports. Run the Python example and both public client classes against a service built from the release candidate.
 
 Keep Python imports independent of the TypeScript workspace, shell scripts, and a provider or PostgreSQL connection. Contract fixtures and generated schemas are conformance test inputs. They do not create a Node runtime dependency for installed Python customers. Treat changes to return models, exception properties, and default transport behavior as public compatibility decisions independently of HTTP version.

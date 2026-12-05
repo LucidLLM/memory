@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GATE = runpy.run_path(str(ROOT / "scripts/check-package-coverage.py"))
 CoverageError = GATE["CoverageError"]
 NODE_FILE = "packages/demo/dist/index.js"
-PYTHON_FILE = "packages/python/src/lucidnodes_memory/client.py"
+PYTHON_FILE = "packages/python/src/lucidllm_memory/client.py"
 NODE_RECORD = (
     f"TN:\nSF:{NODE_FILE}\nDA:1,1\nDA:2,0\nBRDA:1,0,0,1\n"
     "BRF:1\nBRH:1\nLF:2\nLH:1\nend_of_record\n"
@@ -117,12 +117,12 @@ def test_python_example_allows_only_type_checking_imports(tmp_path, monkeypatch)
     name = "examples/python/memory_example.py"
     source_file(tmp_path, name)
     (tmp_path / name).write_text(
-        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from lucidnodes_memory import Memory, MemoryClient\n"
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from lucidllm_memory import Memory, MemoryClient\n"
     )
     GATE["check_python_exclusions"](name, [2, 3, 4])
     with pytest.raises(CoverageError, match="outside the approved"):
         GATE["check_python_exclusions"](name, [1])
-    (tmp_path / name).write_text("if TYPE_CHECKING:\n    from lucidnodes_memory import Memory\n")
+    (tmp_path / name).write_text("if TYPE_CHECKING:\n    from lucidllm_memory import Memory\n")
     with pytest.raises(CoverageError, match="outside the approved"):
         GATE["check_python_exclusions"](name, [1, 2])
 

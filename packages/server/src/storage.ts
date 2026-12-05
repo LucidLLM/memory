@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { Add, JsonObject, Memory, MetadataEquals, Patch, PreviousResult, Receipt } from "@lucidnodes/memory-contracts";
-import { addFingerprint, canonicalJson } from "@lucidnodes/memory-core";
+import type { Add, JsonObject, Memory, MetadataEquals, Patch, PreviousResult, Receipt } from "@lucidllm/memory-contracts";
+import { addFingerprint, canonicalJson } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
 

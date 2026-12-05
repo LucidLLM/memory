@@ -200,7 +200,7 @@ wheels = [
 ]
 
 [[package]]
-name = "lucidnodes-memory"
+name = "lucidllm-memory"
 version = "0.1.0.dev14"
 source = { editable = "." }
 dependencies = [

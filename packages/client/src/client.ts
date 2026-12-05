@@ -1,4 +1,4 @@
-import { schemas, type Memory as WireMemory } from "@lucidnodes/memory-contracts";
+import { schemas, type Memory as WireMemory } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
 import { MemoryApiError, type Memory, type MemoryHistoryClient } from "./types.js";
 

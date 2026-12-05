@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createHostMemoryClient, MemoryApiError } from "@lucidnodes/memory/browser";
-import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidnodes/memory-react";
+import { createHostMemoryClient, MemoryApiError } from "@lucidllm/memory/browser";
+import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
 
 type Session = { alias: "Mira" | "Riley"; userId: string; csrf: string; generation: string };
 

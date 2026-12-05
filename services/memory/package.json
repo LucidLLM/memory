@@ -1,5 +1,5 @@
 {
-  "name": "@lucidnodes/memory-service",
+  "name": "@lucidllm/memory-service",
   "version": "0.1.0-dev.14",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidnodes/memory-server": "0.1.0-dev.14",
+    "@lucidllm/memory-server": "0.1.0-dev.14",
     "pg": "8.20.0"
   },
   "devDependencies": {

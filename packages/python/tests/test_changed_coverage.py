@@ -69,6 +69,32 @@ def test_diff_uses_candidate_coordinates_and_marks_removed_continuation(tmp_path
         GATE["capture"]("HEAD")
 
 
+def test_sdk_package_relocation_preserves_changed_source_and_unpaired_removals(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    old_client = write(GATE["DEV13_PYTHON_SDK"] + "client.py", "value = 1\nother = 2\n")
+    old_models = write(GATE["DEV13_PYTHON_SDK"] + "models.py", "model = 1\n")
+    removed_wire = write(GATE["DEV13_PYTHON_SDK"] + "wire.py", "wire = 1\n")
+    baseline = commit("previous package identity")
+    relocated = GATE["PYTHON_SDK"]
+    write(relocated + "client.py", "value = 1\nother = 3\n")
+    write(relocated + "models.py", "model = 1\n")
+    for old in (old_client, old_models, removed_wire):
+        old.unlink()
+    commit("rename package identity")
+
+    manifest = GATE["capture"](baseline)
+    assert manifest["python"][relocated + "client.py"]["lines"] == [2]
+    assert manifest["python"][relocated + "models.py"]["lines"] == []
+    assert list(manifest["removed_sources"]) == [str(removed_wire)]
+    evidence = write(".git/rename-evidence.json", json.dumps(manifest))
+    GATE["verify_checkout"](tmp_path, evidence, baseline)
+    del manifest["python"][relocated + "models.py"]
+    evidence.write_text(json.dumps(manifest))
+    with pytest.raises(EvidenceError, match="Python source paths differ"):
+        GATE["verify_checkout"](tmp_path, evidence, baseline)
+
+
 def test_multiline_python_condition_and_negative_exit_arc(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     write("packages/python/pyproject.toml", "[tool.coverage.report]\n")

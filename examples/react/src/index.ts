@@ -1,1 +1,1 @@
-export { reactState } from "@lucidnodes/memory-react";
+export { reactState } from "@lucidllm/memory-react";

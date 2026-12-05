@@ -1,4 +1,4 @@
-# @lucidnodes/memory
+# @lucidllm/memory
 
 The root entry exports `createMemoryClient` and the browser entry exports `createHostMemoryClient`. Both expose typed memory operations and `MemoryApiError`. Imports remain inert. See [workspace verification](../../docs/development.md#install-and-build).
 
@@ -6,8 +6,8 @@ TypeScript HTTP SDK for using a self-hosted Memory service. Two ESM entry points
 
 | Entry | Exports | Intended audience |
 | --- | --- | --- |
-| `@lucidnodes/memory` | `createMemoryClient`, `MemoryApiError`, public input and result types | Node 24 application backends, workers, and dashboard BFF. |
-| `@lucidnodes/memory/browser` | `createHostMemoryClient`, safe host client type, public browser error shape | Applications with a same-origin session-aware BFF. |
+| `@lucidllm/memory` | `createMemoryClient`, `MemoryApiError`, public input and result types | Node 24 application backends, workers, and dashboard BFF. |
+| `@lucidllm/memory/browser` | `createHostMemoryClient`, safe host client type, public browser error shape | Applications with a same-origin session-aware BFF. |
 
 Depend on [contracts](../contracts/README.md) for wire validation. Map request and response keys at explicit transport boundaries. Preserve user metadata as supplied JSON. Importing the SDK starts no work. The Node client takes an injected service URL and key. The browser constructor takes a same-origin relative path and uses host session credentials.
 

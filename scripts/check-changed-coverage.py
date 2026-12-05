@@ -15,7 +15,9 @@ import tokenize
 
 PACKAGE_CHECK = runpy.run_path(str(Path(__file__).with_name("check-package-coverage.py")))
 SOURCE = re.compile(r"(?:packages|services|demo|examples)/[^/]+/src/(?!.*\.d\.ts$).+\.(?:ts|tsx)$")
-PYTHON = re.compile(r"(?:packages/python/src/lucidnodes_memory|examples/python)/.+\.py$")
+PYTHON_SDK = "packages/python/src/lucidllm_memory/"
+DEV13_PYTHON_SDK = "packages/python/src/lucidnodes_memory/"
+PYTHON = re.compile(r"(?:packages/python/src/(?:lucidllm_memory|lucidnodes_memory)|examples/python)/.+\.py$")
 BOUNDARY = re.compile(
     r"(?:compose\.yaml|packages/server/migrations/.*\.sql|(?:packages|services|demo|examples)/[^/]+/src/.*\.(?:[cm]ts|[cm]?js|css))$"
 )
@@ -42,6 +44,15 @@ def changed_paths(base, candidate, checkout=Path(".")):
     return dict(zip(fields[1::2], fields[::2], strict=True))
 
 
+def relocated_python_sources(paths):
+    return {
+        name: old
+        for name, status in paths.items()
+        if status == "A" and name.startswith(PYTHON_SDK) and PYTHON.fullmatch(name)
+        if paths.get(old := DEV13_PYTHON_SDK + name[len(PYTHON_SDK):]) == "D"
+    }
+
+
 def capture(base):
     if not re.fullmatch(r"[0-9a-f]{40}", base):
         raise EvidenceError("Supply the full 40-character comparison commit SHA.")
@@ -56,22 +67,31 @@ def capture(base):
         raise EvidenceError("The comparison commit must be an ancestor of the tested candidate.")
     scopes = {"typescript": {}, "python": {}}
     boundaries, removed = {}, {}
-    for name, status in changed_paths(base, candidate).items():
+    paths = changed_paths(base, candidate)
+    relocations = relocated_python_sources(paths)
+    relocated_from = set(relocations.values())
+    for name, status in paths.items():
         is_python = bool(PYTHON.fullmatch(name))
         is_typescript = bool(SOURCE.fullmatch(name))
         if BOUNDARY.fullmatch(name):
             boundaries[name] = digest(git("cat-file", "blob", f"{base if status == 'D' else candidate}:{name}"))
         elif is_typescript or is_python:
             if status == "D":
-                removed[name] = digest(git("cat-file", "blob", f"{base}:{name}"))
+                if name not in relocated_from:
+                    removed[name] = digest(git("cat-file", "blob", f"{base}:{name}"))
                 continue
             content = git("cat-file", "blob", f"{candidate}:{name}")
             path = Path(name)
             if path.is_symlink() or not path.is_file() or path.read_bytes() != content:
                 raise EvidenceError(f"Working source differs from the candidate Git blob for {name}.")
+            before_name = relocations.get(name, name)
+            diff_inputs = (
+                (f"{base}:{before_name}", f"{candidate}:{name}")
+                if before_name != name else (base, candidate, "--", ":(literal)" + name)
+            )
             revisions = git(
                 "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
-                "--text", "--unified=0", "--inter-hunk-context=0", base, candidate, "--", ":(literal)" + name,
+                "--text", "--unified=0", "--inter-hunk-context=0", *diff_inputs,
             )
             changed = set()
             for old_start, old_count, start, count in HUNK.findall(revisions):
@@ -80,7 +100,7 @@ def capture(base):
                     changed.update(range(start, start + count))
                 else:
                     old_start, old_count = int(old_start), int(old_count or b"1")
-                    before = git("cat-file", "blob", f"{base}:{name}").decode()
+                    before = git("cat-file", "blob", f"{base}:{before_name}").decode()
                     after = content.decode()
                     changed.update(deletion_anchors(before, after, old_start, old_count, start, is_python))
             language = "python" if is_python else "typescript"
@@ -394,6 +414,9 @@ def verify_checkout(checkout, manifest_path, base):
     actual = {name: record.get("added") for name, record in manifest["typescript"].items()}
     if any(type(added) is not bool for added in actual.values()) or actual != expected:
         raise EvidenceError("The captured TypeScript additions differ from the verified Git comparison.")
+    expected_python = {name for name, status in paths.items() if PYTHON.fullmatch(name) and status != "D"}
+    if set(manifest["python"]) != expected_python:
+        raise EvidenceError("The captured Python source paths differ from the verified Git comparison.")
 
 
 def main():

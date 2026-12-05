@@ -30,8 +30,8 @@ license_bytes = Path("LICENSE").read_bytes()
 project_notice = Path("NOTICE").read_bytes()
 project_metadata = tomllib.loads((project / "pyproject.toml").read_text())["project"]
 version = project_metadata["version"]
-archive_root = f"lucidnodes_memory-{version}"
-if project_metadata["name"] != "lucidnodes-memory" or project_metadata["license"] != "Apache-2.0":
+archive_root = f"lucidllm_memory-{version}"
+if project_metadata["name"] != "lucidllm-memory" or project_metadata["license"] != "Apache-2.0":
     raise SystemExit("Expected the reviewed Python package identity and license.")
 expected_metadata = {
     "Name": [project_metadata["name"]],
@@ -39,6 +39,7 @@ expected_metadata = {
     "Summary": [project_metadata["description"]],
     "Requires-Python": [project_metadata["requires-python"]],
     "Requires-Dist": project_metadata["dependencies"],
+    "Project-URL": [f"{name}, {url}" for name, url in project_metadata["urls"].items()],
     "License-Expression": ["Apache-2.0"],
     "License-File": project_metadata["license-files"],
 }
@@ -46,7 +47,7 @@ module = {"__init__.py", "client.py", "models.py", "wire.py", "py.typed"}
 with ZipFile(wheel) as archive:
     names = [member.filename for member in archive.infolist() if not member.is_dir()]
     metadata = f"{archive_root}.dist-info/"
-    expected = {f"lucidnodes_memory/{name}" for name in module} | {
+    expected = {f"lucidllm_memory/{name}" for name in module} | {
         f"{metadata}{name}" for name in (
             "METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "licenses/NOTICE", "licenses/THIRD_PARTY_NOTICES.txt",
         )
@@ -71,7 +72,7 @@ with tarfile.open(sdist, "r:gz") as archive:
             if path.is_absolute() or ".." in path.parts or path.parts[0] != archive_root:
                 raise SystemExit("Python source distribution has an unsafe path.")
             names.append(PurePosixPath(*path.parts[1:]).as_posix())
-    expected = {f"src/lucidnodes_memory/{name}" for name in module} | {
+    expected = {f"src/lucidllm_memory/{name}" for name in module} | {
         "LICENSE", "NOTICE", "README.md", "PKG-INFO", "pyproject.toml", "THIRD_PARTY_NOTICES.txt",
     }
     require_inventory(names, expected, expected | {"uv.lock", "tests/test_scaffold.py", "tests/test_sdk.py", ".python-version"})

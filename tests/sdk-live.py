@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-import lucidnodes_memory as sdk
+import lucidllm_memory as sdk
 
 assert Path(sdk.__file__).is_relative_to(Path(sys.prefix))
 SETTINGS = {"base_url": os.environ["SDK_BASE_URL"], "api_key": os.environ["SDK_API_KEY"]}

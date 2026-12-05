@@ -2,7 +2,7 @@
 
 Run this Express host with `npm run demo:dev:server` after building. It uses the public TypeScript client to reach the separate Memory service. See [workspace verification](../../docs/development.md#install-and-build).
 
-The proposed Express workspace owns demo session identity and the dashboard-facing route adapter. It runs as a separate process and imports the public TypeScript client from `@lucidnodes/memory`. The service under `services/memory` owns memory persistence and authorization. This Markdown scaffold defines the host integration for Phase 1.
+The proposed Express workspace owns demo session identity and the dashboard-facing route adapter. It runs as a separate process and imports the public TypeScript client from `@lucidllm/memory`. The service under `services/memory` owns memory persistence and authorization. This Markdown scaffold defines the host integration for Phase 1.
 
 Follow [demo setup](../../docs/demo.md) for installation and walkthrough. Use the [TypeScript SDK guide](../../docs/sdk-typescript.md) and the [API reference](../../docs/api.md) when implementing this adapter.
 

@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
+import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 
 export async function main(args: string[], env: NodeJS.ProcessEnv) {
   const [command, argument, ...rest] = args;

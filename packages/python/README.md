@@ -1,8 +1,8 @@
-# lucidnodes-memory
+# lucidllm-memory
 
 The typed package exports `MemoryClient`, `AsyncMemoryClient`, response models and `MemoryApiError`. See [workspace verification](../../docs/development.md#install-and-build).
 
-Python 3.12+ HTTP SDK for connecting to the same Memory v1 service as Node applications. The distribution imports as `lucidnodes_memory`.
+Python 3.12+ HTTP SDK for connecting to the same Memory v1 service as Node applications. The distribution imports as `lucidllm_memory`.
 
 ## Public surface
 
@@ -14,4 +14,4 @@ The caller supplies HTTPS host configuration and a backend-only API key, or uses
 
 ## Repository layout and release
 
-Use `pyproject.toml` and `src/lucidnodes_memory/`. Place owned tests under this package and reuse cross-language contract fixtures in the repo test suite. Document source commands using the repo's `uv` workflow. Verify the published wheel and source distribution from independent virtual environments with no workspace imports. Import each documented class from the package root, type-check a consumer example, confirm sync and async behavior against a running service, and include applicable license/notice material in the package artifact.
+Use `pyproject.toml` and `src/lucidllm_memory/`. Place owned tests under this package and reuse cross-language contract fixtures in the repo test suite. Document source commands using the repo's `uv` workflow. Verify the published wheel and source distribution from independent virtual environments with no workspace imports. Import each documented class from the package root, type-check a consumer example, confirm sync and async behavior against a running service, and include applicable license/notice material in the package artifact.

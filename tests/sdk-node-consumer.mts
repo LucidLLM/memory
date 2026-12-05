@@ -1,6 +1,6 @@
 import {
   createMemoryClient, MemoryApiError, type AddOptions, type JsonObject, type Memory, type MetadataEquals, type Page,
-} from "@lucidnodes/memory";
+} from "@lucidllm/memory";
 
 const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "synthetic" });
 export async function consume(userId: string, metadata: JsonObject, options: AddOptions): Promise<Page> {

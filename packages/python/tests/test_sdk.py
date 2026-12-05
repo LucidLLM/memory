@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, quote_plus
 import httpx
 import pytest
 
-from lucidnodes_memory import AsyncMemoryClient, MemoryApiError, MemoryClient, SearchExplanation
+from lucidllm_memory import AsyncMemoryClient, MemoryApiError, MemoryClient, SearchExplanation
 
 _FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/sdk-http.json").read_text())
 _KEY = "synthetic-bearer"

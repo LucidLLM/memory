@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement, StrictMode } from "react";
 import { act, create } from "react-test-renderer";
-import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidnodes/memory-react";
-import { MemoryApiError } from "@lucidnodes/memory/browser";
+import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
+import { MemoryApiError } from "@lucidllm/memory/browser";
 
 test("React suppresses stale query, filters and session results when transports ignore abort", async () => {
   const pending = [];

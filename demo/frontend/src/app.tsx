@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import { createHostMemoryClient, MemoryApiError, type JsonObject, type Memory, type MetadataEquals, type PreviousResult } from "@lucidnodes/memory/browser";
-import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidnodes/memory-react";
+import { createHostMemoryClient, MemoryApiError, type JsonObject, type Memory, type MetadataEquals, type PreviousResult } from "@lucidllm/memory/browser";
+import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
 import { focusControl } from "./focus.js";
 
 type Alias = "Mira" | "Riley";

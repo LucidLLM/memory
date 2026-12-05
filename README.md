@@ -13,6 +13,10 @@ LucidLLM Memory adds durable memory to applications and AI agents. You run a sel
 | Build, test or propose a change | [Contributing](CONTRIBUTING.md) and the [development guide](docs/development.md) |
 | Review current work and future milestones | [testing](docs/testing.md), [roadmap](docs/roadmap.md), and [all documentation](docs/README.md) |
 
+For ordinary support, email [support@lucidllm.dev](mailto:support@lucidllm.dev). For a suspected vulnerability, follow the [private security reporting instructions](SECURITY.md).
+
+For the public release, the planned support policy covers the latest published version and targets acknowledgement within two business days.
+
 ## Preview status
 
 The dev14 candidate is verified for source builds and local package archives on the documented private self-hosted profile. It uses Node.js 24, Python 3.12 for the Python SDK, PostgreSQL 16, HTTP v1, and schema revision 4. Follow the [archive installation steps](docs/getting-started.md#install-candidate-packages) for these preview packages. The service binds to loopback by default. The service derives the workspace from its configured bearer. Your trusted application authenticates users and supplies the authorized user ID. See [security and data boundaries](docs/security.md).

@@ -1,6 +1,6 @@
 {
   "examples/react/src/app.tsx": {
-    "sha256": "77ed57ef412d694e6681bf47cd34efd973621fd721bf2375f2f06839386db9c9",
+    "sha256": "0a26dd22fbba5fc071fcf6ef2baeaa888fc18a99adbebc980fd200f895a30479",
     "reviews": [
       {
         "owners": [75],
@@ -32,7 +32,7 @@
     ]
   },
   "demo/server/src/app.ts": {
-    "sha256": "74f6d2702aa2c1049dddc8df140ff2acd839df8f878fcc873dbca94b9e8acb52",
+    "sha256": "6744ab2ad0743ec5497376b72cb4524576a0494f91ca3ca3c53a306d8f130ff2",
     "reviews": [
       {
         "owners": [
@@ -294,7 +294,7 @@
     ]
   },
   "demo/server/src/config.ts": {
-    "sha256": "505f645f7ffafa693c1c177e907e457c3448f082061296b8bdd12b49321955f9",
+    "sha256": "7d1ad0666026227e4e281b72a829b9243de54ee42a1107249f654b63349b3aad",
     "reviews": [
       {
         "owners": [
@@ -350,7 +350,7 @@
     ]
   },
   "examples/plain/src/cli.ts": {
-    "sha256": "2f08602415875e7070533a5b5a9b65f8ca2c38400d092e282b1cdd49c9094e44",
+    "sha256": "1acf3bb46ceda6b626033923ce0212934fbb80765b60b72b79023652a315fc45",
     "reviews": [
       {
         "owners": [47, 48, 50, 56],
@@ -378,7 +378,7 @@
     ]
   },
   "packages/core/src/canonical.ts": {
-    "sha256": "68ae4486d525839953ccf9ccba4bb5bb88e0ca1c7a919f3e877171f7b93770ac",
+    "sha256": "dbe0dc7af33a77e7a2e58072f63c34f955429d99657fb96e27b7463e4de5261a",
     "reviews": [
       {
         "owners": [5, 6, 9, 15, 17, 18],
@@ -411,7 +411,7 @@
     ]
   },
   "packages/client/src/client.ts": {
-    "sha256": "a0effa12cf8047795d3aad9eab0e91bbd1683cb992580cc5a65690c7866d44bf",
+    "sha256": "b3f9e869cbb2b91d122b7e3719e1620625ea6ddbbbb574cc48b4e78c0a356de4",
     "reviews": [
       {
         "owners": [6, 12, 20, 21, 30, 32, 46, 47, 67, 71, 72, 75, 93, 105, 106, 107, 108],
@@ -432,7 +432,7 @@
     ]
   },
   "packages/client/src/browser.ts": {
-    "sha256": "8196c33ba595ad39a4ea93ec09b030a64c0dd666265a9d92f194f60483879907",
+    "sha256": "4cb94d54ddc90f566314203918d8dd35bce1e8b963ae22f26bd2be40f0000df9",
     "reviews": [
       {
         "owners": [19, 20, 24, 26, 27, 28, 31, 32],
@@ -447,7 +447,7 @@
     ]
   },
   "packages/client/src/index.ts": {
-    "sha256": "0001a177d7780a1465ecb5042b8b46a02c65ebe46e27d31a070b2feffcd9a13e",
+    "sha256": "6adad6b5a9896dbca163717c03c787c2f843a0c4b8cdf522469db64a49a58434",
     "reviews": [
       {
         "owners": [14, 15, 19, 21, 25, 30, 33],
@@ -466,7 +466,7 @@
     ]
   },
   "packages/client/src/types.ts": {
-    "sha256": "dced6b45ba268d9559ced734fcd1e72d4d33010331dbdf748b746cd539f99a5c",
+    "sha256": "5ff3694a395d5079037972e99eab83217bdd1eb99ee32b7c32c7f4780b684162",
     "reviews": [
       {
         "owners": [
@@ -498,7 +498,7 @@
     ]
   },
   "packages/client/src/transport.ts": {
-    "sha256": "39469ff813e0d7fd7cf49e1b362f508155807cacea49ea7b29d65560c75211d7",
+    "sha256": "04f4a7387fa5525480739c046ce8483898c6aad3f2e96b87dfc29769150cfd06",
     "reviews": [
       {
         "owners": [
@@ -554,7 +554,7 @@
     ]
   },
   "packages/server/src/app.ts": {
-    "sha256": "c824ad715830ba4add8964aea078501275fd857cf4d6cfb1a3a947ade3b96493",
+    "sha256": "b5ad21de03a3c36e58f5d7d4e9367471d7929129ec3d161902eb857d3e595e03",
     "reviews": [
       {
         "owners": [
@@ -758,7 +758,7 @@
     ]
   },
   "demo/frontend/src/app.tsx": {
-    "sha256": "f26b67ed7dd9e5f13fd24f23994477686f0a3eed230b4336b40a07935a49c6b9",
+    "sha256": "5bb6cf25ad706898cec0b7b9df9cd1ad7cb878a7e18cfe2a4d76d1ec9840d5f4",
     "reviews": [
       {
         "owners": [
@@ -1225,7 +1225,7 @@
     ]
   },
   "packages/react/src/index.ts": {
-    "sha256": "f9876f278b5190a678db2de78f3fcf6b3c7ed80af6fb2bf7de3ab4a7511c18dc",
+    "sha256": "50fe455b20013944bda0a3cab71237595837d52ec5594592d3884cd761635612",
     "reviews": [
       {
         "owners": [
@@ -1249,7 +1249,7 @@
     ]
   },
   "packages/server/src/cursor.ts": {
-    "sha256": "d50b893cdbbeed30580a08071ae89be62a5b305c7a411bc4d17babc6b69af0b7",
+    "sha256": "22ac63c6c7e49ed901db59be5436a4c3e05ec1bdeb3e7b3ec0590ffea678e389",
     "reviews": [
       {
         "owners": [6, 8, 10, 11],
@@ -1318,7 +1318,7 @@
     ]
   },
   "packages/server/src/storage.ts": {
-    "sha256": "b7c0ae69f9397f539747bb8d116b3a98e6f73ee7410627a9a6f74e3d8093e386",
+    "sha256": "89e4a874fde8bad3b373547a8816d794e2300f9d7abe1b22521aa901ac466416",
     "reviews": [
       {
         "owners": [31, 52, 56, 66, 67, 75, 84, 87, 99, 116, 133, 134, 136, 142, 143],
@@ -1348,7 +1348,7 @@
     ]
   },
   "services/memory/src/cli.ts": {
-    "sha256": "b5008a10dde43928c8fd377625741cfcc255fece5415e609f14232d536d7e066",
+    "sha256": "33858494313522ec6184724406a62516aa2c9bc53438157bdfe2eda5c1732680",
     "reviews": [
       {
         "owners": [

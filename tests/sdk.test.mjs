@@ -3,8 +3,8 @@ import { getEventListeners, once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import test from "node:test";
-import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
-import { createHostMemoryClient, MemoryApiError as BrowserMemoryApiError } from "@lucidnodes/memory/browser";
+import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
+import { createHostMemoryClient, MemoryApiError as BrowserMemoryApiError } from "@lucidllm/memory/browser";
 
 const fixture = JSON.parse(await readFile("tests/fixtures/contracts/sdk-http.json", "utf8"));
 const key = "synthetic-bearer";

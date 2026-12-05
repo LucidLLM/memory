@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
-import { schemas } from "@lucidnodes/memory-contracts";
+import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
+import { schemas } from "@lucidllm/memory-contracts";
 import { unicodeCases } from "./fixtures/contracts/unicode-cases.mjs";
 
 const user = "unicode-fixture";

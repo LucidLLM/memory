@@ -6,8 +6,8 @@ The React 18.3.1 and Vite 6.4.4 dashboard is the browser UI for the [full demo](
 
 ## Browser integration
 
-- Construct the host transport with `createHostMemoryClient` from `@lucidnodes/memory/browser` and the relative `/api/memory` base path. Use the host's existing same-origin session when sending requests.
-- Supply that client through `MemoryProvider` from `@lucidnodes/memory-react`. Use `useMemorySearch` for the retrieval view and `useMemoryClient` for direct access to documented operations.
+- Construct the host transport with `createHostMemoryClient` from `@lucidllm/memory/browser` and the relative `/api/memory` base path. Use the host's existing same-origin session when sending requests.
+- Supply that client through `MemoryProvider` from `@lucidllm/memory-react`. Use `useMemorySearch` for the retrieval view and `useMemoryClient` for direct access to documented operations.
 - Use public host session endpoints for initialization, alias selection and session end. Persist app memory through the API. Keep local UI state for forms, routing and view preferences.
 - Keep Vite public configuration limited to browser-safe values. The development proxy target is host configuration. Service credentials and database options live in the private process environments.
 - Use the public contract's status and error vocabulary for user-facing behavior. Show concise human-readable text and the request identifier on a failure where available.

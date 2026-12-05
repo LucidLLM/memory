@@ -45,7 +45,7 @@ if has_changes python; then
     project=packages/python
     uv sync --project "$project" --python 3.12 --locked
     uv run --project "$project" --locked pytest -c "$project/pyproject.toml" "$project/tests" \
-        --junitxml="$artifacts/changed-python.xml" --cov=lucidnodes_memory --cov=examples/python --cov-branch \
+        --junitxml="$artifacts/changed-python.xml" --cov=lucidllm_memory --cov=examples/python --cov-branch \
         --cov-config="$project/pyproject.toml" --cov-report=json:"$python_json"
     python3.12 -I scripts/check-test-report.py python "$artifacts/changed-python.xml" "$python_json"
 fi

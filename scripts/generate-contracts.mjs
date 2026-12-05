@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { operations, schemas } from "@lucidnodes/memory-contracts";
+import { operations, schemas } from "@lucidllm/memory-contracts";
 import { z } from "zod";
 
 const schemaFormat = "https://json-schema.org/draft/2020-12/schema";

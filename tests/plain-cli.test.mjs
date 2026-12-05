@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { MemoryApiError } from "@lucidnodes/memory";
+import { MemoryApiError } from "@lucidllm/memory";
 import { formatFailure, main as plainMain } from "../examples/plain/dist/cli.js";
 
 const run = promisify(execFile);

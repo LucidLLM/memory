@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Add, Json } from "@lucidnodes/memory-contracts";
+import type { Add, Json } from "@lucidllm/memory-contracts";
 
 export function canonicalJson(value: Json): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);

@@ -113,7 +113,7 @@ def check_python(junit_path, coverage_path):
     if count < 40 or withheld:
         raise SystemExit("The Python runner must pass all tests and execute at least the 40 workspace and SDK cases.")
     coverage = json.loads(coverage_path.read_text(encoding="utf-8"))["files"]
-    summaries = [data["summary"] for path, data in coverage.items() if "/lucidnodes_memory/" in f"/{path}"]
+    summaries = [data["summary"] for path, data in coverage.items() if "/lucidllm_memory/" in f"/{path}"]
     metrics = ("covered_lines", "num_statements", "covered_branches", "num_branches")
     sdk = {metric: sum(summary[metric] for summary in summaries) for metric in metrics}
     example = coverage.get("examples/python/memory_example.py", {}).get("summary", {})

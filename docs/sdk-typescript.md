@@ -6,16 +6,16 @@ The SDK exposes a trusted Node client and a same-origin browser transport. It us
 
 | Application | Public entry | Credential |
 | --- | --- | --- |
-| Node application, worker, or server action | `@lucidnodes/memory` | Service Bearer key from backend secret configuration. |
-| Browser with an application backend | `@lucidnodes/memory/browser` | Existing same-origin application session and host CSRF mechanism. |
-| React 18 application | `@lucidnodes/memory-react` plus the browser client | Same as the framework-independent browser path. |
-| Custom self-hosted network service | `@lucidnodes/memory-server` | Host-owned service configuration and PostgreSQL connection. |
+| Node application, worker, or server action | `@lucidllm/memory` | Service Bearer key from backend secret configuration. |
+| Browser with an application backend | `@lucidllm/memory/browser` | Existing same-origin application session and host CSRF mechanism. |
+| React 18 application | `@lucidllm/memory-react` plus the browser client | Same as the framework-independent browser path. |
+| Custom self-hosted network service | `@lucidllm/memory-server` | Host-owned service configuration and PostgreSQL connection. |
 
-After a registry release, a backend installs the client with `npm install @lucidnodes/memory`. The React integration adds `@lucidnodes/memory-react` and a compatible React peer. During development install the packed artifacts listed by the release checks. The published client includes its runtime contract dependency transitively. The React layer is optional. Plain Node and React examples exercise separate install paths. The Express dashboard BFF connects to the memory host through the public server-side SDK and serves a browser-safe route.
+After a registry release, a backend installs the client with `npm install @lucidllm/memory`. The React integration adds `@lucidllm/memory-react` and a compatible React peer. During development install the packed artifacts listed by the release checks. The published client includes its runtime contract dependency transitively. The React layer is optional. Plain Node and React examples exercise separate install paths. The Express dashboard BFF connects to the memory host through the public server-side SDK and serves a browser-safe route.
 
 ## Node client
 
-Import `createMemoryClient({ baseUrl, apiKey, fetch?, timeoutMs? })` from `@lucidnodes/memory`. Accept a service origin with an optional documented deployment path, and append the API paths predictably. Loopback hosts `localhost`, `127.0.0.1` and `[::1]` may use HTTP. Remote endpoints require HTTPS. A deployment prefix uses ordinary ASCII path segments such as `/memory`. Reject credentials embedded in URLs, query/hash fragments on the base URL, and incompatible input before dispatch. Resolve only documented operation paths and encode every path segment and query parameter. Leave ownership of a caller-provided fetch implementation with its caller.
+Import `createMemoryClient({ baseUrl, apiKey, fetch?, timeoutMs? })` from `@lucidllm/memory`. Accept a service origin with an optional documented deployment path, and append the API paths predictably. Loopback hosts `localhost`, `127.0.0.1` and `[::1]` may use HTTP. Remote endpoints require HTTPS. A deployment prefix uses ordinary ASCII path segments such as `/memory`. Reject credentials embedded in URLs, query/hash fragments on the base URL, and incompatible input before dispatch. Resolve only documented operation paths and encode every path segment and query parameter. Leave ownership of a caller-provided fetch implementation with its caller.
 
 Construction validates configuration without making a network call. The factory preserves caller cancellation, sets bounded deadlines, and produces no global state, service discovery, or background work. Every protected v1 memory operation takes an explicit application `userId`. The service derives the workspace from the service credential. The application must authorize the user identifier before invoking the client.
 
@@ -65,14 +65,14 @@ Each operation sends one attempt. The default deadline is 10 seconds. `timeoutMs
 
 ## Browser host client and React
 
-The `@lucidnodes/memory/browser` entry exports `createHostMemoryClient({ basePath, fetch?, timeoutMs?, csrfToken? })`. It accepts a same-origin relative path such as `/api/memory`, uses same-origin fetch mode and sends same-origin application cookies, and has no option for a service API key. Reject absolute and protocol-relative URLs or path forms resolving outside the host prefix. Give `csrfToken` a callback that reads the current host-supplied token. The client sends it as `X-Memory-CSRF` on non-GET routes. The host validates its CSRF policy and derives the actor from the session. A browser-selected user value, if the host accepts one as an expected scope assertion, is checked after host authentication. The BFF obtains the final user ID from its host auth policy and supplies it to the upstream server-side SDK.
+The `@lucidllm/memory/browser` entry exports `createHostMemoryClient({ basePath, fetch?, timeoutMs?, csrfToken? })`. It accepts a same-origin relative path such as `/api/memory`, uses same-origin fetch mode and sends same-origin application cookies, and has no option for a service API key. Reject absolute and protocol-relative URLs or path forms resolving outside the host prefix. Give `csrfToken` a callback that reads the current host-supplied token. The client sends it as `X-Memory-CSRF` on non-GET routes. The host validates its CSRF policy and derives the actor from the session. A browser-selected user value, if the host accepts one as an expected scope assertion, is checked after host authentication. The BFF obtains the final user ID from its host auth policy and supplies it to the upstream server-side SDK.
 
 The application creates and owns its browser client, and the provider receives that instance. With React StrictMode, duplicate development mounts or effect redraws must stay safe. Pass the browser client to `MemoryProvider`. Set `sessionKey` to a value that changes whenever the host session changes. `useMemoryClient()` retrieves the client. `useMemorySearch({ userId, query, limit?, sourceRef?, createdFrom?, metadataEquals?, explain? }, { enabled? })` exposes idle, loading, empty, success, error and cancelled states and a `cancel()` action. The application controls view state, routing, CSS, and any authorized user selector. Support empty, loading, successful, failed, and cancelled states, including an older search completing after a newer one. Cancellation and stale-result suppression apply across unmount and changes to the query, source filter, creation cutoff, metadata filter, explanation setting or session. The completed result carries its validated explanation when requested. React is a peer dependency and production browser builds enforce the absence of service credentials and Node-only imports.
 
 ## Call the local service
 
 ```ts
-import { createMemoryClient } from "@lucidnodes/memory";
+import { createMemoryClient } from "@lucidllm/memory";
 
 const client = createMemoryClient({
   baseUrl: process.env.MEMORY_BASE_URL ?? "http://127.0.0.1:8787",

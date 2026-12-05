@@ -45,9 +45,9 @@ Use an ID from this run for the scoped get, patch and delete calls described in 
 
 | Consumer | Package and next step |
 | --- | --- |
-| TypeScript | `@lucidnodes/memory`. Start with the [TypeScript guide](sdk-typescript.md) or [plain example](../examples/plain/README.md). |
-| React website | `@lucidnodes/memory-react` with the browser entry from `@lucidnodes/memory`. Send requests through your host backend. Start with the [React example](../examples/react/README.md). |
-| Python | `lucidnodes-memory`, import `lucidnodes_memory`. Follow the [Python guide](sdk-python.md) or [runnable example](../examples/python/README.md). |
+| TypeScript | `@lucidllm/memory`. Start with the [TypeScript guide](sdk-typescript.md) or [plain example](../examples/plain/README.md). |
+| React website | `@lucidllm/memory-react` with the browser entry from `@lucidllm/memory`. Send requests through your host backend. Start with the [React example](../examples/react/README.md). |
+| Python | `lucidllm-memory`, import `lucidllm_memory`. Follow the [Python guide](sdk-python.md) or [runnable example](../examples/python/README.md). |
 
 Use `bash scripts/autodev-verify 1D` to build, install and stage the seven verified release archives. See [prerelease verification](releasing.md#prerelease-verification). For your own source-built service, follow the TypeScript and Python SDK guides above. Keep service URLs and bearer credentials in trusted configuration. Applications using the React kit keep the bearer key in their backend.
 
@@ -66,10 +66,10 @@ In clean consumer directories outside the source checkout, install the Node clie
 
 ```sh
 npm install --ignore-scripts \
-  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-contracts-0.1.0-dev.14.tgz" \
-  "$MEMORY_ARTIFACT_DIR/lucidnodes-memory-0.1.0-dev.14.tgz"
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-0.1.0-dev.14.tgz" \
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-0.1.0-dev.14.tgz"
 python3.12 -m venv .venv
-.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidnodes_memory-0.1.0.dev14-py3-none-any.whl"
+.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-0.1.0.dev14-py3-none-any.whl"
 ```
 
 To install from source, use the `.tar.gz` in a separate Python environment. The TypeScript and Python SDK guides show how to configure your local service URL and perform a scoped write and read.

@@ -2,7 +2,7 @@
 
 Run the terminal example with the public Python SDK. The workspace gate verifies this source against a clean installation of the SDK wheel. See [workspace verification](../../docs/development.md#install-and-build).
 
-This example shows the `lucidnodes_memory` Python SDK connecting to the same self-hosted Memory service as the TypeScript examples. Python 3.12 is the initial target. The example exercises HTTP from a Python process and uses synthetic private test configuration. Use dedicated synthetic data for the walkthrough.
+This example shows the `lucidllm_memory` Python SDK connecting to the same self-hosted Memory service as the TypeScript examples. Python 3.12 is the initial target. The example exercises HTTP from a Python process and uses synthetic private test configuration. Use dedicated synthetic data for the walkthrough.
 
 ## Prepare
 

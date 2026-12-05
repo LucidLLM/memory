@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { schemas } from "@lucidnodes/memory-contracts";
+import { schemas } from "@lucidllm/memory-contracts";
 import type { Position, Scope } from "./storage.js";
 
 export function readCursorPosition(readPayload: () => string, expectedScope: () => string): Position | undefined {

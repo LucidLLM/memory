@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
-import { schemas } from "@lucidnodes/memory-contracts";
+import { schemas } from "@lucidllm/memory-contracts";
 import { captureChildCoverage, closeServer, listen, request, status } from "./service-fixture.mjs";
 
 async function observe(result, milliseconds, description) {

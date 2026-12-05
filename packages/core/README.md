@@ -1,4 +1,4 @@
-# @lucidnodes/memory-core
+# @lucidllm/memory-core
 
 The public package exports `canonicalJson` and `addFingerprint` for deterministic scoped service commands. The `coreState` scaffold export remains available. See [workspace verification](../../docs/development.md#install-and-build).
 

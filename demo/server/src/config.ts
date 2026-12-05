@@ -1,4 +1,4 @@
-import { createMemoryClient, MemoryApiError } from "@lucidnodes/memory";
+import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 
 export function demoConfig(env: NodeJS.ProcessEnv) {
   const baseUrl = env.DEMO_MEMORY_BASE_URL;

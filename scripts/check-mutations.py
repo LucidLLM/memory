@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 
 TYPESCRIPT = Path("packages/server/src/app.ts")
 EMITTED = Path("packages/server/dist/app.js")
-PYTHON = Path("packages/python/src/lucidnodes_memory/wire.py")
+PYTHON = Path("packages/python/src/lucidllm_memory/wire.py")
 TS_CURSOR = Path("packages/contracts/src/schema.ts")
 FOCUS = Path("demo/frontend/src/focus.ts")
 TRANSACTION = Path("packages/server/src/database.ts")
@@ -33,7 +33,7 @@ OUTCOMES = ("killed", "survived", "uncovered", "equivalent", "timeout", "error")
 CHECKPOINTS = {f"# Mutation checkpoint {code} guarded write" for code in ("55P02", "55P03")}
 READ_ONLY_OBSERVATION = "# Read-only fixture observed: PostgreSQL read-only transactions with all required runtime grants."
 READINESS_CHECKPOINT = "# Readiness verified: read-only PostgreSQL stayed unavailable with write grants and recovered one linked receipt after reconnection."
-LABEL = "com.lucidnodes.memory.phase1a"
+LABEL = "com.lucidllm.memory.phase1a"
 NODE_UNICODE_CASES = (
     "Unicode request cases agree with the runtime contract and preserve transport values",
     "Unicode cursor responses validate and preserve exact opaque values",
@@ -632,7 +632,7 @@ def python_line_hits(report):
 def measure_python_scope(artifacts, scope, variants, tests, case_count, witness):
     baseline_xml = artifacts / f"{scope}.xml"
     baseline_json = artifacts / f"{scope}.json"
-    baseline = run_python(artifacts, scope, baseline_xml, tests, "--cov=lucidnodes_memory", "--cov-branch",
+    baseline = run_python(artifacts, scope, baseline_xml, tests, "--cov=lucidllm_memory", "--cov-branch",
                           "--cov-config=packages/python/pyproject.toml", f"--cov-report=json:{baseline_json}")
     require_pristine(baseline, witness(baseline, variants[0], baseline_xml))
     hits = python_line_hits(baseline_json)
@@ -652,8 +652,8 @@ def measure_python_scope(artifacts, scope, variants, tests, case_count, witness)
 def measure_python(artifacts):
     checked(["uv", "sync", "--project", "packages/python", "--python", "3.12", "--locked"], 120, "Locked uv install")
     checked([str(PYTHON_EXECUTABLE), "-B", "-c",
-             "from pathlib import Path; from lucidnodes_memory import wire; "
-             "assert Path(wire.__file__).resolve() == Path('packages/python/src/lucidnodes_memory/wire.py').resolve()"],
+             "from pathlib import Path; from lucidllm_memory import wire; "
+             "assert Path(wire.__file__).resolve() == Path('packages/python/src/lucidllm_memory/wire.py').resolve()"],
             20, "Editable Python source check")
     return run_scopes({
         "python-wire-correlation": lambda: measure_python_scope(

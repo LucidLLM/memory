@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
-import { errorCodes, limits, operations, schemas } from "@lucidnodes/memory-contracts";
-import { MemoryApiError, type Memory, type MemoryClient } from "@lucidnodes/memory";
+import { errorCodes, limits, operations, schemas } from "@lucidllm/memory-contracts";
+import { MemoryApiError, type Memory, type MemoryClient } from "@lucidllm/memory";
 
 const identities = { Mira: "demo-mira", Riley: "demo-riley" } as const;
 type Alias = keyof typeof identities;

@@ -1,4 +1,4 @@
-import { contractState } from "@lucidnodes/memory-contracts";
+import { contractState } from "@lucidllm/memory-contracts";
 import { memoryMethods } from "./client.js";
 import { requester, safePrefix } from "./transport.js";
 import { MemoryApiError, type MemoryClient, type MemoryHistoryClient } from "./types.js";
