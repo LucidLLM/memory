@@ -112,6 +112,33 @@ class EvidenceLookupPage:
     next_cursor: str | None
 
 
+class EvidenceWithdrawalTarget(TypedDict):
+    id: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceWithdrawalItem:
+    id: str
+    revision: str
+    action: Literal["delete", "keep"]
+    remaining_evidence_refs: list[str]
+    retained_removed: int
+    retained_updated: int
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceWithdrawalPreview:
+    items: list[EvidenceWithdrawalItem]
+    review_token: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceWithdrawalReceipt:
+    deleted_ids: list[str]
+    kept_ids: list[str]
+
+
 @dataclass(frozen=True, slots=True)
 class RetentionPreview:
     items: list[RetentionCandidate]

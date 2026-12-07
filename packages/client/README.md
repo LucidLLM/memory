@@ -27,6 +27,8 @@ The schema-9 service supports optional semantic retrieval. Call `indexMemory({ u
 
 Call `lookupEvidence({ userId, evidenceRef })` through either factory to find current and retained references to an exact evidence ID. Follow `nextCursor` until it is null, even after an empty page. See the [lookup contract](../../docs/api.md#find-records-that-reference-a-revoked-evidence-id).
 
+Call `previewEvidenceWithdrawal({ userId, evidenceRef })` to review the effect of withdrawing an evidence ID. After approval, pass the preview's `reviewToken` and the complete list of reviewed `{ id, revision }` pairs to `applyEvidenceWithdrawal` with the same scope and evidence ID. If the service reports a conflict, refresh the preview and review it again. See [evidence withdrawal](../../docs/api.md#preview-and-apply-an-evidence-withdrawal).
+
 Call `previewRetention({ userId, createdThrough })` through either factory to review the oldest scoped memory IDs and current revisions at or before the cutoff. Pass selected ID and revision pairs to `applyRetention` to atomically delete that batch and receive the sorted `deletedIds`. Pass `cursor: null` to start paging and follow `nextCursor` with the same scope and filters. See [reviewed retention](../../docs/api.md#preview-scoped-retention).
 
 Use `refreshProfile({ userId, keys })` through either factory to derive scalar attributes from live scoped memory metadata. Each attribute identifies its supporting revision. Repeat the call after updating or deleting the source records. [Profile contract](../../docs/api.md#refresh-a-derived-profile).

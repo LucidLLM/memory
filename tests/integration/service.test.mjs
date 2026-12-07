@@ -16,6 +16,7 @@ import { exerciseExamples } from "./example-clis.mjs";
 import { exerciseExportUnavailable, exerciseScopedExport } from "./export-example.mjs";
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
 import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
+import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
 import { proveStandaloneCliMatrix } from "./standalone-cli-matrix.mjs";
 import { unicodeCases } from "../fixtures/contracts/unicode-cases.mjs";
@@ -968,7 +969,13 @@ async function proveDefaultPageSize({ service, database, apiKey, workspace }) {
   console.log("Default page verified: omitted limit returned 20 scoped records and one terminal record, then cleanup left no rows or receipts.");
 }
 
-test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout: 270_000 }, async (t) => {
+const runBrowser = process.env.LUCID_TEST_BROWSER === "1";
+const serviceTimeout = 270_000;
+// Chromium exercises the same service and database through additional sequential scenarios.
+const browserAllowance = 180_000;
+const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
+
+test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout }, async (t) => {
   const fixture = createServiceFixture();
   t.after(fixture.close);
   const { database, container, dbPassword, apiKey, workspaceBKey, cursorSecret, logs, connectionString,
@@ -1027,7 +1034,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   status(await request(service, "/ready"), 200, "Status");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1217,7 +1224,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1245,7 +1252,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -1268,6 +1275,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["007_revision_evidence.sql", "5be65bc738953c1b69f4f52e182a9d22ce6d2d3bb1a46fbf9b698c92daf04f34"],
         ["008_consolidation_decisions.sql", "e21b1ddb684f309a90db701655986b4da02bf23a97f3944afefe55f3a2acd985"],
         ["009_semantic_index.sql", "cca1d5c5cf8ea87dc59130a4a5c78f15100cd3aa0ab948d826e77d3da8b7f8f7"],
+        ["010_retention_batches.sql", "a6258166efd987386d586c374564ab65703eb20704be346a6aa43afa54d00c74"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1322,11 +1330,16 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           [fixtures[0].id, currentEvidence, previousEvidence]);
       }
       const embeddingIdentity = "9".repeat(64);
-      if (baselineVersion === 9) {
+      if (baselineVersion >= 9) {
         await previous.query(`
           UPDATE lucid_memory.memories SET embedding_revision=edit_revision, embedding_identity=$2, embedding=ARRAY[1, 0]
           WHERE id=$1
         `, [fixtures[0].id, embeddingIdentity]);
+      }
+      const retainedBatch = { workspace_id: workspace, user_id: owner, batch: "9".repeat(64) };
+      if (baselineVersion === 10) {
+        await previous.query("INSERT INTO lucid_memory.retention_batches VALUES ($1, $2, $3)",
+          [retainedBatch.workspace_id, retainedBatch.user_id, retainedBatch.batch]);
       }
       const before = (await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
       const ledgerBefore = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
@@ -1336,10 +1349,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
-      if (baselineVersion === 9) {
-        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows, []);
+      if (baselineVersion >= 9) {
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
+          baselineVersion === 10 ? [retainedBatch] : []);
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, []);
         const { rows } = await previous.query(`
           SELECT embedding_revision, embedding_identity, embedding FROM lucid_memory.memories WHERE id=$1
         `, [fixtures[0].id]);
@@ -1513,6 +1528,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await proveConsolidationDiscovery({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
   await proveConsolidationPreview({ baseUrl: scoped, apiKey, workspaceBKey });
   await proveEvidenceLookup({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
+  const withdrawalReplay = await exerciseEvidenceWithdrawal({ database, apiKey, workspace, workspaceBKey, cursorSecret });
   await proveRetentionPreview({ baseUrl: scoped, apiKey, workspaceBKey, database });
   await proveProfileRefresh({ baseUrl: scoped, apiKey, workspaceBKey, database });
   const retentionReplay = await proveRetentionApply({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
@@ -2604,6 +2620,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT, INSERT ON lucid_memory.add_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants;
   `);
   const writableUrl = new URL(connectionString);
   writableUrl.searchParams.set("options", "-c role=phase1a_runtime_grants");
@@ -2626,7 +2643,9 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
              has_table_privilege('lucid_memory.consolidation_decisions', 'INSERT') AND
              has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
-             has_table_privilege('lucid_memory.retention_batches', 'INSERT') AS has_grants
+             has_table_privilege('lucid_memory.retention_batches', 'INSERT') AND
+             has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
+             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AS has_grants
     `);
     assert.deepEqual(witness, { role: "phase1a_runtime_grants", mode: "on", has_grants: true });
   } finally {
@@ -2688,6 +2707,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await database.query("GRANT INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
   console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
+  assert.deepEqual(await restartedClient.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
+  await database.query("REVOKE INSERT ON lucid_memory.evidence_withdrawals FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await database.query("GRANT INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  console.log("Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   const writableReceipt = status(await submitReadOnly(), 201, "Receipt");
   assert.deepEqual(Object.keys(writableReceipt).sort(), ["created_at", "id"]);
   const writableRecord = status(await byId(service, apiKey, readOnlyOwner, writableReceipt.id), 200, "Memory");
@@ -2745,7 +2770,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   });
   await exerciseSemanticEvaluation({ fixture, service, adminEnv, database, apiKey, workspace, workspaceBKey, installed, logs });
   const browserReplayPrivate = [];
-  if (process.env.LUCID_TEST_BROWSER === "1") {
+  if (runBrowser) {
     const { exerciseBrowser } = await import("./browser-demo.mjs");
     if (installed) await exerciseExamples(installed, service, apiKey);
     const restartFrom = child.pid;

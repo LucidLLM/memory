@@ -19,11 +19,11 @@ const receipt = { id: sampleId, created_at: "2026-01-02T03:04:05.678Z" };
 
 function publicArgs(call, args) {
   if (call === "health" || call === "ready") return [];
-  const { user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, evidence_refs: evidenceRefs, created_from: createdFrom, created_through: createdThrough, metadata_equals: metadataEquals, ...rest } = args;
-  if (call === "lookup_evidence") {
-    const { evidence_ref: evidenceRef, ...input } = rest;
-    return [{ userId, evidenceRef, ...input }];
-  }
+  const {
+    user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, evidence_refs: evidenceRefs,
+    evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
+    metadata_equals: metadataEquals, ...rest
+  } = args;
   if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
   if (call === "preview_consolidation") return [{ userId, keepId: rest.keep_id, removeId: rest.remove_id }];
   if (call === "decide_consolidation") return [{
@@ -43,6 +43,8 @@ function publicArgs(call, args) {
   return [{ userId, ...rest, ...(sourceRef === undefined ? {} : { sourceRef }),
     ...(createdFrom === undefined ? {} : { createdFrom }),
     ...(createdThrough === undefined ? {} : { createdThrough }),
+    ...(evidenceRef === undefined ? {} : { evidenceRef }),
+    ...(reviewToken === undefined ? {} : { reviewToken }),
     ...(evidenceRefs === undefined ? {} : { evidenceRefs }),
     ...(metadataEquals === undefined ? {} : { metadataEquals }) }, ...(idempotencyKey ? [{ idempotencyKey }] : [])];
 }
@@ -73,6 +75,64 @@ test("evidence lookup validates requests and browser responses without leaking t
     if (valid) assert.equal((await pending).nextCursor, input.next_cursor);
     else await assert.rejects(pending, { kind: "response", requestId: sampleId });
   }
+});
+
+test("evidence withdrawal validates review and receipt bindings through the browser client", async () => {
+  const preview = fixture.vectors.find(({ call }) => call === "preview_evidence_withdrawal");
+  const approval = fixture.vectors.find(({ call }) => call === "apply_evidence_withdrawal");
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const previewInput = publicArgs(preview.call, preview.args)[0];
+  const approvedInput = publicArgs(approval.call, approval.args)[0];
+  let sent = 0;
+  let vector = preview;
+  let payload;
+  const sdk = createHostMemoryClient({
+    basePath: "/memory-host",
+    csrfToken: () => "fixture-csrf",
+    async fetch(url, init) {
+      sent++;
+      assert.equal(url, "/memory-host" + vector.request.path);
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers.get("authorization"), null);
+      assert.equal(init.headers.get("x-memory-csrf"), "fixture-csrf");
+      assert.deepEqual(JSON.parse(init.body), vector.request.body);
+      return response(200, payload);
+    },
+  });
+
+  for (const { schema, input, valid } of schemas) {
+    if (valid) continue;
+    if (schema === "EvidenceWithdrawalPreviewInput") {
+      await assert.rejects(sdk.previewEvidenceWithdrawal(...publicArgs(preview.call, input)), { kind: "validation" });
+    }
+    if (schema === "EvidenceWithdrawalApplyInput") {
+      await assert.rejects(sdk.applyEvidenceWithdrawal(...publicArgs(approval.call, input)), { kind: "validation" });
+    }
+  }
+  assert.equal(sent, 0);
+  const malformedPreviews = schemas.filter(({ schema, valid }) => schema === "EvidenceWithdrawalPreview" && !valid);
+  for (const invalid of malformedPreviews) {
+    payload = invalid.input;
+    await assert.rejects(sdk.previewEvidenceWithdrawal(previewInput), { kind: "response", requestId: sampleId });
+  }
+  payload = {
+    ...preview.response.body,
+    items: [{ ...preview.response.body.items[1], remaining_evidence_refs: [previewInput.evidenceRef] }],
+  };
+  await assert.rejects(sdk.previewEvidenceWithdrawal(previewInput), { kind: "response", requestId: sampleId });
+
+  vector = approval;
+  for (const invalid of [
+    ...schemas.filter(({ schema, valid }) => schema === "EvidenceWithdrawalReceipt" && !valid).map(({ input }) => input),
+    { ...approval.response.body, kept_ids: [] },
+    { ...approval.response.body, kept_ids: ["64613621-94aa-480f-8d69-665c9a468b20"] },
+  ]) {
+    payload = invalid;
+    await assert.rejects(sdk.applyEvidenceWithdrawal(approvedInput), { kind: "response", requestId: sampleId });
+  }
+  payload = approval.response.body;
+  assert.deepEqual(await sdk.applyEvidenceWithdrawal(approvedInput),
+    { deletedIds: payload.deleted_ids, keptIds: payload.kept_ids });
 });
 
 test("browser filtered semantic coverage validates selectors and bounded counts", async () => {
@@ -161,7 +221,14 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       assert.deepEqual(init.body === undefined ? null : JSON.parse(init.body), request.body);
       return response(incoming.status, incoming.body);
     } });
-    const methods = { lookup_evidence: "lookupEvidence", refresh_profile: "refreshProfile", apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory", semantic_index_coverage: "semanticIndexCoverage", filtered_semantic_index_coverage: "filteredSemanticIndexCoverage", discover_consolidation_candidates: "discoverConsolidationCandidates", preview_consolidation: "previewConsolidation", decide_consolidation: "decideConsolidation" };
+    const methods = {
+      lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
+      apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
+      apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory",
+      semantic_index_coverage: "semanticIndexCoverage", filtered_semantic_index_coverage: "filteredSemanticIndexCoverage",
+      discover_consolidation_candidates: "discoverConsolidationCandidates", preview_consolidation: "previewConsolidation",
+      decide_consolidation: "decideConsolidation",
+    };
     const method = methods[vector.call] ?? vector.call;
     const result = await sdk[method](...publicArgs(vector.call, vector.args));
     assert.equal(sent, 1);
@@ -175,6 +242,15 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       items: incoming.body.items.map(({ id, current_revision, live, retained }) => ({ id, currentRevision: current_revision, live, retained })),
       nextCursor: incoming.body.next_cursor,
     });
+    if (vector.call === "preview_evidence_withdrawal") assert.deepEqual(result, {
+      reviewToken: incoming.body.review_token,
+      items: incoming.body.items.map(({ id, revision, action, remaining_evidence_refs, retained_removed, retained_updated }) => ({
+        id, revision, action, remainingEvidenceRefs: remaining_evidence_refs,
+        retainedRemoved: retained_removed, retainedUpdated: retained_updated,
+      })),
+    });
+    if (vector.call === "apply_evidence_withdrawal") assert.deepEqual(result,
+      { deletedIds: incoming.body.deleted_ids, keptIds: incoming.body.kept_ids });
     if (vector.call === "apply_retention") assert.deepEqual(result, { deletedIds: incoming.body.deleted_ids });
     if (vector.call === "preview_retention") assert.deepEqual(result, {
       items: incoming.body.items.map(({ id, revision, created_at }) => ({ id, revision, createdAt: created_at })),
@@ -889,6 +965,12 @@ test("SDK transport classifies loss before headers and cleans up the request", a
     ["POST search", () => sdk.search({ userId: user, query: "fixture" }, { signal: external.signal, timeoutMs }), true],
     ["POST evidence lookup", () => sdk.lookupEvidence({ userId: user, evidenceRef: "Fixture.Revoked" },
       { signal: external.signal, timeoutMs }), true],
+    ["POST evidence withdrawal preview", () => sdk.previewEvidenceWithdrawal({ userId: user, evidenceRef: "Fixture.Revoked" },
+      { signal: external.signal, timeoutMs }), true],
+    ["POST evidence withdrawal apply", () => sdk.applyEvidenceWithdrawal({
+      userId: user, evidenceRef: "Fixture.Revoked", reviewToken: "a".repeat(64), items: [],
+    },
+      { signal: external.signal, timeoutMs }), false],
     ["POST filtered coverage", () => sdk.filteredSemanticIndexCoverage({ userId: user },
       { signal: external.signal, timeoutMs }), true],
     ["POST create", () => sdk.add({ userId: user, text: "fixture" }, {
@@ -912,6 +994,10 @@ test("SDK transport classifies loss before headers and cleans up the request", a
     { url: `${address}/v1/memories/search`, method: "POST", key: null, body: { user_id: user, query: "fixture" } },
     { url: `${address}/v1/memories/evidence/lookup`, method: "POST", key: null,
       body: { user_id: user, evidence_ref: "Fixture.Revoked" } },
+    { url: `${address}/v1/memories/evidence/withdrawal/preview`, method: "POST", key: null,
+      body: { user_id: user, evidence_ref: "Fixture.Revoked" } },
+    { url: `${address}/v1/memories/evidence/withdrawal/apply`, method: "POST", key: null,
+      body: { user_id: user, evidence_ref: "Fixture.Revoked", review_token: "a".repeat(64), items: [] } },
     { url: `${address}/v1/memories/semantic-index/coverage`, method: "POST", key: null, body: { user_id: user } },
     { url: `${address}/v1/memories`, method: "POST", key: "fixture-lost-dispatch", body: { user_id: user, text: "fixture" } },
   ]);

@@ -55,7 +55,7 @@ const fixtures = {
   deleted: "restoredeleted", activeKey: "fixture-replay-active", deletedKey: "fixture-replay-deleted",
   activeBefore: "beforeactive", activeRef: "Compose.Active-01", deletedRef: "Compose.Deleted-02",
 };
-const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql"];
+const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql"];
 const ledgerChecksums = migrationFiles.map((file) =>
   createHash("sha256").update(readFileSync(`packages/server/migrations/${file}`)).digest("hex"));
 const endpoint = "/v1/memories";
@@ -172,6 +172,11 @@ function assertRuntimePrivileges(project) {
         has_table_privilege('memory_runtime', 'lucid_memory.retention_batches', 'SELECT')
         AND has_table_privilege('memory_runtime', 'lucid_memory.retention_batches', 'INSERT')
         AND NOT has_table_privilege('memory_runtime', 'lucid_memory.retention_batches', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.evidence_withdrawals') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.evidence_withdrawals', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.evidence_withdrawals', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.evidence_withdrawals', 'UPDATE,DELETE,TRUNCATE')
         ELSE true END
       AND NOT pg_has_role('memory_runtime', 'memory_migrator', 'MEMBER');
   `);

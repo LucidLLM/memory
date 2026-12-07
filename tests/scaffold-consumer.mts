@@ -1,7 +1,8 @@
 import { contractState, schemas, type Add, type ScaffoldState } from "@lucidllm/memory-contracts";
 import { addFingerprint, coreState } from "@lucidllm/memory-core";
 import { createMemoryApp, serverState, type MemoryAppOptions } from "@lucidllm/memory-server";
-import { clientState, createMemoryClient, type EvidenceLookupPage } from "@lucidllm/memory";
+import { clientState, createMemoryClient, type EvidenceLookupPage, type EvidenceWithdrawalPreview,
+  type EvidenceWithdrawalReceipt } from "@lucidllm/memory";
 import { browserClientState, createHostMemoryClient, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type SemanticIndexReceipt, type HostMemoryClient } from "@lucidllm/memory/browser";
 import { reactState, MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
 
@@ -24,6 +25,16 @@ export const browserConsumer: HostMemoryClient = browser;
 export function lookupReferences(userId: string, evidenceRef: string): [Promise<EvidenceLookupPage>, Promise<EvidenceLookupPage>] {
   const node = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "fixture-credential" });
   return [node.lookupEvidence({ userId, evidenceRef }), browser.lookupEvidence({ userId, evidenceRef })];
+}
+
+export function reviewWithdrawal(userId: string, evidenceRef: string): Promise<EvidenceWithdrawalPreview> {
+  const node = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "fixture-credential" });
+  return node.previewEvidenceWithdrawal({ userId, evidenceRef });
+}
+
+export function approveWithdrawal(userId: string, evidenceRef: string, review: EvidenceWithdrawalPreview): Promise<EvidenceWithdrawalReceipt> {
+  const items = review.items.map(({ id, revision }) => ({ id, revision }));
+  return browser.applyEvidenceWithdrawal({ userId, evidenceRef, reviewToken: review.reviewToken, items });
 }
 
 export function browserDiscover(userId: string): Promise<ConsolidationCandidates> {

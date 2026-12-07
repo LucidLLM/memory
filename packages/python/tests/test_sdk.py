@@ -12,13 +12,17 @@ from urllib.parse import parse_qsl, quote_plus
 import httpx
 import pytest
 
-from lucidllm_memory import AsyncMemoryClient, MemoryApiError, MemoryClient, SearchExplanation
+from lucidllm_memory import (
+    AsyncMemoryClient, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, MemoryApiError, MemoryClient,
+    SearchExplanation,
+)
 
 _FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/sdk-http.json").read_text())
 _KEY = "synthetic-bearer"
 _BASE = "https://example.test/memory-host"
 _ID = _FIXTURE["request_id"]
 _USER = "fixture +/青"
+_REVIEW_TOKEN = "a" * 64
 
 
 def reply(status, body=None, *, request_id=_ID, media="application/json", raw=None):
@@ -49,6 +53,19 @@ def check_result(which, result, wire):
         assert asdict(result) == {"next_cursor": wire["next_cursor"], "items": [
             {key: item[key] for key in ("id", "current_revision", "live", "retained")} for item in wire["items"]
         ]}
+    if which == "preview_evidence_withdrawal":
+        assert isinstance(result, EvidenceWithdrawalPreview)
+        assert asdict(result) == {
+            "review_token": wire["review_token"],
+            "items": [
+                {key: item[key] for key in (
+                    "id", "revision", "action", "remaining_evidence_refs", "retained_removed", "retained_updated",
+                )} for item in wire["items"]
+            ],
+        }
+    if which == "apply_evidence_withdrawal":
+        assert isinstance(result, EvidenceWithdrawalReceipt)
+        assert asdict(result) == {key: wire[key] for key in ("deleted_ids", "kept_ids")}
     if which == "apply_retention":
         assert asdict(result) == {"deleted_ids": wire["deleted_ids"]}
     if which == "preview_retention":
@@ -253,6 +270,88 @@ def test_evidence_lookup_rejects_invalid_wire_values():
                 with pytest.raises(MemoryApiError) as failure:
                     client.lookup_evidence(user_id=_USER, evidence_ref="Fixture.Revoked")
                 assert failure.value.kind == "response"
+
+
+def test_evidence_withdrawal_rejects_invalid_fields_before_transport():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    methods = {
+        "EvidenceWithdrawalPreviewInput": "preview_evidence_withdrawal",
+        "EvidenceWithdrawalApplyInput": "apply_evidence_withdrawal",
+    }
+    target = {"id": _ID, "revision": _ID}
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _: pytest.fail("Invalid withdrawal fields reached transport"),
+    )) as client:
+        for vector in contract["schemas"]:
+            if vector["valid"] or vector["schema"] not in methods:
+                continue
+            operation = getattr(client, methods[vector["schema"]])
+            fields = vector["input"]
+            missing_approval = (
+                vector["schema"] == "EvidenceWithdrawalApplyInput" and not {"review_token", "items"} <= fields.keys()
+            )
+            if "workspace_id" in fields or missing_approval:
+                with pytest.raises(TypeError):
+                    operation(**fields)
+            else:
+                with pytest.raises(MemoryApiError) as failure:
+                    operation(**fields)
+                assert failure.value.kind == "validation"
+        for items in (None, [target] * 101):
+            with pytest.raises(MemoryApiError) as failure:
+                client.apply_evidence_withdrawal(user_id=_USER, evidence_ref="Fixture.Revoked",
+                                                 review_token=_REVIEW_TOKEN, items=items)
+            assert failure.value.kind == "validation"
+        for token in (None, _REVIEW_TOKEN.upper(), _REVIEW_TOKEN[:-1]):
+            with pytest.raises(MemoryApiError) as failure:
+                client.apply_evidence_withdrawal(user_id=_USER, evidence_ref="Fixture.Revoked",
+                                                 review_token=token, items=[target])
+            assert failure.value.kind == "validation"
+
+
+@pytest.mark.parametrize("changes", [
+    {"remaining_evidence_refs": ["Fixture.Revoked"]},
+    {"remaining_evidence_refs": ["Fixture.Independent", "Fixture.Independent"]},
+    {"action": "delete"},
+    {"retained_updated": 5},
+    {"retained_removed": True},
+])
+def test_evidence_withdrawal_rejects_malformed_preview(changes):
+    item = {"id": _ID, "revision": _ID, "action": "keep", "remaining_evidence_refs": ["Fixture.Independent"],
+            "retained_removed": 1, "retained_updated": 1}
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _: reply(200, {"items": [{**item, **changes}], "review_token": _REVIEW_TOKEN}),
+    )) as client:
+        with pytest.raises(MemoryApiError) as failure:
+            client.preview_evidence_withdrawal(user_id=_USER, evidence_ref="Fixture.Revoked")
+        assert failure.value.kind == "response"
+
+
+@pytest.mark.parametrize("fields", [{}, {"review_token": None}, {"review_token": _REVIEW_TOKEN.upper()}])
+def test_evidence_withdrawal_preview_requires_a_valid_review_token(fields):
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _: reply(200, {"items": [], **fields}),
+    )) as client:
+        with pytest.raises(MemoryApiError) as failure:
+            client.preview_evidence_withdrawal(user_id=_USER, evidence_ref="Fixture.Revoked")
+        assert failure.value.kind == "response"
+
+
+@pytest.mark.parametrize("receipt", [
+    {"deleted_ids": [], "kept_ids": []},
+    {"deleted_ids": [_ID], "kept_ids": [_ID.upper()]},
+    {"deleted_ids": [], "kept_ids": ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]},
+    {"deleted_ids": None, "kept_ids": [_ID]},
+])
+def test_evidence_withdrawal_rejects_unbound_receipts(receipt):
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _: reply(200, receipt),
+    )) as client:
+        with pytest.raises(MemoryApiError) as failure:
+            client.apply_evidence_withdrawal(user_id=_USER, evidence_ref="Fixture.Revoked",
+                                             review_token=_REVIEW_TOKEN,
+                                             items=[{"id": _ID, "revision": _ID}])
+        assert failure.value.kind == "response"
 
 
 def test_retention_preview_rejects_invalid_wire_values():
@@ -616,6 +715,9 @@ def test_owned_transport_logs_omit_query_scope_and_cursor(servers, caplog):
         ("get-503-unavailable", "get", 503, "unavailable", _ID, _ID, "http", True),
         ("search-503-unavailable", "search", 503, "unavailable", _ID, _ID, "http", True),
         ("evidence-503-unavailable", "lookup_evidence", 503, "unavailable", _ID, _ID, "http", True),
+        ("preview-withdrawal-503", "preview_evidence_withdrawal", 503, "unavailable", _ID, _ID, "http", True),
+        ("apply-withdrawal-503", "apply_evidence_withdrawal", 503, "unavailable", _ID, _ID, "http", False),
+        ("apply-withdrawal-stale", "apply_evidence_withdrawal", 409, "evidence_withdrawal_conflict", _ID, _ID, "http", False),
         ("filtered-coverage-503-unavailable", "filtered_semantic_index_coverage", 503, "unavailable", _ID, _ID, "http", True),
         ("add-503-unavailable", "add", 503, "unavailable", _ID, _ID, "http", False),
         ("update-503-unavailable", "update", 503, "unavailable", _ID, _ID, "http", False),
@@ -626,7 +728,8 @@ def test_owned_transport_logs_omit_query_scope_and_cursor(servers, caplog):
         ("invalid-success-id", "health", 200, None, "synthetic-invalid-id", None, "response", False),
     ],
     ids=[
-        "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable", "filtered-coverage-503-unavailable", "add-503-unavailable", "update-503-unavailable",
+        "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable", "preview-withdrawal-503",
+        "apply-withdrawal-503", "apply-withdrawal-stale", "filtered-coverage-503-unavailable", "add-503-unavailable", "update-503-unavailable",
         "read-500-unavailable", "read-503-other-code", "mismatched-error-id", "invalid-error-id", "invalid-success-id",
     ],
 )
@@ -635,12 +738,19 @@ def test_response_correlation_and_read_retryability(case, operation, status, cod
         "get": {"user_id": _USER, "id": _ID},
         "search": {"user_id": _USER, "query": "fact"},
         "lookup_evidence": {"user_id": _USER, "evidence_ref": "Fixture.Revoked"},
+        "preview_evidence_withdrawal": {"user_id": _USER, "evidence_ref": "Fixture.Revoked"},
+        "apply_evidence_withdrawal": {"user_id": _USER, "evidence_ref": "Fixture.Revoked",
+                                      "review_token": _REVIEW_TOKEN, "items": []},
         "filtered_semantic_index_coverage": {"user_id": _USER},
         "add": {"user_id": _USER, "text": "fact", "idempotency_key": "fixture-retry"},
         "update": {"user_id": _USER, "id": _ID, "patch": {"text": "fact", "if_revision": _ID}},
         "health": {},
     }[operation]
-    method = {"get": "GET", "search": "POST", "lookup_evidence": "POST", "filtered_semantic_index_coverage": "POST", "add": "POST", "update": "PATCH", "health": "GET"}[operation]
+    method = {
+        "get": "GET", "search": "POST", "lookup_evidence": "POST", "preview_evidence_withdrawal": "POST",
+        "apply_evidence_withdrawal": "POST", "filtered_semantic_index_coverage": "POST", "add": "POST",
+        "update": "PATCH", "health": "GET",
+    }[operation]
     marker = f"Wire response [{case}]"
     calls = []
     upstream = "Synthetic upstream error message"

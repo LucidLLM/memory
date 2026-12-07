@@ -29,6 +29,8 @@ Construction validates configuration without making a network call. The factory 
 | `previewConsolidation(input, options?)` | Explicit `userId`, `keepId` and `removeId`. | Reviewed IDs, revisions, source evidence, and proposed replacement. |
 | `applyRetention(input, options?)` | Explicit `userId`, `createdThrough`, selected `items` with `id` and `revision`, and optional `sourceRef` and `metadataEquals`. | `RetentionApplyReceipt` with sorted `deletedIds`. |
 | `lookupEvidence(input, options?)` | Explicit `userId`, exact `evidenceRef`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with IDs, current revisions, membership flags and `nextCursor`. |
+| `previewEvidenceWithdrawal(input, options?)` | Explicit `userId` and exact `evidenceRef`. | `EvidenceWithdrawalPreview` with the complete reviewed set, proposed actions, retained-revision counts and an opaque `reviewToken`. |
+| `applyEvidenceWithdrawal(input, options?)` | Explicit `userId`, exact `evidenceRef`, all reviewed `items` as `{id, revision}` pairs and the preview's `reviewToken`. | `EvidenceWithdrawalReceipt` with `deletedIds` and `keptIds`. |
 | `refreshProfile(input, options?)` | `userId` and ordered `keys`. | `DerivedProfile` with typed attributes and their current revision evidence. |
 | `previewRetention(input, options?)` | Explicit `userId`, `createdThrough`, optional `limit`, `sourceRef` and `metadataEquals`. | `RetentionPreview` with IDs, revisions, creation times and `hasMore`. |
 | `decideConsolidation(input, options?)` | `userId`, `keepId`, `removeId`, `keepRevision`, `removeRevision` and `decision` (`"approve"` or `"reject"`). | Content-free `{ keepId, removeId, keepRevision, decision }` receipt. |
@@ -101,6 +103,12 @@ Use the snapshot's `text`, `metadata` and `evidenceRefs ?? []` as values for a n
 Pass `evidenceRefs: ["Ticket.42", "Message.13"]` on add. Read the optional list on the live result or on a retained snapshot from `previous` or `history`. On update, supply the current `ifRevision` and the complete evidence list for the new revision. To clear evidence, pass `evidenceRefs: []`. Retention flags keep the old evidence alongside the snapshot. See the [evidence contract](api.md#revision-evidence).
 
 Call `client.lookupEvidence({ userId, evidenceRef, limit, cursor })` through either client factory. Omit `cursor` to start and follow `nextCursor` until it is null, including across empty pages. Use the same evidence ID and user when continuing. Each matching item gives `id`, `currentRevision`, `live` and `retained`. The browser host forwards [the lookup route](api.md#find-records-that-reference-a-revoked-evidence-id) using its session and CSRF policy.
+
+### Review and withdraw an evidence ID
+
+Use `client.previewEvidenceWithdrawal({ userId, evidenceRef })` in a trusted host running against schema 11. Review each item's `action`, `remainingEvidenceRefs`, `retainedRemoved` and `retainedUpdated`. Read live details with the same scope if the reviewer needs context, and check each revision against the preview. When the reviewer approves, call `client.applyEvidenceWithdrawal({ userId, evidenceRef, items, reviewToken: preview.reviewToken })` using all the preview's `{id, revision}` pairs.
+
+The SDK sends one approval attempt. On an interrupted response, repeat the original approval including its review token to retrieve the receipt. A `409 evidence_withdrawal_conflict` requires a fresh preview and review. Verify the outcome with fresh `lookupEvidence`, `search` and `refreshProfile` requests. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) · [Runnable example](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal)
 
 ## Inspect a previous version
 

@@ -208,6 +208,31 @@ elif sys.argv[1] == "read-sdist":
             assert receipt == sdk.RetentionApplyReceipt([temporary.id])
             assert (await create_temporary()).id == temporary.id
             assert (await client.list(user_id=private_user)).items == []
+
+            scope = {"user_id": "fixture-sdk-async-withdrawal"}
+            withdrawn = "Fixture.Withdrawn"
+            independently_supported = "Fixture.Independent"
+            removed = await client.add(**scope, text="syntheticobsolete", evidence_refs=[withdrawn])
+            kept = await client.add(**scope, text="syntheticconfirmed", evidence_refs=[withdrawn, independently_supported])
+            try:
+                preview = await client.preview_evidence_withdrawal(**scope, evidence_ref=withdrawn)
+                assert sorted(preview.items, key=lambda item: item.id) == sorted([
+                    sdk.EvidenceWithdrawalItem(removed.id, removed.id, "delete", [], 0, 0),
+                    sdk.EvidenceWithdrawalItem(kept.id, kept.id, "keep", [independently_supported], 0, 0),
+                ], key=lambda item: item.id)
+                assert [item.id for item in (await client.search(**scope, query="syntheticobsolete")).items] == [removed.id]
+                approved = [{"id": item.id, "revision": item.revision} for item in preview.items]
+                receipt = await client.apply_evidence_withdrawal(
+                    **scope, evidence_ref=withdrawn, review_token=preview.review_token, items=approved,
+                )
+                assert receipt == sdk.EvidenceWithdrawalReceipt([removed.id], [kept.id])
+                assert (await client.search(**scope, query="syntheticobsolete")).items == []
+                surviving = (await client.search(**scope, query="syntheticconfirmed")).items
+                assert [(item.id, item.evidence_refs) for item in surviving] == [(kept.id, [independently_supported])]
+                assert (await client.lookup_evidence(**scope, evidence_ref=withdrawn)).items == []
+            finally:
+                await client.delete(**scope, id=removed.id)
+                await client.delete(**scope, id=kept.id)
     asyncio.run(read())
     print(json.dumps({"node_id": NODE_ID, "python_id": python_id}))
 elif sys.argv[1] == "verify-delete":
@@ -224,6 +249,20 @@ elif sys.argv[1] == "verify-delete":
         for _ in range(2):
             assert client.apply_retention(user_id=user_id, created_through=cutoff, items=approved) == sdk.RetentionApplyReceipt([temporary.id])
         assert client.list(user_id=user_id).items == []
+
+        scope = {"user_id": "fixture-sdk-sync-withdrawal", "evidence_ref": "Fixture.Withdrawn"}
+        preview = client.preview_evidence_withdrawal(**scope)
+        assert preview.items == []
+        for _ in range(2):
+            receipt = client.apply_evidence_withdrawal(**scope, review_token=preview.review_token, items=[])
+            assert receipt == sdk.EvidenceWithdrawalReceipt([], [])
+        try:
+            client.add(user_id=scope["user_id"], text="synthetic rejected evidence", evidence_refs=[scope["evidence_ref"]])
+        except sdk.MemoryApiError as failure:
+            assert failure.status == 409 and failure.code == "evidence_revoked" and not failure.retryable
+        else:
+            raise AssertionError("A withdrawn evidence ID was accepted.")
+
         assert_absent(client, python_id)
         assert client.delete(user_id=USER, id=python_id) is None
         replay = client.add(

@@ -70,6 +70,8 @@ The TypeScript check compiles source maps only in scratch and collects one Node 
 
 When different comparisons select different owners in a file with the same SHA-256, use a `reviews` list under that digest. Give each review its own `owners`, `anchors` and `checks`. The verifier requires exactly one review for the selected owner set, then checks its spans and native counters. A missing or duplicate owner set fails the check. The React example has separate reviews for the dev13 and starter `main` comparisons.
 
+Record reviews for new source revisions in the [revision fixture](../tests/fixtures/changed-coverage-branch-revisions.json), keyed by source path and then the file's SHA-256. Each digest holds its own `reviews` list. The verifier selects the exact digest before checking owners and native counters. It rejects a digest recorded in both fixtures, so historical reviews remain tied to their original source.
+
 The reviewed demo CLI startup diagnostic pairs three separately named native subprocess cases. When pooled LCOV has no branch position for that exact decision, the verifier checks the byte-identical compiled program and source map and compares the native branch ranges from the observed children. Every arm needs a positive case and an opposite case with an explicit zero. The proof supplies owner evidence only. The existing LCOV rows, uncovered entries and thresholds still determine coverage. A positioned counter in that decision's span still requires the ordinary anchor review.
 
 For TypeScript files Git marks as added, the command also prints a diagnostic using every native branch row in each added file. Distinct rows on the same line each count. Zero and undefined-position rows are misses. An executable addition requires its native file report and selected line counters. The diagnostic reports the whole-file denominator while the official gate still requires the reviewed owner evidence and applies its thresholds to the measured changes.
@@ -465,6 +467,12 @@ Both installed SDKs use the same live service. React checks equality by submitte
 Chromium creates distinct live and retained text and metadata through the actual BFF and PostgreSQL-backed service. The browser verifies that the action refuses a dirty draft and an identical predecessor. It copies a fresh matching predecessor after one scoped read and leaves the live record and approved context unchanged. A second editor advances the revision. The old save is rejected, then an explicit review and a new text-only guarded save persist the draft while preserving live metadata and source.
 
 The browser also refuses a changed or deleted predecessor and holds a genuine response until after an identity switch to prove the prior response cannot populate the current draft. Run `bash scripts/autodev-verify E12` to include those checks with all earlier gates and the seven freshly tested release archives.
+
+## Reviewed evidence withdrawal acceptance
+
+Use the [synthetic CLI walkthrough](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal) against a disposable schema-11 service. Confirm that preview leaves both facts searchable. Approve the displayed revisions, then check that the withdrawn-only fact is absent, the independently supported fact is still searchable with its remaining evidence, affected profile fields reflect the live records and evidence lookup has no matches.
+
+Use the disposable PostgreSQL integration gate to check the write and replay boundary. Exercise an intervening edit or additional matching record before approval, a changed or cross-scope review token, retained-history removal and trimming, unaffected workspace and user scopes, a repeated exact approval and rejection of a later attempt to attach the same ID. Check lexical and semantic visibility independently. A synthetic embedding test verifies vector lifecycle and scope without measuring external provider quality.
 
 ## Root commands and CI
 

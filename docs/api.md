@@ -26,6 +26,8 @@ Use JSON for JSON requests, reject unknown request fields and validate responses
 | `POST /v1/memories/retention/preview` | Body `{user_id,created_through,limit?,source_ref?,metadata_equals?,cursor?}` | `200`, `{items,has_more,next_cursor?}` with current candidate revisions |
 | `POST /v1/memories/retention/apply` | Body `{user_id,created_through,items,source_ref?,metadata_equals?}` | `200`, `{deleted_ids}` for the reviewed batch |
 | `POST /v1/memories/evidence/lookup` | Body `{user_id,evidence_ref,limit?,cursor?}` | `200`, `{items,next_cursor}` with current revisions and evidence membership |
+| `POST /v1/memories/evidence/withdrawal/preview` | Body `{user_id,evidence_ref}` | `200`, `{items,review_token}` with the proposed effects and reviewed revisions |
+| `POST /v1/memories/evidence/withdrawal/apply` | Body `{user_id,evidence_ref,items,review_token}` with the complete reviewed `{id,revision}` set | `200`, `{deleted_ids,kept_ids}` |
 | `POST /v1/memories/profile/refresh` | Body `{user_id,keys}` | `200`, `{attributes}` with typed values and current revision evidence |
 | `GET /v1/memories/{id}` | Query `user_id` | `200`, Memory record |
 | `GET /v1/memories/{id}/previous` | Query `user_id` | `200`, `{current_revision,previous}` for a scoped live record |
@@ -75,11 +77,29 @@ Omit `cursor` for the first page. `limit` sets the number of live records inspec
 
 For services that predate lookup, traverse the scoped list and read history for each listed ID. Match the exact ID in live and retained evidence arrays. Compare the listed revision to history's `current_revision` and reread on a mismatch. Treat a scoped 404 as a missing record and keep interrupted scans partial. The exact legacy-source filter takes a lexical query and covers the legacy field separately.
 
-Review the affected record and decide whether to correct its content, keep it with other evidence, or delete it. To preserve unaffected live evidence, send the full remaining evidence array with the reviewed live revision as the guard. Omit both retention flags to clear all retained snapshots on that record, including unrelated snapshots. Deleting a record also clears its snapshots. A stale guard leaves all revisions intact. Fetch the current record and history before reviewing another edit. Any edit invalidates the current semantic index entry.
+Use [reviewed evidence withdrawal](#preview-and-apply-an-evidence-withdrawal) on schema 11 to preview and apply the change as one scoped operation. To remediate manually, review the affected record and decide whether to correct its content, keep it with other evidence, or delete it. To preserve unaffected live evidence, send the full remaining evidence array with the reviewed live revision as the guard. Omit both retention flags to clear all retained snapshots on that record, including unrelated snapshots. Deleting a record also clears its snapshots. A stale guard leaves all revisions intact. Fetch the current record and history before reviewing another edit. An ordinary PATCH invalidates the current semantic index entry.
 
 Each lookup page reads a single database snapshot. A traversal can miss a record created ahead of its cursor or a reference attached to a record already inspected. An approved consolidation can move the only matching reference from an unscanned duplicate to a survivor already passed by the cursor. The duplicate becomes a tombstone, so the continuation can reach the end with zero matches even though the survivor carries the ID.
 
 Before the final sweep, stop and drain application writes that could attach or transfer the revoked ID in this scope, including queued consolidation approvals and restores from retained versions. Start that sweep with no cursor. Follow every continuation, review any matches against the current content and history, and repeat from the first page after remediation to verify that the scoped lookup is empty. Keep the revoked ID excluded from subsequent writes. A scan establishes stored references within the inspected scope. Copies in memory text, metadata or external systems need separate review. [Runnable Node audit](../examples/plain/README.md#audit-a-revoked-evidence-id), [interleaved consolidation example](../examples/plain/README.md#recheck-revoked-evidence-after-consolidation).
+
+### Preview and apply an evidence withdrawal
+
+Send `POST /v1/memories/evidence/withdrawal/preview` with `{user_id,evidence_ref}`. The bearer selects the workspace, and the service uses the exact, case-sensitive evidence ID in that user's live and retained revisions. The response contains the complete matching set for the scope, up to 100 live records ordered by ID. Preview leaves records and evidence unchanged. If more than 100 records match, the service returns `409 evidence_withdrawal_scope_too_large` without a partial preview.
+
+Each item includes `id`, the current `revision`, an `action` of `delete` or `keep`, `remaining_evidence_refs` for the live revision, and the counts `retained_removed` and `retained_updated`. The opaque `review_token` is 64 lowercase hexadecimal characters. It binds the workspace, user, exact evidence ID and reviewed set under the configured cursor-signing secret. Keep it with the preview in the review state. Read details in the same authorized scope if the operator needs to inspect the fact, and confirm the returned revision matches the preview.
+
+- Delete a live record whose only evidence is the withdrawn ID. Deletion clears the record's text, metadata, history and semantic vector and keeps its normal tombstone.
+- Keep a live record that has another evidence ID or matches only in retained history. Its new live revision preserves the fact, metadata, timestamps and any existing vector for the unchanged text. The vector's revision advances with the record.
+- On kept records, drop a retained snapshot supported only by the withdrawn ID. If an affected snapshot has other evidence, keep the snapshot and remove the withdrawn ID from its evidence. Other snapshots remain available.
+
+After review, send `POST /v1/memories/evidence/withdrawal/apply` with the preview's `review_token`, the same `user_id` and `evidence_ref` and the complete set of reviewed `{id,revision}` pairs in `items`. An empty preview can authorize withdrawal of an unused evidence ID. Order does not affect the approval. If the token does not match the approval, or if the matching set or any reviewed revision changes, the service returns `409 evidence_withdrawal_conflict` and changes nothing. Preview again after conflict or after rotating the cursor-signing secret for a pending approval. A scope above the limit returns `409 evidence_withdrawal_scope_too_large`.
+
+On success, `deleted_ids` and `kept_ids` account for the approved records. The service commits the withdrawal and its receipt in the same transaction. If the response is lost, repeat the original review token, evidence ID and reviewed revisions in the original workspace and user to retrieve the same receipt. An exact approval replays the committed receipt even after the cursor-signing secret rotates. Preserve the original approval because a fresh preview after withdrawal has no affected items. A subsequent create or guarded edit that would attach the withdrawn ID returns `409 evidence_revoked` in that scope. The original create receipt can still replay.
+
+Verify using fresh reads after approval. Follow [evidence lookup](#find-records-that-reference-a-revoked-evidence-id) through every cursor and check that the evidence ID yields no matches. Run scoped [keyword or semantic recall](#optional-semantic-search) queries for the withdrawn and independently supported facts and refresh any affected [profile keys](#refresh-a-derived-profile). Replace cached results in the host application with the fresh response. [Runnable review and verification](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal).
+
+Distinct evidence IDs are app-supplied support for that revision. The service does not inspect what those sources say. The operation matches `evidence_refs` only. It does not scan legacy `source_ref`, text, metadata, backups or external stores. Review separately if those can contain copies. Both withdrawal routes require schema revision 11.
 
 ## Creation-time cutoff
 
@@ -308,6 +328,9 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |
 | `409` | `retention_conflict` | A reviewed live record falls outside the submitted retention selector |
 | `409` | `consolidation_conflict` | Two scoped records fail the comparison, or the reviewed pair already has the opposite decision |
+| `409` | `evidence_withdrawal_conflict` | The token or reviewed items do not match the current scope, evidence ID and revisions or the completed approval |
+| `409` | `evidence_withdrawal_scope_too_large` | The exact evidence ID matches more than 100 records in the scope |
+| `409` | `evidence_revoked` | The requested write would attach an evidence ID already withdrawn in this scope |
 | `409` | `semantic_scope_too_large` | More than 256 matching indexed records after filters |
 | `413` | `payload_too_large` | Request body passed its size ceiling |
 | `415` | `unsupported_media_type` | JSON media type required |

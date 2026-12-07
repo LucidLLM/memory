@@ -30,7 +30,10 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.equal(Boolean(route.responses[op.success].content), Boolean(op.response));
     assert.deepEqual(Object.keys(route.responses).map(Number).sort(), [op.success, ...op.errors].sort());
   }
-  for (const schema of ["Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery"]) {
+  for (const schema of [
+    "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
+    "EvidenceWithdrawalPreviewInput", "EvidenceWithdrawalApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery",
+  ]) {
     assert.equal(reference.$defs[schema].properties.user_id["x-maxUtf8Bytes"], limits.user);
   }
 });
@@ -50,6 +53,17 @@ test("shared vectors agree with runtime and generated JSON schemas", () => {
       assert.equal(validate(vector.input), vector.valid, JSON.stringify(vector));
     }
   }
+});
+
+test("evidence withdrawal receipt bounds the combined set of IDs", () => {
+  const maximum = limits.maxPage;
+  const split = Math.floor(maximum / 2);
+  const ids = Array.from({ length: maximum + 1 }, (_, index) =>
+    `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`);
+  const deleted_ids = ids.slice(0, split);
+
+  assert.equal(schemas.EvidenceWithdrawalReceipt.safeParse({ deleted_ids, kept_ids: ids.slice(split, maximum) }).success, true);
+  assert.equal(schemas.EvidenceWithdrawalReceipt.safeParse({ deleted_ids, kept_ids: ids.slice(split) }).success, false);
 });
 
 test("validation counts bytes, bounds depth and preserves metadata keys as data", () => {

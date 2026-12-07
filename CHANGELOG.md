@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added reviewed withdrawal by exact evidence ID on PostgreSQL schema revision 11. Preview the affected revisions before approval. Apply the complete reviewed set to remove unsupported memories, preserve independently supported facts and prevent the withdrawn ID from being attached again in that workspace and user.
+
 ## 1.0.0
 
 First stable release of LucidLLM Memory, prepared for private distribution. The TypeScript and Python packages are both version 1.0.0. This release keeps HTTP v1 and PostgreSQL schema revision 10. The stable release is distributed as source and SDK archives through the private GitHub repository. See the [installation instructions](docs/getting-started.md#install-candidate-packages) and [supported operator profile](docs/commercial-readiness.md#supported-operator-profile).

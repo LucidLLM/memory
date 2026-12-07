@@ -199,7 +199,7 @@ test("database status checks the migration ledger and read capability on support
     { name: "wrong checksum", rows: [{ ...first, checksum: "f".repeat(64) }], expected: "incompatible", probes: 2 },
     { name: "valid prefix", rows: [first], expected: "unmigrated", probes: 2 },
     { name: "read-only session", rows: ledger, usable: false, expected: "unavailable", probes: 3 },
-    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 7 },
+    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 8 },
   ];
   for (const { name, rows, usable, expected, probes } of cases) {
     const planned = [
@@ -210,6 +210,7 @@ test("database status checks the migration ledger and read capability on support
       [/FROM lucid_memory\.add_receipts LIMIT 0$/, []],
       [/FROM lucid_memory\.consolidation_decisions LIMIT 0$/, []],
       [/FROM lucid_memory\.retention_batches LIMIT 0$/, []],
+      [/FROM lucid_memory\.evidence_withdrawals LIMIT 0$/, []],
     ].slice(0, probes);
     const commands = [];
     const pool = {
@@ -313,4 +314,68 @@ test("create rolls back when the conflicting scoped receipt is missing", async (
   assert.deepEqual(parameters[1], [scope.workspace, scope.user, key]);
   assert.deepEqual(releases, [false]);
   assert.deepEqual(client.listeners("error"), [listener]);
+});
+
+test("create rejects withdrawn evidence and still honors the scoped create receipt", async () => {
+  const scope = { workspace: "fixture-evidence-workspace", user: "fixture-evidence-user" };
+  const key = "fixture-evidence-create";
+  const input = { user_id: scope.user, text: "Synthetic evidence", evidence_refs: ["Fixture.Exact", "Fixture.Independent"] };
+  const created = new Date("2026-01-02T03:04:05.000Z");
+  const prior = {
+    memory_id: "4c57392a-6398-4799-abe3-613ff6fb606d", created_at: created, fingerprint: addFingerprint(input),
+  };
+  const scopeValues = [scope.workspace, scope.user];
+  const lock = "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))";
+  const lookup = "SELECT 1 FROM lucid_memory.evidence_withdrawals " +
+    "WHERE workspace_id = $1 AND user_id = $2 AND evidence_hash = ANY($3::text[]) LIMIT 1";
+  const read = "SELECT memory_id, created_at, fingerprint FROM lucid_memory.add_receipts " +
+    "WHERE workspace_id = $1 AND user_id = $2 AND idempotency_key = $3";
+
+  for (const { name, revoked, rows, expected } of [
+    { name: "an active evidence ID", revoked: false },
+    { name: "a revoked ID on a fresh create", revoked: true, rows: [], expected: "evidence_revoked" },
+    { name: "a retry of the original create", revoked: true, rows: [prior],
+      expected: { id: prior.memory_id, created_at: created.toISOString() } },
+    { name: "a key reused with different evidence", revoked: true,
+      rows: [{ ...prior, fingerprint: addFingerprint({ ...input, evidence_refs: ["Fixture.Other"] }) }] },
+  ]) {
+    let insertedId;
+    const { pool, commands, releases } = checkout({
+      respond(command, values) {
+        const statement = command.trim().replace(/\s+/g, " ");
+        if (statement === lock) {
+          assert.deepEqual(values, [JSON.stringify(["memory-evidence-withdrawal", ...scopeValues])]);
+        } else if (statement === lookup) {
+          assert.deepEqual(values, [...scopeValues, input.evidence_refs.map((ref) =>
+            createHash("sha256").update(ref).digest("hex"))]);
+          return { rowCount: Number(revoked) };
+        } else if (statement === read) {
+          assert.deepEqual(values, [...scopeValues, key]);
+          return { rows };
+        } else if (statement.startsWith("INSERT INTO lucid_memory.add_receipts ")) {
+          assert.ok(!revoked, name);
+          assert.deepEqual(values.slice(0, 4), [...scopeValues, key, prior.fingerprint]);
+          insertedId = values[4];
+          assert.match(insertedId, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+          return { rows: [{ ...prior, memory_id: insertedId }] };
+        } else if (statement.startsWith("INSERT INTO lucid_memory.memories ")) {
+          assert.ok(!revoked, name);
+          assert.deepEqual(values, [...scopeValues, insertedId, input.text, "{}", null, created, input.evidence_refs]);
+        }
+      },
+    });
+
+    const result = await new MemoryStore(pool).add(scope, key, input);
+    assert.deepEqual(result, revoked ? expected : { id: insertedId, created_at: created.toISOString() }, name);
+    const statements = commands.map((command) => command.trim().replace(/\s+/g, " "));
+    assert.deepEqual(statements.slice(0, 3), [begin, lock, lookup], name);
+    if (revoked) assert.deepEqual(statements.slice(3), [read, "COMMIT"], name);
+    else {
+      assert.equal(statements.length, 6, name);
+      assert.match(statements[3], /^INSERT INTO lucid_memory\.add_receipts /, name);
+      assert.match(statements[4], /^INSERT INTO lucid_memory\.memories /, name);
+      assert.equal(statements[5], "COMMIT", name);
+    }
+    assert.deepEqual(releases, [false], name);
+  }
 });

@@ -229,6 +229,33 @@ def test_exact_owner_review_selects_only_its_own_anchors_and_checks(owner_review
     assert capsys.readouterr().out == f"Changed critical checks {TYPESCRIPT}: Broad replay and recovery\n"
 
 
+def test_review_revisions_preserve_historical_anchors_and_select_the_exact_source(owner_reviews):
+    _, narrow, _, native, legacy = owner_reviews
+    old_sha, new_sha, other_sha = (digit * 64 for digit in "123")
+    legacy[TYPESCRIPT]["sha256"] = old_sha
+    new_anchors = {"4": 1}
+    entry = {"reviews": [{"owners": [2], "anchors": new_anchors, "checks": ["Revised replay"]}]}
+    revisions = {TYPESCRIPT: {new_sha: entry}}
+    measured = {TYPESCRIPT: (native[TYPESCRIPT][0], {**native[TYPESCRIPT][1], (4, 0, 0): 1})}
+
+    def check(sha):
+        scope = {TYPESCRIPT: {"sha256": sha}}
+        reviewed = GATE["reviews_for_sources"](scope, legacy, revisions)
+        return list(GATE["typescript_counts"](scope, {TYPESCRIPT: narrow}, measured, reviewed))
+
+    assert check(old_sha) == [(TYPESCRIPT, [True], [True, True])]
+    assert check(new_sha) == [(TYPESCRIPT, [True], [True])]
+    assert legacy[TYPESCRIPT]["sha256"] == old_sha
+    with pytest.raises(EvidenceError, match="Unresolved TypeScript branch ownership"):
+        check(other_sha)
+    revisions[TYPESCRIPT][old_sha] = entry
+    with pytest.raises(EvidenceError, match="Duplicate TypeScript branch review revision"):
+        check(old_sha)
+    revisions[TYPESCRIPT][new_sha] = {**entry, "sha256": old_sha}
+    with pytest.raises(EvidenceError, match="Malformed TypeScript branch review revision"):
+        check(new_sha)
+
+
 def test_supplemental_owner_proof_never_replaces_native_branches(owner_reviews):
     source, _, broad, native, reviewed = owner_reviews
     del reviewed[TYPESCRIPT]["reviews"][0]["anchors"]["8"]
@@ -438,6 +465,7 @@ def test_measure_command_combines_exact_file_binding_with_native_counters(tmp_pa
     write("tests/fixtures/changed-coverage-branches.json", json.dumps({TYPESCRIPT: {
         "sha256": digest, "owners": [1], "anchors": {"1": 2}, "checks": ["Applicable branch outcomes"],
     }}))
+    write("tests/fixtures/changed-coverage-branch-revisions.json", "{}\n")
     write("node.lcov", (
         f"SF:{TYPESCRIPT}\nDA:2,3\nBRDA:1,0,0,3\nBRDA:1,0,1,2\n"
         "LF:1\nLH:1\nBRF:2\nBRH:2\nend_of_record\n"
@@ -472,6 +500,7 @@ def test_addition_diagnostic_counts_every_native_branch_without_accepting_unrevi
     write(added, source)
     write(erased, "export interface Option {}\n")
     write(fixture, "{}\n")
+    write("tests/fixtures/changed-coverage-branch-revisions.json", "{}\n")
     commit("complete rewrite and equivalent addition")
     captured = GATE["capture"](base)
     assert captured["typescript"][added]["added"] is True

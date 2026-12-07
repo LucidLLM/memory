@@ -44,7 +44,8 @@ export function requester(transport: Transport) {
 
   return async function send<T>(id: OperationId, call: Call<T>, options: RequestOptions = {}): Promise<T> {
     const operation = routes[id];
-    const read = operation.method === "get" || id === "searchMemories" || id === "lookupEvidence" || id === "filteredSemanticIndexCoverage";
+    const read = operation.method === "get" || id === "searchMemories" || id === "lookupEvidence" ||
+      id === "filteredSemanticIndexCoverage" || id === "previewEvidenceWithdrawal";
     const timeout = validatedTimeout(options.timeoutMs, fallbackTimeout);
     const external = options.signal;
     if (external?.aborted) throw new MemoryApiError("cancelled");

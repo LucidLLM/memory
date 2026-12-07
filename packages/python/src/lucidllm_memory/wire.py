@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from .models import (
     ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
-    ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch, FilteredSemanticIndexCoverage, Json, JsonObject, Memory,
+    ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
+    EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
     SearchExplanation, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -26,10 +27,12 @@ _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\
 _KEY = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _PROFILE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
+_REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.IGNORECASE)
 _ROOT = "/v1/memories"
+_WITHDRAWAL_PATH = _ROOT + "/evidence/withdrawal"
 _CONSOLIDATION_SCAN = 256
 _SEMANTIC_COVERAGE_SCAN = 4096
 # ECMAScript trim characters are used by the executable HTTP contract.
@@ -57,6 +60,7 @@ class RequestSpec[T]:
     def read_only(self) -> bool:
         return self.method == "GET" or self.path in (
             _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",
+            _WITHDRAWAL_PATH + "/preview",
         )
 
 
@@ -349,12 +353,9 @@ def _retention_candidate(value: object) -> RetentionCandidate:
     return RetentionCandidate(_uuid(data.get("id")), _date(data.get("created_at")), _uuid(data.get("revision")))
 
 
-def apply_retention(
-    user_id: str, created_through: str, items: list[RetentionTarget], source_ref: str | Unset,
-    metadata_equals: MetadataEquals | Unset,
-) -> RequestSpec[RetentionApplyReceipt]:
-    _date(created_through)
-    _require(isinstance(items, list) and 1 <= len(items) <= 100)
+def _reviewed_targets(items: object, *, allow_empty: bool = False) -> tuple[list[Json], set[str]]:
+    _require(isinstance(items, list) and len(items) <= 100 and (allow_empty or bool(items)))
+    assert isinstance(items, list)
     targets: list[Json] = []
     ids: set[str] = set()
     for item in items:
@@ -364,6 +365,15 @@ def apply_retention(
         ids.add(id.lower())
         targets.append({"id": id, "revision": revision})
     _require(len(ids) == len(items))
+    return targets, ids
+
+
+def apply_retention(
+    user_id: str, created_through: str, items: list[RetentionTarget], source_ref: str | Unset,
+    metadata_equals: MetadataEquals | Unset,
+) -> RequestSpec[RetentionApplyReceipt]:
+    _date(created_through)
+    targets, ids = _reviewed_targets(items)
     expected = sorted(ids)
 
     def decode(value: object) -> RetentionApplyReceipt:
@@ -438,6 +448,62 @@ def lookup_evidence(user_id: str, evidence_ref: str, limit: int | Unset, cursor:
         return EvidenceLookupPage([match(item) for item in items], None if next_cursor is None else _cursor(next_cursor))
 
     return RequestSpec("POST", _ROOT + "/evidence/lookup", 200, decode, body=body)
+
+
+def _review_token(value: object) -> str:
+    _require(isinstance(value, str) and bool(_REVIEW_TOKEN.fullmatch(value)))
+    assert isinstance(value, str)
+    return value
+
+
+def preview_evidence_withdrawal(user_id: str, evidence_ref: str) -> RequestSpec[EvidenceWithdrawalPreview]:
+    ref = _source_reference(evidence_ref)
+
+    def decode(value: object) -> EvidenceWithdrawalPreview:
+        data = _object(value)
+        token = _review_token(data.get("review_token"))
+        items = data.get("items")
+        _require(isinstance(items, list) and len(items) <= 100)
+        assert isinstance(items, list)
+        decoded: list[EvidenceWithdrawalItem] = []
+        for item in items:
+            data = _object(item)
+            action = data.get("action")
+            removed, updated = data.get("retained_removed"), data.get("retained_updated")
+            _require(action == "delete" or action == "keep")
+            assert action == "delete" or action == "keep"
+            _require(type(removed) is int and type(updated) is int)
+            assert type(removed) is int and type(updated) is int
+            remaining = _evidence_references(data.get("remaining_evidence_refs"), allow_empty=True)
+            _require(removed >= 0 and updated >= 0 and removed + updated <= 5 and ref not in remaining)
+            _require(action != "delete" or (not remaining and updated == 0))
+            decoded.append(EvidenceWithdrawalItem(
+                _uuid(data.get("id")), _uuid(data.get("revision")), action, remaining, removed, updated,
+            ))
+        _require(len({item.id.lower() for item in decoded}) == len(decoded))
+        return EvidenceWithdrawalPreview(decoded, token)
+
+    return RequestSpec("POST", _WITHDRAWAL_PATH + "/preview", 200, decode,
+                       body={"user_id": _text(user_id, 256, user=True), "evidence_ref": ref})
+
+
+def apply_evidence_withdrawal(
+    user_id: str, evidence_ref: str, review_token: str, items: list[EvidenceWithdrawalTarget],
+) -> RequestSpec[EvidenceWithdrawalReceipt]:
+    targets, expected = _reviewed_targets(items, allow_empty=True)
+
+    def decode(value: object) -> EvidenceWithdrawalReceipt:
+        data = _object(value)
+        deleted, kept = data.get("deleted_ids"), data.get("kept_ids")
+        _require(isinstance(deleted, list) and isinstance(kept, list) and len(deleted) + len(kept) == len(expected))
+        assert isinstance(deleted, list) and isinstance(kept, list)
+        deleted_ids, kept_ids = [_uuid(id) for id in deleted], [_uuid(id) for id in kept]
+        _require({id.lower() for id in (*deleted_ids, *kept_ids)} == expected)
+        return EvidenceWithdrawalReceipt(deleted_ids, kept_ids)
+
+    return RequestSpec("POST", _WITHDRAWAL_PATH + "/apply", 200, decode,
+                       body={"user_id": _text(user_id, 256, user=True), "evidence_ref": _source_reference(evidence_ref),
+                             "review_token": _review_token(review_token), "items": targets})
 
 
 def preview_retention(
