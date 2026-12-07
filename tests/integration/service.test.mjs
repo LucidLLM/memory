@@ -969,7 +969,13 @@ async function proveDefaultPageSize({ service, database, apiKey, workspace }) {
   console.log("Default page verified: omitted limit returned 20 scoped records and one terminal record, then cleanup left no rows or receipts.");
 }
 
-test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout: 270_000 }, async (t) => {
+const runBrowser = process.env.LUCID_TEST_BROWSER === "1";
+const serviceTimeout = 270_000;
+// Chromium exercises the same service and database through additional sequential scenarios.
+const browserAllowance = 180_000;
+const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
+
+test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout }, async (t) => {
   const fixture = createServiceFixture();
   t.after(fixture.close);
   const { database, container, dbPassword, apiKey, workspaceBKey, cursorSecret, logs, connectionString,
@@ -2764,7 +2770,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   });
   await exerciseSemanticEvaluation({ fixture, service, adminEnv, database, apiKey, workspace, workspaceBKey, installed, logs });
   const browserReplayPrivate = [];
-  if (process.env.LUCID_TEST_BROWSER === "1") {
+  if (runBrowser) {
     const { exerciseBrowser } = await import("./browser-demo.mjs");
     if (installed) await exerciseExamples(installed, service, apiKey);
     const restartFrom = child.pid;
