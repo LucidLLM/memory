@@ -28,6 +28,8 @@ A downstream app reads service URL and key from its secret configuration, author
 | `apply_retention(...)` | Keyword-only `user_id`, `created_through`, selected `items`, optional `source_ref` and `metadata_equals`. | `RetentionApplyReceipt` with sorted `deleted_ids`. |
 | `refresh_profile(...)` | Keyword-only `user_id` and ordered `keys`. | `DerivedProfile` with typed attributes and `ProfileEvidence`. |
 | `lookup_evidence(...)` | Keyword-only `user_id`, exact `evidence_ref`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with typed matches and `next_cursor`. |
+| `preview_evidence_withdrawal(...)` | Keyword-only `user_id` and exact `evidence_ref`. | `EvidenceWithdrawalPreview` with the complete reviewed set, proposed actions, retained-revision counts and an opaque `review_token`. |
+| `apply_evidence_withdrawal(...)` | Keyword-only `user_id`, exact `evidence_ref`, all reviewed `items` as `{"id": id, "revision": revision}` mappings and the preview's `review_token`. | `EvidenceWithdrawalReceipt` with `deleted_ids` and `kept_ids`. |
 | `preview_retention(...)` | Keyword-only `user_id`, `created_through`, optional `limit`, `source_ref`, `metadata_equals` and `cursor`. | `RetentionPreview` with typed candidates, `has_more` and `next_cursor`. |
 | `decide_consolidation(...)` | Keyword-only `user_id`, `keep_id`, `remove_id`, `keep_revision`, `remove_revision` and `decision`. | Content-free `ConsolidationDecisionReceipt`. |
 | `get(...)` | Keyword-only `user_id` and memory `id`. | Typed memory. |
@@ -116,6 +118,12 @@ Use the same arguments with `await` on `AsyncMemoryClient`. A conflict calls for
 Both clients accept `evidence_refs=["Ticket.42", "Message.13"]` on add. A live memory or retained version exposes `evidence_refs`, with `None` representing an absent field. Pass `if_revision` and the complete new list in a patch, or use an empty list to clear it. Retention flags preserve the old evidence in the snapshot. See the [evidence contract](api.md#revision-evidence).
 
 Call `client.lookup_evidence(user_id=user_id, evidence_ref="Ticket.42", limit=100)` or await the same method on `AsyncMemoryClient`. Each `EvidenceMatch` carries `id`, `current_revision`, `live` and `retained`. Follow every non-`None` `next_cursor`, including across empty pages. Send each cursor with the same user and evidence ID. See the [HTTP lookup contract](api.md#find-records-that-reference-a-revoked-evidence-id).
+
+### Review and withdraw an evidence ID
+
+Both clients expose `preview_evidence_withdrawal(user_id=user_id, evidence_ref=evidence_ref)` on schema 11. Review each item's `action`, `remaining_evidence_refs`, `retained_removed` and `retained_updated`. After approval, pass the complete list `[{"id": item.id, "revision": item.revision} for item in preview.items]` as `items` to `apply_evidence_withdrawal` with `review_token=preview.review_token`, the same user and the same evidence ID.
+
+The SDK sends one approval attempt. On an interrupted response, explicitly replay the original approval. If the reviewed set no longer matches, handle `409 evidence_withdrawal_conflict` by preparing a fresh preview for review. Use a fresh evidence lookup, recall query and profile refresh to check what changed. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal)
 
 ## Inspect a previous version
 

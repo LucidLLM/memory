@@ -9,7 +9,8 @@ import httpx
 
 from . import wire
 from .models import (
-    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage, FilteredSemanticIndexCoverage, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
+    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
+    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
 from .wire import UNSET, RequestSpec, Unset
@@ -154,6 +155,18 @@ class AsyncMemoryClient:
     ) -> EvidenceLookupPage:
         return await self._request(wire.lookup_evidence, user_id, evidence_ref, limit, cursor, timeout=timeout)
 
+    async def preview_evidence_withdrawal(
+        self, *, user_id: str, evidence_ref: str, timeout: float | None = None,
+    ) -> EvidenceWithdrawalPreview:
+        return await self._request(wire.preview_evidence_withdrawal, user_id, evidence_ref, timeout=timeout)
+
+    async def apply_evidence_withdrawal(
+        self, *, user_id: str, evidence_ref: str, review_token: str, items: builtins.list[EvidenceWithdrawalTarget],
+        timeout: float | None = None,
+    ) -> EvidenceWithdrawalReceipt:
+        return await self._request(wire.apply_evidence_withdrawal, user_id, evidence_ref, review_token, items,
+                                   timeout=timeout)
+
     async def preview_retention(
         self, *, user_id: str, created_through: str, limit: int | Unset = UNSET, cursor: str | None | Unset = UNSET,
         source_ref: str | Unset = UNSET, metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
@@ -293,6 +306,19 @@ class MemoryClient:
     ) -> EvidenceLookupPage:
         return self._run(self._async.lookup_evidence, user_id=user_id, evidence_ref=evidence_ref, limit=limit,
                          cursor=cursor, timeout=timeout)
+
+    def preview_evidence_withdrawal(
+        self, *, user_id: str, evidence_ref: str, timeout: float | None = None,
+    ) -> EvidenceWithdrawalPreview:
+        return self._run(self._async.preview_evidence_withdrawal, user_id=user_id, evidence_ref=evidence_ref,
+                         timeout=timeout)
+
+    def apply_evidence_withdrawal(
+        self, *, user_id: str, evidence_ref: str, review_token: str, items: builtins.list[EvidenceWithdrawalTarget],
+        timeout: float | None = None,
+    ) -> EvidenceWithdrawalReceipt:
+        return self._run(self._async.apply_evidence_withdrawal, user_id=user_id, evidence_ref=evidence_ref,
+                         review_token=review_token, items=items, timeout=timeout)
 
     def preview_retention(
         self, *, user_id: str, created_through: str, limit: int | Unset = UNSET, cursor: str | None | Unset = UNSET,

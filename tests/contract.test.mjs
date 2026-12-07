@@ -30,7 +30,10 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.equal(Boolean(route.responses[op.success].content), Boolean(op.response));
     assert.deepEqual(Object.keys(route.responses).map(Number).sort(), [op.success, ...op.errors].sort());
   }
-  for (const schema of ["Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery"]) {
+  for (const schema of [
+    "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
+    "EvidenceWithdrawalPreviewInput", "EvidenceWithdrawalApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery",
+  ]) {
     assert.equal(reference.$defs[schema].properties.user_id["x-maxUtf8Bytes"], limits.user);
   }
 });

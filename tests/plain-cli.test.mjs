@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { MemoryApiError } from "@lucidllm/memory";
 import { formatFailure, main as plainMain } from "../examples/plain/dist/cli.js";
+import { withdrawEvidence } from "../examples/plain/dist/withdraw-evidence.js";
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../examples/plain/dist/cli.js", import.meta.url));
@@ -38,6 +39,14 @@ const usage = "Use status, add TEXT, search QUERY, list, get ID, show ID, update
 const request = (method, path, { body, key = null, authenticated = true } = {}) =>
   ({ method, path, body, key, authorization: authenticated ? `Bearer ${apiKey}` : null });
 const reply = (status, body) => ({ status, body });
+
+test("withdrawal example requires configuration before calling Memory", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch");
+  const missingSettings = /Set MEMORY_BASE_URL and MEMORY_API_KEY for the disposable service/;
+  await assert.rejects(withdrawEvidence({ MEMORY_API_KEY: apiKey }), missingSettings);
+  await assert.rejects(withdrawEvidence({ MEMORY_BASE_URL: "http://127.0.0.1:8787" }), missingSettings);
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 function assertJsonLine(text, expected, description) {
   assert.ok(text.endsWith("\n") && !text.slice(0, -1).includes("\n"), description);

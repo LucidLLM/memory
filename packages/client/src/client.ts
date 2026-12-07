@@ -2,7 +2,7 @@ import {
   schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryFilteredSemanticCoverageClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type Memory, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -56,7 +56,7 @@ function createIdempotencyKey(): string {
   }
 }
 
-export function memoryMethods(send: ReturnType<typeof requester>): MemoryFilteredSemanticCoverageClient {
+export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenceWithdrawalClient {
   function search(input: SearchInput, options?: RequestOptions): Promise<SearchResult>;
   function search(input: SemanticSearchInput, options?: RequestOptions): Promise<SearchResult<"semantic">>;
   function search(input: SearchInput<SearchMode>, options?: RequestOptions): Promise<SearchResult<SearchMode>>;
@@ -164,6 +164,37 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryFiltere
           items: items.map(({ id, current_revision, live, retained }) => ({ id, currentRevision: current_revision, live, retained })),
           nextCursor: next_cursor,
         };
+      } }, options);
+    },
+    async previewEvidenceWithdrawal(input, options) {
+      fields(input, ["userId", "evidenceRef"]);
+      const body = validate(schemas.EvidenceWithdrawalPreviewInput, {
+        user_id: input.userId, evidence_ref: input.evidenceRef,
+      });
+      return send("previewEvidenceWithdrawal", { body, decode(value) {
+        const { items, review_token } = schemas.EvidenceWithdrawalPreview.parse(value);
+        return { reviewToken: review_token, items: items.map((item) => {
+          if (item.remaining_evidence_refs.includes(body.evidence_ref)) throw new MemoryApiError("response");
+          return {
+            id: item.id, revision: item.revision, action: item.action, remainingEvidenceRefs: item.remaining_evidence_refs,
+            retainedRemoved: item.retained_removed, retainedUpdated: item.retained_updated,
+          };
+        }) };
+      } }, options);
+    },
+    async applyEvidenceWithdrawal(input, options) {
+      fields(input, ["userId", "evidenceRef", "reviewToken", "items"]);
+      const body = validate(schemas.EvidenceWithdrawalApplyInput, {
+        user_id: input.userId, evidence_ref: input.evidenceRef, items: input.items, review_token: input.reviewToken,
+      });
+      const reviewed = new Set(body.items.map(({ id }) => id.toLowerCase()));
+      return send("applyEvidenceWithdrawal", { body, decode(value) {
+        const { deleted_ids, kept_ids } = schemas.EvidenceWithdrawalReceipt.parse(value);
+        const returned = [...deleted_ids, ...kept_ids];
+        if (returned.length !== reviewed.size || returned.some((id) => !reviewed.has(id.toLowerCase()))) {
+          throw new MemoryApiError("response");
+        }
+        return { deletedIds: deleted_ids, keptIds: kept_ids };
       } }, options);
     },
     async refreshProfile(input, options) {

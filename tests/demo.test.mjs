@@ -1331,6 +1331,68 @@ test("demo profile refresh binds the session and passes revision evidence", asyn
   assert.equal((await call(path, { ...headers, body })).status, 503);
 });
 
+test("demo evidence withdrawal binds preview and approval to the authenticated session", async (t) => {
+  const withdrawal = memory + "/evidence/withdrawal";
+  const previewPath = withdrawal + "/preview";
+  const applyPath = withdrawal + "/apply";
+  const keptId = "852c60a9-747c-4cb8-b8d7-08f6b11497d9";
+  const keptRevision = "69076605-6579-4e88-bfc4-01d3e3b9af48";
+  const evidenceRef = "Fixture.Withdrawn";
+  const independent = "Fixture.Independent";
+  const reviewToken = "e".repeat(64);
+  const previewBody = { evidence_ref: evidenceRef };
+  const items = [{ id, revision: id }, { id: keptId, revision: keptRevision }];
+  const applyBody = { ...previewBody, items, review_token: reviewToken };
+  const calls = [];
+  const client = {
+    async previewEvidenceWithdrawal(input) {
+      calls.push(["preview", input]);
+      return { reviewToken, items: [
+        { ...items[0], action: "delete", remainingEvidenceRefs: [], retainedRemoved: 1, retainedUpdated: 0 },
+        { ...items[1], action: "keep", remainingEvidenceRefs: [independent], retainedRemoved: 2, retainedUpdated: 1 },
+      ] };
+    },
+    async applyEvidenceWithdrawal(input) {
+      calls.push(["apply", input]);
+      return { deletedIds: [id], keptIds: [keptId] };
+    },
+  };
+  const call = await serveDemo(t, { client }, "synthetic-withdrawal-bearer");
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  const auth = { method: "POST", from: origin, token, csrf: session.data.session.csrf };
+  for (const [path, body] of [[previewPath, previewBody], [applyPath, applyBody]]) {
+    const anonymous = await call(path, { ...auth, token: undefined, body });
+    assert.equal(anonymous.status, 401);
+    assert.equal(anonymous.data.error.code, "session_required");
+    const missingCsrf = await call(path, { ...auth, csrf: undefined, body });
+    assert.equal(missingCsrf.status, 403);
+    assert.equal(missingCsrf.data.error.code, "csrf_rejected");
+    const forgedScope = await call(path, { ...auth, body: { ...body, user_id: "demo-riley" } });
+    assert.equal(forgedScope.status, 403);
+    assert.equal(forgedScope.data.error.code, "scope_mismatch");
+  }
+  const missingToken = await call(applyPath, { ...auth, body: { ...previewBody, items } });
+  assert.equal(missingToken.status, 400);
+  assert.equal(missingToken.data.error.code, "validation_error");
+  assert.deepEqual(calls, []);
+
+  const preview = await call(previewPath, { ...auth, body: previewBody });
+  assert.equal(preview.status, 200);
+  assert.deepEqual(preview.data, { review_token: reviewToken, items: [
+    { ...items[0], action: "delete", remaining_evidence_refs: [], retained_removed: 1, retained_updated: 0 },
+    { ...items[1], action: "keep", remaining_evidence_refs: [independent], retained_removed: 2, retained_updated: 1 },
+  ] });
+
+  const applied = await call(applyPath, { ...auth, body: applyBody });
+  assert.equal(applied.status, 200);
+  assert.deepEqual(applied.data, { deleted_ids: [id], kept_ids: [keptId] });
+  assert.deepEqual(calls, [
+    ["preview", { userId: actor, evidenceRef }],
+    ["apply", { userId: actor, evidenceRef, items, reviewToken }],
+  ]);
+});
+
 test("demo retention apply uses the same scope and CSRF checks as preview", async (t) => {
   const path = memory + "/retention/apply";
   const calls = [];

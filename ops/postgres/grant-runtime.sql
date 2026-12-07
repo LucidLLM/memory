@@ -12,6 +12,9 @@ BEGIN
   IF to_regclass('lucid_memory.retention_batches') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO memory_runtime;
   END IF;
+  IF to_regclass('lucid_memory.evidence_withdrawals') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO memory_runtime;
+  END IF;
 END;
 $grant$;
 COMMIT;

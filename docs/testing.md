@@ -466,6 +466,12 @@ Chromium creates distinct live and retained text and metadata through the actual
 
 The browser also refuses a changed or deleted predecessor and holds a genuine response until after an identity switch to prove the prior response cannot populate the current draft. Run `bash scripts/autodev-verify E12` to include those checks with all earlier gates and the seven freshly tested release archives.
 
+## Reviewed evidence withdrawal acceptance
+
+Use the [synthetic CLI walkthrough](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal) against a disposable schema-11 service. Confirm that preview leaves both facts searchable. Approve the displayed revisions, then check that the withdrawn-only fact is absent, the independently supported fact is still searchable with its remaining evidence, affected profile fields reflect the live records and evidence lookup has no matches.
+
+Use the disposable PostgreSQL integration gate to check the write and replay boundary. Exercise an intervening edit or additional matching record before approval, a changed or cross-scope review token, retained-history removal and trimming, unaffected workspace and user scopes, a repeated exact approval and rejection of a later attempt to attach the same ID. Check lexical and semantic visibility independently. A synthetic embedding test verifies vector lifecycle and scope without measuring external provider quality.
+
 ## Root commands and CI
 
 | Command | Coverage |

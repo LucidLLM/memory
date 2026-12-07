@@ -11,6 +11,9 @@ const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
   retention_conflict: "A reviewed memory no longer matches the retention selector.",
   consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
+  evidence_withdrawal_conflict: "The reviewed evidence withdrawal no longer matches the scope.",
+  evidence_withdrawal_scope_too_large: "This evidence ID affects more records than can be reviewed in one withdrawal.",
+  evidence_revoked: "This evidence ID has been withdrawn in this scope.",
   revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",
@@ -136,7 +139,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
     return embedding;
   }
 
-  const store = new MemoryStore(options.pool);
+  const store = new MemoryStore(options.pool, options.cursorSecret);
   const cursors = listCursors(options.cursorSecret);
   const evidencePages = evidenceCursors(options.cursorSecret);
   const retentionPages = retentionCursors(options.cursorSecret);
@@ -228,6 +231,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
             await requireReady();
             const result = await store.add({ workspace: authority, user: body.user_id }, key, body);
             if (!result) throw new HttpError(409, "idempotency_conflict");
+            if (result === "evidence_revoked") throw new HttpError(409, result);
             response.status(201).json(result);
             return;
           }
@@ -345,6 +349,22 @@ export function createMemoryApp(options: MemoryAppOptions) {
             response.status(200).json({ items, next_cursor: next ? evidencePages.encode(binding, next) : null });
             return;
           }
+          case "previewEvidenceWithdrawal": {
+            const body = parse(schemas.EvidenceWithdrawalPreviewInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.previewEvidenceWithdrawal({ workspace: authority, user: body.user_id }, body.evidence_ref);
+            if (typeof result === "string") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
+          case "applyEvidenceWithdrawal": {
+            const body = parse(schemas.EvidenceWithdrawalApplyInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.applyEvidenceWithdrawal({ workspace: authority, user: body.user_id }, body);
+            if (typeof result === "string") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
           case "refreshProfile": {
             const { user_id: user, keys } = parse(schemas.RefreshProfileInput, await readJson(request, response));
             await requireReady();
@@ -398,6 +418,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
             }
             const result = patch ? await store.patch(scope, id, patch) : await store.get(scope, id);
             if (result === "conflict") throw new HttpError(409, "revision_conflict");
+            if (result === "evidence_revoked") throw new HttpError(409, result);
             if (!result) throw missing();
             response.status(200).json(result);
           }

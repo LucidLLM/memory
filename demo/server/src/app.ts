@@ -397,6 +397,27 @@ export function createDemoApp(options: DemoOptions) {
           });
           return;
         }
+        case "previewEvidenceWithdrawal": {
+          const data = validate(schemas.EvidenceWithdrawalPreviewInput,
+            withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.previewEvidenceWithdrawal) throw new HostError(503, "unavailable");
+          const result = await options.client.previewEvidenceWithdrawal({ userId, evidenceRef: data.evidence_ref });
+          response.json({ review_token: result.reviewToken, items: result.items.map((item) => ({
+            id: item.id, revision: item.revision, action: item.action, remaining_evidence_refs: item.remainingEvidenceRefs,
+            retained_removed: item.retainedRemoved, retained_updated: item.retainedUpdated,
+          })) });
+          return;
+        }
+        case "applyEvidenceWithdrawal": {
+          const data = validate(schemas.EvidenceWithdrawalApplyInput,
+            withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.applyEvidenceWithdrawal) throw new HostError(503, "unavailable");
+          const result = await options.client.applyEvidenceWithdrawal({
+            userId, evidenceRef: data.evidence_ref, reviewToken: data.review_token, items: data.items,
+          });
+          response.json({ deleted_ids: result.deletedIds, kept_ids: result.keptIds });
+          return;
+        }
         case "applyRetention": {
           const data = validate(schemas.RetentionApplyInput, withScope(await readProtectedJson(request, response, session), session));
           if (!options.client.applyRetention) throw new HostError(503, "unavailable");

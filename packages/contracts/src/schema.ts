@@ -77,6 +77,7 @@ const metadata = z.custom<JsonObject>(
 
 export const errorCodes = [
   "validation_error", "invalid_cursor", "unauthenticated", "not_found", "idempotency_conflict", "revision_conflict", "consolidation_conflict", "retention_conflict",
+  "evidence_withdrawal_conflict", "evidence_withdrawal_scope_too_large", "evidence_revoked",
   "payload_too_large", "unsupported_media_type", "internal_error", "unavailable", "semantic_unavailable", "semantic_scope_too_large",
 ] as const;
 export type ErrorCode = typeof errorCodes[number];
@@ -85,6 +86,26 @@ const evidenceMatch = z.looseObject({
   id: uuid, current_revision: uuid, live: z.boolean(), retained: z.boolean(),
 }).refine(({ live, retained }) => live || retained).meta({
   description: "One memory referencing the evidence ID in its current revision, a retained revision, or both.",
+});
+const evidenceWithdrawalScope = {
+  user_id: userId,
+  evidence_ref: sourceReference.meta({ description: "One exact, case-sensitive application evidence ID." }),
+};
+const reviewToken = z.string().regex(/^[a-f0-9]{64}(?![\s\S])/).meta({
+  description: "Opaque preview token binding the evidence ID, authorized scope and reviewed revisions.",
+});
+const historyCount = z.number().int().min(0).max(limits.maxHistory);
+const distinctIds = (ids: string[]) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
+const evidenceWithdrawalItem = z.looseObject({
+  id: uuid,
+  revision: uuid,
+  action: z.enum(["delete", "keep"]),
+  remaining_evidence_refs: evidenceRefs,
+  retained_removed: historyCount,
+  retained_updated: historyCount,
+}).refine((item) => item.retained_removed + item.retained_updated <= limits.maxHistory &&
+  (item.action === "keep" || (item.remaining_evidence_refs.length === 0 && item.retained_updated === 0))).meta({
+  description: "Proposed effect on a live record and its retained revisions. Review its current revision before applying.",
 });
 
 const receiptFields = { id: uuid, created_at: timestamp };
@@ -220,6 +241,26 @@ export const schemas = {
     items: z.array(evidenceMatch).max(limits.maxPage),
     next_cursor: cursor.nullable().meta({ description: "Continue with the same user and evidence ID, even if items is empty. Null ends the scan." }),
   }),
+  EvidenceWithdrawalPreviewInput: z.strictObject(evidenceWithdrawalScope),
+  EvidenceWithdrawalPreview: z.looseObject({
+    review_token: reviewToken,
+    items: z.array(evidenceWithdrawalItem).max(limits.maxPage)
+      .refine((items) => distinctIds(items.map(({ id }) => id))),
+  }),
+  EvidenceWithdrawalApplyInput: z.strictObject({
+    ...evidenceWithdrawalScope,
+    review_token: reviewToken,
+    items: z.array(z.strictObject({ id: uuid, revision: uuid })).max(limits.maxPage)
+      .refine((items) => distinctIds(items.map(({ id }) => id)))
+      .meta({ description: "The complete reviewed set of ID and revision pairs. IDs must be distinct, ignoring case." }),
+  }),
+  EvidenceWithdrawalReceipt: z.looseObject({
+    deleted_ids: z.array(uuid).max(limits.maxPage).meta({ uniqueItems: true }),
+    kept_ids: z.array(uuid).max(limits.maxPage).meta({ uniqueItems: true }),
+  }).refine(({ deleted_ids, kept_ids }) => {
+    const ids = [...deleted_ids, ...kept_ids];
+    return ids.length <= limits.maxPage && distinctIds(ids);
+  }).meta({ description: "Content-free outcome containing exactly the reviewed IDs, partitioned by action." }),
   RetentionPreviewInput: z.strictObject({
     ...retentionSelection, limit: page.optional(),
     cursor: cursor.nullable().optional().meta({
@@ -297,6 +338,12 @@ export type ConsolidationLineage = Pick<z.infer<typeof consolidationLineage>, "i
 export type MetadataEquals = z.infer<typeof metadataEquals>;
 export type EvidenceMatch = Pick<z.infer<typeof evidenceMatch>, "id" | "current_revision" | "live" | "retained">;
 export type EvidenceLookupPage = { items: EvidenceMatch[]; next_cursor: string | null };
+export type EvidenceWithdrawalItem = Pick<z.infer<typeof evidenceWithdrawalItem>,
+  "id" | "revision" | "action" | "remaining_evidence_refs" | "retained_removed" | "retained_updated">;
+export type EvidenceWithdrawalPreviewInput = z.infer<typeof schemas.EvidenceWithdrawalPreviewInput>;
+export type EvidenceWithdrawalApplyInput = z.infer<typeof schemas.EvidenceWithdrawalApplyInput>;
+export type EvidenceWithdrawalPreview = { review_token: string; items: EvidenceWithdrawalItem[] };
+export type EvidenceWithdrawalReceipt = { deleted_ids: string[]; kept_ids: string[] };
 export type RetentionApplyInput = z.infer<typeof schemas.RetentionApplyInput>;
 export type RetentionApplyReceipt = { deleted_ids: string[] };
 export type RetentionPreviewInput = z.infer<typeof schemas.RetentionPreviewInput>;

@@ -794,6 +794,188 @@
       ],
       "additionalProperties": {}
     },
+    "EvidenceWithdrawalPreviewInput": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        },
+        "evidence_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])",
+          "description": "One exact, case-sensitive application evidence ID."
+        }
+      },
+      "required": [
+        "user_id",
+        "evidence_ref"
+      ],
+      "additionalProperties": false
+    },
+    "EvidenceWithdrawalPreview": {
+      "type": "object",
+      "properties": {
+        "review_token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "description": "Opaque preview token binding the evidence ID, authorized scope and reviewed revisions."
+        },
+        "items": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "revision": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "delete",
+                  "keep"
+                ]
+              },
+              "remaining_evidence_refs": {
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])"
+                },
+                "uniqueItems": true,
+                "description": "Ordered, case-sensitive application reference IDs supporting this revision."
+              },
+              "retained_removed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              },
+              "retained_updated": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              }
+            },
+            "required": [
+              "id",
+              "revision",
+              "action",
+              "remaining_evidence_refs",
+              "retained_removed",
+              "retained_updated"
+            ],
+            "additionalProperties": {},
+            "description": "Proposed effect on a live record and its retained revisions. Review its current revision before applying."
+          }
+        }
+      },
+      "required": [
+        "review_token",
+        "items"
+      ],
+      "additionalProperties": {}
+    },
+    "EvidenceWithdrawalApplyInput": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        },
+        "evidence_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._~-]+(?![\\s\\S])",
+          "description": "One exact, case-sensitive application evidence ID."
+        },
+        "review_token": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+          "description": "Opaque preview token binding the evidence ID, authorized scope and reviewed revisions."
+        },
+        "items": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "revision": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "id",
+              "revision"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The complete reviewed set of ID and revision pairs. IDs must be distinct, ignoring case."
+        }
+      },
+      "required": [
+        "user_id",
+        "evidence_ref",
+        "review_token",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "EvidenceWithdrawalReceipt": {
+      "type": "object",
+      "properties": {
+        "deleted_ids": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "uniqueItems": true
+        },
+        "kept_ids": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "deleted_ids",
+        "kept_ids"
+      ],
+      "additionalProperties": {},
+      "description": "Content-free outcome containing exactly the reviewed IDs, partitioned by action."
+    },
     "RetentionPreviewInput": {
       "type": "object",
       "properties": {
@@ -1777,6 +1959,9 @@
                 "revision_conflict",
                 "consolidation_conflict",
                 "retention_conflict",
+                "evidence_withdrawal_conflict",
+                "evidence_withdrawal_scope_too_large",
+                "evidence_revoked",
                 "payload_too_large",
                 "unsupported_media_type",
                 "internal_error",

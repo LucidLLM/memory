@@ -45,6 +45,17 @@ export type RetentionApplyInput = Omit<RetentionPreviewInput, "limit" | "cursor"
 export type EvidenceLookupInput = UserScope & { evidenceRef: string; limit?: number; cursor?: string };
 export type EvidenceMatch = { id: string; currentRevision: string; live: boolean; retained: boolean };
 export type EvidenceLookupPage = { items: EvidenceMatch[]; nextCursor: string | null };
+export type EvidenceWithdrawalPreviewInput = UserScope & { evidenceRef: string };
+export type EvidenceWithdrawalApplyInput = EvidenceWithdrawalPreviewInput & {
+  reviewToken: string;
+  items: readonly { id: string; revision: string }[];
+};
+export type EvidenceWithdrawalItem = {
+  id: string; revision: string; action: "delete" | "keep"; remainingEvidenceRefs: string[];
+  retainedRemoved: number; retainedUpdated: number;
+};
+export type EvidenceWithdrawalPreview = { reviewToken: string; items: EvidenceWithdrawalItem[] };
+export type EvidenceWithdrawalReceipt = { deletedIds: string[]; keptIds: string[] };
 export type RefreshProfileInput = UserScope & { keys: readonly string[] };
 export type ProfileAttribute = {
   key: string;
@@ -92,6 +103,8 @@ export interface MemoryClient<Mode extends SearchMode = "lexical"> {
   indexMemory?(input: MemoryId & { ifRevision: string }, options?: RequestOptions): Promise<SemanticIndexReceipt>;
   applyRetention?(input: RetentionApplyInput, options?: RequestOptions): Promise<RetentionApplyReceipt>;
   lookupEvidence?(input: EvidenceLookupInput, options?: RequestOptions): Promise<EvidenceLookupPage>;
+  previewEvidenceWithdrawal?(input: EvidenceWithdrawalPreviewInput, options?: RequestOptions): Promise<EvidenceWithdrawalPreview>;
+  applyEvidenceWithdrawal?(input: EvidenceWithdrawalApplyInput, options?: RequestOptions): Promise<EvidenceWithdrawalReceipt>;
   refreshProfile?(input: RefreshProfileInput, options?: RequestOptions): Promise<DerivedProfile>;
   previewRetention?(input: RetentionPreviewInput, options?: RequestOptions): Promise<RetentionPreview>;
   discoverConsolidationCandidates?(input: UserScope, options?: RequestOptions): Promise<ConsolidationCandidates>;
@@ -130,6 +143,9 @@ export type MemoryEvidenceClient = MemorySemanticCoverageClient & Required<Pick<
 
 export type MemoryFilteredSemanticCoverageClient = MemoryEvidenceClient &
   Required<Pick<MemoryClient, "filteredSemanticIndexCoverage">>;
+
+export type MemoryEvidenceWithdrawalClient = MemoryFilteredSemanticCoverageClient &
+  Required<Pick<MemoryClient, "previewEvidenceWithdrawal" | "applyEvidenceWithdrawal">>;
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {

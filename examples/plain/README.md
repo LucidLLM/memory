@@ -42,6 +42,18 @@ Supply the ID explicitly when editing or deleting. Keep records after the creati
 
 Successful commands print one JSON line to stdout. A missing record exits with status 1 and prints only the safe error code and request ID to stderr.
 
+## Preview and verify an evidence withdrawal
+
+Build the examples with `npm run build:examples`. Start a disposable service on schema revision 11 and set `MEMORY_BASE_URL` and `MEMORY_API_KEY` in the example terminal. This walkthrough creates its own fresh synthetic user and needs no embedding provider.
+
+```sh
+node examples/plain/dist/withdraw-evidence.js
+```
+
+The example saves a temporary invoice route with one evidence ID and a customer update policy with two supporting IDs. Before approval, it prints a table showing that withdrawing the ticket deletes the temporary route and keeps the update policy with its independent evidence. It also checks that both records are still searchable at that point.
+
+Type `WITHDRAW` to approve the displayed preview. The example sends its review token with the reviewed IDs and revisions, then searches for both facts. It verifies the invoice route is absent, the kept policy still appears with its remaining evidence, the live profile drops the invoice route and keeps the update policy, and evidence lookup returns no references to the withdrawn ID. Press Enter to cancel. Both paths clean up the example's synthetic records. The approval leaves durable, scope-bound withdrawal markers, which is why the example uses a disposable service. [HTTP behavior](../../docs/api.md#preview-and-apply-an-evidence-withdrawal)
+
 ## Inspect an opt-in revision history
 
 From the repository root, use the same environment and a local service on schema revision 10. This example selects the oldest of two retained preferences, restores it as a new live revision, and refreshes the affected profile field. Use a dedicated synthetic scope. Success prints `{"recovered":true}` after deleting the fixture.
