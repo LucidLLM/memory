@@ -55,6 +55,17 @@ test("shared vectors agree with runtime and generated JSON schemas", () => {
   }
 });
 
+test("evidence withdrawal receipt bounds the combined set of IDs", () => {
+  const maximum = limits.maxPage;
+  const split = Math.floor(maximum / 2);
+  const ids = Array.from({ length: maximum + 1 }, (_, index) =>
+    `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`);
+  const deleted_ids = ids.slice(0, split);
+
+  assert.equal(schemas.EvidenceWithdrawalReceipt.safeParse({ deleted_ids, kept_ids: ids.slice(split, maximum) }).success, true);
+  assert.equal(schemas.EvidenceWithdrawalReceipt.safeParse({ deleted_ids, kept_ids: ids.slice(split) }).success, false);
+});
+
 test("validation counts bytes, bounds depth and preserves metadata keys as data", () => {
   assert.equal(schemas.Add.safeParse({ user_id: "é".repeat(limits.user / 2), text: "valid" }).success, true);
   assert.equal(schemas.Add.safeParse({ user_id: "é".repeat(limits.user / 2 + 1), text: "valid" }).success, false);

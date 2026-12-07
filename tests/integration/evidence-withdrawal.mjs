@@ -143,32 +143,44 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     assert.deepEqual(profileBefore.attributes.map(({ key, value }) => [key, value]),
       [["queue", "crimson"], ["obsoleteFlag", true], ["checklist", true]]);
 
-    // Suppress insertion without an SQL error to verify the receipt must exist before commit.
+    // Suppress each kind of write without an SQL error. Every reviewed change
+    // and its receipt must succeed together, even when the driver reports no error.
     await database.query(`
       CREATE FUNCTION lucid_memory.reject_fixture_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         IF NEW.user_id = 'fixture-evidence-withdrawal' THEN
-          RETURN NULL;
+          CASE TG_ARGV[0]
+            WHEN 'receipt' THEN RETURN NULL;
+            WHEN 'delete' THEN IF NEW.deleted_at IS NOT NULL THEN RETURN NULL; END IF;
+            WHEN 'keep' THEN IF NEW.deleted_at IS NULL THEN RETURN NULL; END IF;
+          END CASE;
         END IF;
         RETURN NEW;
       END;
       $$;
-      CREATE TRIGGER reject_fixture_withdrawal BEFORE INSERT ON lucid_memory.evidence_withdrawals
-        FOR EACH ROW EXECUTE FUNCTION lucid_memory.reject_fixture_withdrawal();
     `);
     try {
-      await assert.rejects(owner.applyEvidenceWithdrawal(approval), { status: 500, code: "internal_error" });
+      for (const [action, operation, table] of [
+        ["delete", "UPDATE", "memories"],
+        ["keep", "UPDATE", "memories"],
+        ["receipt", "INSERT", "evidence_withdrawals"],
+      ]) {
+        await database.query(`CREATE TRIGGER reject_fixture_withdrawal BEFORE ${operation} ON lucid_memory.${table}
+          FOR EACH ROW EXECUTE FUNCTION lucid_memory.reject_fixture_withdrawal('${action}')`);
+        try {
+          await assert.rejects(owner.applyEvidenceWithdrawal(approval), { status: 500, code: "internal_error" });
+        } finally {
+          await database.query(`DROP TRIGGER reject_fixture_withdrawal ON lucid_memory.${table}`);
+        }
+        assert.deepEqual(await owner.previewEvidenceWithdrawal(target), preview);
+        assert.deepEqual(await read(removed.id), changed);
+        assert.deepEqual(await read(kept.id), current);
+        assert.deepEqual(await history(kept.id), historyBefore);
+        assert.deepEqual(ids(await semantic("crimson")), [removed.id, kept.id]);
+      }
     } finally {
-      await database.query(`
-        DROP TRIGGER reject_fixture_withdrawal ON lucid_memory.evidence_withdrawals;
-        DROP FUNCTION lucid_memory.reject_fixture_withdrawal();
-      `);
+      await database.query("DROP FUNCTION lucid_memory.reject_fixture_withdrawal()");
     }
-    assert.deepEqual(await owner.previewEvidenceWithdrawal(target), preview);
-    assert.deepEqual(await read(removed.id), changed);
-    assert.deepEqual(await read(kept.id), current);
-    assert.deepEqual(await history(kept.id), historyBefore);
-    assert.deepEqual(ids(await semantic("crimson")), [removed.id, kept.id]);
 
     const [receipt, concurrentReceipt] = await Promise.all([
       owner.applyEvidenceWithdrawal(approval),
