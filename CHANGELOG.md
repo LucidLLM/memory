@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## dev16 private preview
+
+The coordinated npm versions are `0.1.0-dev.16` and the Python version is `0.1.0.dev16`. The archives include this repository's project NOTICE. This preview uses HTTP v1 and PostgreSQL schema revision 10. Back up an existing installation before applying the explicit migration. See the [upgrade and rollback procedure](docs/operations.md#upgrade-and-rollback).
+
+- Added refreshable derived profiles with up to 16 requested scalar fields and links to the current supporting revisions.
+- Added scoped discovery of exact duplicate groups within the newest 256 live records, with a flag when older records fall outside the window.
+- Use the `@lucidllm` npm scope and the `lucidllm-memory` Python distribution, imported as `lucidllm_memory`. Update imports if you used the former `@lucidnodes` scope or `lucidnodes_memory` module.
+- Added filtered semantic index coverage over the newest 4,096 scoped live records. The HTTP v1 read and both SDKs distinguish an empty selector from incomplete indexing and work during a configured provider outage. Schema revision 10 supports the read.
+
+- Added a compact reverse evidence lookup to HTTP v1, both SDKs and the demo host. The read reports current and retained membership with a signed continuation and uses the existing schema 10.
+- Added opt-in pagination for compact retention previews through HTTP v1, both SDKs and the demo host. The cursor is bound to the workspace, user, cutoff and filters. This read uses the existing schema 10.
+- Added guarded retention apply through HTTP v1, both SDKs and the demo host. Schema revision 10 stores a content-free marker for each completed batch. The service checks every approved revision and atomically deletes only the supplied, eligible records.
+- Added a read-only retention preview through HTTP v1, both SDKs, and the demo host. An inclusive creation-time cutoff and optional exact filters select a bounded batch of scoped IDs and current revisions in schema revision 9.
+
+- Added opt-in semantic search through a local Ollama embedding model. Schema revision 9 stores one vector for an explicitly indexed live revision, and edits and deletes purge superseded vectors. Existing lexical requests stay provider-free.
+- Added revision-checked approval and rejection of exact-duplicate consolidation in schema revision 8. Approval atomically records survivor lineage and tombstones the duplicate. Repeating either decision returns a content-free receipt.
+- Added exact-duplicate consolidation previews to HTTP v1, the TypeScript and Python SDKs, and the demo proxy. Review two current revisions and their proposed combined evidence without modifying either record. The preview uses schema revision 7.
+- Added optional revision evidence references for explicit creates, guarded edits, and live and retained reads in schema revision 7.
+
+- Added optional correction reasons on guarded edits that retain revision history. Schema revision 6 keeps existing snapshots readable and stores reasons with the versions each edit replaced.
+
+- Added explicitly retained, guarded revision history to the service and both SDKs. Schema revision 5 preserves the schema-4 predecessor and stores up to four older snapshots. The new history endpoint returns up to five prior versions on an authorized live record.
+
+## Earlier candidates
+
 - Prepared local candidate versions npm `0.1.0-dev.14` and Python `0.1.0.dev14` with refreshed notices and package metadata verification.
 
 - Updated the contracts runtime to Zod 4.6.7 to address [a resource-exhaustion advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5). Updated the Ajv contract-test and Vite development tools to patched releases.
@@ -61,5 +86,3 @@
 - Defined the service, TypeScript and Python SDKs, React integration, demo and standalone examples.
 - Defined the first HTTP contract, deterministic search and PostgreSQL persistence model.
 - Added the `dev0` implementation checkpoints, acceptance criteria, and development guide.
-
-Release entries begin with a verified package or service release.

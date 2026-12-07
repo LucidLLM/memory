@@ -2,7 +2,7 @@ name: LucidLLM Memory campaign verification
 
 on:
   push:
-    branches: [automation/lucid-memory-subscription]
+    branches: [main, automation/lucid-memory-subscription]
 
 permissions:
   contents: read

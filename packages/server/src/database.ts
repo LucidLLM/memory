@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Pool, PoolClient } from "pg";
 
-const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql"];
+const migrationFiles = [
+  "001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql",
+  "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql",
+  "009_semantic_index.sql", "010_retention_batches.sql",
+];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
 
@@ -89,14 +93,23 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND
              has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
-             has_table_privilege('lucid_memory.add_receipts', 'INSERT') AS usable
+             has_table_privilege('lucid_memory.add_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
+             has_table_privilege('lucid_memory.consolidation_decisions', 'INSERT') AND
+             has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
+             has_table_privilege('lucid_memory.retention_batches', 'INSERT') AS usable
     `);
     if (!capability[0]?.usable) return "unavailable";
     await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,
-                             previous_revision, previous_text, previous_metadata, previous_updated_at
+                             previous_revision, previous_text, previous_metadata, previous_updated_at, older_versions, previous_change_reason,
+                             evidence_refs, previous_evidence_refs, previous_consolidated_id, previous_consolidated_revision,
+                             embedding_revision, embedding_identity, embedding
                       FROM lucid_memory.memories LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at
                       FROM lucid_memory.add_receipts LIMIT 0`);
+    await pool.query(`SELECT workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision,
+                      reviewed_remove_revision, decision, keep_revision FROM lucid_memory.consolidation_decisions LIMIT 0`);
+    await pool.query("SELECT workspace_id, user_id, batch FROM lucid_memory.retention_batches LIMIT 0");
     return "ready";
   } catch {
     return "unavailable";

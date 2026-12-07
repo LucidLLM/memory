@@ -4,4 +4,14 @@ GRANT USAGE ON SCHEMA lucid_memory TO memory_runtime;
 GRANT SELECT ON lucid_memory.schema_migrations TO memory_runtime;
 GRANT SELECT, INSERT, UPDATE ON lucid_memory.memories TO memory_runtime;
 GRANT SELECT, INSERT ON lucid_memory.add_receipts TO memory_runtime;
+DO $grant$
+BEGIN
+  IF to_regclass('lucid_memory.consolidation_decisions') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO memory_runtime;
+  END IF;
+  IF to_regclass('lucid_memory.retention_batches') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.retention_batches TO memory_runtime;
+  END IF;
+END;
+$grant$;
 COMMIT;

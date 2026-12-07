@@ -7,6 +7,7 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { createMemoryClient } from "@lucidllm/memory";
+import { createHostMemoryClient } from "@lucidllm/memory/browser";
 import { schemas } from "@lucidllm/memory-contracts";
 import { createMemoryApp } from "@lucidllm/memory-server";
 import { createDemoApp } from "../../demo/server/dist/index.js";
@@ -14,6 +15,7 @@ import { exerciseInstalledSdks } from "./installed-sdks.mjs";
 import { exerciseExamples } from "./example-clis.mjs";
 import { exerciseExportUnavailable, exerciseScopedExport } from "./export-example.mjs";
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
+import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
 import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
 import { proveStandaloneCliMatrix } from "./standalone-cli-matrix.mjs";
 import { unicodeCases } from "../fixtures/contracts/unicode-cases.mjs";
@@ -27,6 +29,10 @@ const report = (step) => console.log(`Phase 1A verified: ${step}.`);
 const reportSource = (step) => console.log(`E01 verified: ${step}.`);
 const reportRevision = (step) => console.log(`E02 verified: ${step}.`);
 const reportHistory = (step) => console.log(`E03 verified: ${step}.`);
+
+const revisionsOf = (base, key, user, id) => request(
+  base, `${endpoint}/${id}/history?${new URLSearchParams({ user_id: user })}`, { key },
+);
 
 async function proveBffReceiptRecovery({ service, database, apiKey, workspace }) {
   const owner = "demo-riley";
@@ -141,6 +147,778 @@ async function proveBffReceiptRecovery({ service, database, apiKey, workspace })
   }
 }
 
+async function proveProfileRefresh({ baseUrl, apiKey, workspaceBKey, database }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const otherWorkspace = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "demo-mira";
+  const otherUser = "fixture-profile-other-user";
+  const sourceRef = "Fixture.Profile";
+  const evidenceRefs = ["Fixture.Profile-1", "Fixture.Profile-2"];
+  const add = (profile, fields = {}, sdk = client) => sdk.add({
+    userId, text: "Synthetic profile evidence", metadata: { profile }, ...fields,
+  });
+  const [first, second, unsupported, nonObject, foreignUser, foreignWorkspace] = await Promise.all([
+    add({ format: "short", reminder: false, interval: 2.5, blank: "", bounded: "青".repeat(85) + "a", "0": 0 },
+      { sourceRef, evidenceRefs }),
+    add({ format: "detailed" }),
+    add({ format: null, invalid: ["nested"], object: { value: 1 }, bounded: "青".repeat(86) }),
+    add(["0", "format"]),
+    add({ format: "other user" }, { userId: otherUser }),
+    add({ format: "other workspace" }, {}, otherWorkspace),
+  ]);
+  const stamp = "2026-01-02T03:04:05.678Z";
+  await database.query("UPDATE lucid_memory.memories SET updated_at=$1 WHERE id=ANY($2::uuid[])",
+    [stamp, [first.id, second.id]]);
+  await database.query("UPDATE lucid_memory.memories SET updated_at=$1 WHERE id=$2",
+    ["2026-01-02T03:04:05.679Z", unsupported.id]);
+  const keys = ["reminder", "Format", "format", "bounded", "none", "interval", "invalid", "object",
+    ...Array.from({ length: 6 }, (_, index) => `missing_${index}`), "blank", "0"];
+  const args = { userId, keys };
+  const linked = { id: first.id, revision: first.id, sourceRef, evidenceRefs };
+  const tie = [first.id, second.id].sort()[0];
+  const expected = { attributes: [
+    { key: "reminder", value: false, evidence: linked },
+    { key: "format", value: tie === first.id ? "short" : "detailed",
+      evidence: tie === first.id ? linked : { id: second.id, revision: second.id } },
+    { key: "bounded", value: "青".repeat(85) + "a", evidence: linked },
+    { key: "interval", value: 2.5, evidence: linked },
+    { key: "blank", value: "", evidence: linked },
+    { key: "0", value: 0, evidence: linked },
+  ] };
+  assert.deepEqual(await client.refreshProfile(args), expected);
+  assert.deepEqual(await client.refreshProfile({ userId, keys: ["0"] }), { attributes: [expected.attributes.at(-1)] });
+  assert.deepEqual(await client.refreshProfile({ userId, keys: ["Format"] }), { attributes: [] });
+  const ownFormat = (id, value) => ({ attributes: [{ key: "format", value, evidence: { id, revision: id } }] });
+  assert.deepEqual(await client.refreshProfile({ ...args, userId: otherUser }), ownFormat(foreignUser.id, "other user"));
+  assert.deepEqual(await otherWorkspace.refreshProfile(args), ownFormat(foreignWorkspace.id, "other workspace"));
+  assert.deepEqual(await client.refreshProfile({ ...args, userId: "fixture-profile-empty" }), { attributes: [] });
+  const route = endpoint + "/profile/refresh";
+  const body = { user_id: userId, keys };
+  error(await request(baseUrl, route, { method: "POST", body }), 401, "unauthenticated");
+  error(await request(baseUrl, route, { method: "POST", key: apiKey, body: { ...body, keys: ["format", "format"] } }),
+    400, "validation_error");
+  const reply = await request(baseUrl, route, { method: "POST", key: apiKey, body });
+  assert.equal(status(reply, 200, "DerivedProfile").attributes.length, expected.attributes.length);
+
+  const bff = createServer();
+  try {
+    const origin = `http://127.0.0.1:${await listen(bff)}`;
+    bff.on("request", createDemoApp({ origin, client, log: () => {} }));
+    const sessionResponse = await fetch(origin + "/api/demo/session", {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ alias: "Mira" }), signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(sessionResponse.status, 200);
+    const cookie = sessionResponse.headers.get("set-cookie").split(";")[0];
+    const { session } = await sessionResponse.json();
+    assert.equal(session.userId, userId);
+    const browser = createHostMemoryClient({
+      basePath: "/api/memory", csrfToken: () => session.csrf,
+      fetch(path, init) {
+        const headers = new Headers(init.headers);
+        headers.set("origin", origin);
+        headers.set("cookie", cookie);
+        return fetch(origin + path, { ...init, headers });
+      },
+    });
+    assert.deepEqual(await browser.refreshProfile(args), expected);
+    const evidenceLookup = { userId, evidenceRef: evidenceRefs[0] };
+    assert.deepEqual(await browser.lookupEvidence(evidenceLookup), {
+      items: [{ id: first.id, currentRevision: first.id, live: true, retained: false }], nextCursor: null,
+    });
+    const firstEvidencePage = await browser.lookupEvidence({ ...evidenceLookup, limit: 1 });
+    assert.equal(typeof firstEvidencePage.nextCursor, "string");
+    const restOfEvidence = await browser.lookupEvidence({ ...evidenceLookup, cursor: firstEvidencePage.nextCursor });
+    assert.deepEqual([...firstEvidencePage.items, ...restOfEvidence.items], (await client.lookupEvidence(evidenceLookup)).items);
+    assert.equal(restOfEvidence.nextCursor, null);
+    await assert.rejects(browser.lookupEvidence({ ...evidenceLookup, userId: otherUser }), { status: 403, code: "scope_mismatch" });
+    const createdThrough = [first, second, unsupported].map(({ createdAt }) => createdAt).sort().at(-1);
+    const retention = { userId, createdThrough };
+    const firstPage = await browser.previewRetention({ ...retention, cursor: null, limit: 1 });
+    assert.equal(typeof firstPage.nextCursor, "string");
+    const rest = await browser.previewRetention({ ...retention, cursor: firstPage.nextCursor });
+    assert.equal(rest.nextCursor, null);
+    assert.deepEqual([...firstPage.items, ...rest.items], (await client.previewRetention(retention)).items);
+  } finally {
+    if (bff.listening) {
+      const closed = closeServer(bff);
+      bff.closeAllConnections();
+      await closed;
+    }
+  }
+
+  const corrected = await client.update({ userId, id: first.id, patch: {
+    metadata: { profile: { format: "agenda", reminder: true } }, ifRevision: first.id,
+    retainHistory: true, evidenceRefs: ["Fixture.Profile-Correction"],
+  } });
+  const latestEvidence = { ...linked, revision: corrected.revision, evidenceRefs: ["Fixture.Profile-Correction"] };
+  assert.deepEqual(await client.refreshProfile(args), { attributes: [
+    { key: "reminder", value: true, evidence: latestEvidence },
+    { key: "format", value: "agenda", evidence: latestEvidence },
+  ] });
+  assert.equal((await client.history({ userId, id: first.id })).items[0].metadata.profile.format, "short");
+  await client.delete({ userId, id: first.id });
+  assert.deepEqual(await client.refreshProfile(args), ownFormat(second.id, "detailed"));
+  await client.applyRetention({ userId, createdThrough: second.createdAt, items: [{ id: second.id, revision: second.id }] });
+  assert.deepEqual(await client.refreshProfile(args), { attributes: [] });
+  await Promise.all([
+    client.delete({ userId, id: unsupported.id }),
+    client.delete({ userId, id: nonObject.id }),
+    client.delete({ userId: otherUser, id: foreignUser.id }),
+    otherWorkspace.delete({ userId, id: foreignWorkspace.id }),
+  ]);
+  console.log("Profile refresh verified: live typed attributes, current evidence, tie order, both scopes, correction, deletion and the browser host.");
+}
+
+async function proveEvidenceLookup({ baseUrl, apiKey, workspaceBKey, database, workspace }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const otherWorkspace = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "fixture-evidence-lookup";
+  const otherUser = userId + "-other";
+  const evidenceRef = "Fixture.Lookup.Revoked";
+  const refs = [evidenceRef];
+  const add = (fields, sdk = client) => sdk.add({ userId, text: "Synthetic evidence lookup", ...fields });
+  const [legacy, live, older, previous, caseVariant, deleted, foreignUser, foreignWorkspace] = await Promise.all([
+    add({ sourceRef: evidenceRef }), add({ evidenceRefs: refs }), add({ evidenceRefs: refs }), add({ evidenceRefs: refs }),
+    add({ evidenceRefs: [evidenceRef.toLowerCase()] }), add({ evidenceRefs: refs }),
+    add({ userId: otherUser, evidenceRefs: refs }), add({ evidenceRefs: refs }, otherWorkspace),
+  ]);
+  for (const [record, time] of [
+    [legacy, "05"], [live, "04"], [older, "03"], [previous, "03"], [caseVariant, "02"], [deleted, "06"],
+  ]) {
+    await database.query("UPDATE lucid_memory.memories SET created_at=$4 WHERE workspace_id=$1 AND user_id=$2 AND id=$3",
+      [workspace, userId, record.id, `2026-01-02T03:04:${time}.678Z`]);
+  }
+  const edit = (id, patch) => client.update({ userId, id, patch });
+  const firstOlder = await edit(older.id, { ifRevision: older.id, evidenceRefs: ["Fixture.Other"], retainHistory: true });
+  const lastOlder = await edit(older.id, { ifRevision: firstOlder.revision, evidenceRefs: [], retainHistory: true });
+  const lastPrevious = await edit(previous.id, { ifRevision: previous.id, evidenceRefs: [], retainPrevious: true });
+  await edit(deleted.id, { ifRevision: deleted.id, evidenceRefs: refs, retainPrevious: true });
+  await client.delete({ userId, id: deleted.id });
+
+  const route = endpoint + "/evidence/lookup";
+  const body = { user_id: userId, evidence_ref: evidenceRef, limit: 1 };
+  error(await request(baseUrl, route, { method: "POST", body }), 401, "unauthenticated");
+  error(await request(baseUrl, route, { method: "POST", key: apiKey, body: { ...body, workspace_id: workspace } }),
+    400, "validation_error");
+  const args = { userId, evidenceRef, limit: 1 };
+  const start = status(await request(baseUrl, route, { method: "POST", key: apiKey, body }), 200, "EvidenceLookupPage");
+  assert.deepEqual(start.items, []);
+  assert.equal(typeof start.next_cursor, "string");
+  assert.deepEqual(await client.lookupEvidence(args), { items: [], nextCursor: start.next_cursor });
+  const cursor = start.next_cursor;
+  for (const change of [{ userId: otherUser }, { evidenceRef: evidenceRef.toLowerCase() }, { cursor: cursor + "X" }]) {
+    await assert.rejects(client.lookupEvidence({ ...args, cursor, ...change }), { status: 400, code: "invalid_cursor" });
+  }
+  await assert.rejects(otherWorkspace.lookupEvidence({ ...args, cursor }), { status: 400, code: "invalid_cursor" });
+  const list = await client.list({ userId, limit: 1 });
+  await assert.rejects(client.lookupEvidence({ ...args, cursor: list.nextCursor }), { status: 400, code: "invalid_cursor" });
+
+  await client.delete({ userId, id: legacy.id });
+  const changed = await edit(live.id, { ifRevision: live.id, evidenceRefs: refs, retainHistory: true });
+  const next = await client.lookupEvidence({ ...args, cursor });
+  const expectedLive = { id: live.id, currentRevision: changed.revision, live: true, retained: true };
+  assert.deepEqual(next.items, [expectedLive]);
+  const matchingHistory = [
+    { id: older.id, currentRevision: lastOlder.revision, live: false, retained: true },
+    { id: previous.id, currentRevision: lastPrevious.revision, live: false, retained: true },
+  ].sort((a, b) => b.id.localeCompare(a.id));
+  const third = await client.lookupEvidence({ ...args, cursor: next.nextCursor, limit: 2 });
+  assert.deepEqual(third.items, matchingHistory);
+  assert.equal(typeof third.nextCursor, "string");
+  assert.deepEqual(await client.lookupEvidence({ ...args, cursor: third.nextCursor }), { items: [], nextCursor: null });
+  const wire = status(await request(baseUrl, route, { method: "POST", key: apiKey, body: { ...body, cursor } }),
+    200, "EvidenceLookupPage");
+  assert.deepEqual(wire.items, [{ id: live.id, current_revision: changed.revision, live: true, retained: true }]);
+  assert.deepEqual(await client.lookupEvidence({ userId, evidenceRef }), {
+    items: [expectedLive, ...matchingHistory], nextCursor: null,
+  });
+  const liveOnly = (id) => ({ items: [{ id, currentRevision: id, live: true, retained: false }], nextCursor: null });
+  assert.deepEqual(await client.lookupEvidence({ userId, evidenceRef: evidenceRef.toLowerCase() }), liveOnly(caseVariant.id));
+  assert.deepEqual(await client.lookupEvidence({ userId: otherUser, evidenceRef }), liveOnly(foreignUser.id));
+  assert.deepEqual(await otherWorkspace.lookupEvidence({ userId, evidenceRef }), liveOnly(foreignWorkspace.id));
+
+  await assert.rejects(edit(live.id, { ifRevision: live.id, evidenceRefs: [] }), { status: 409, code: "revision_conflict" });
+  await edit(live.id, { ifRevision: next.items[0].currentRevision, evidenceRefs: [] });
+  await client.delete({ userId, id: older.id });
+  await client.delete({ userId, id: previous.id });
+  assert.deepEqual(await client.lookupEvidence({ userId, evidenceRef }), { items: [], nextCursor: null });
+  console.log("Evidence lookup verified: empty continuation, both retention forms, scoped signed paging, guarded correction and deletion.");
+}
+
+async function proveRetentionPreview({ baseUrl, apiKey, workspaceBKey, database }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const otherWorkspace = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "fixture-retention-preview";
+  const otherUser = "fixture-retention-other";
+  const sourceRef = "Fixture.Retention";
+  const metadataEquals = { key: "Fixture.Class", value: "" };
+  const metadata = { "Fixture.Class": "" };
+  const oldest = "2026-01-02T03:04:05.677Z";
+  const cutoff = "2026-01-02T03:04:05.678Z";
+  const newer = "2026-01-02T03:04:05.679Z";
+  const add = (fields = {}, sdk = client) => sdk.add({
+    userId, text: "Synthetic retention candidate", sourceRef, metadata, ...fields,
+  });
+  const [first, tieOne, tieTwo, future, removed, caseMismatch, number, foreignUser, foreignWorkspace] = await Promise.all([
+    add(), add(), add(), add(), add(), add({ sourceRef: "fixture.Retention" }),
+    add({ metadata: { "Fixture.Class": false } }), add({ userId: otherUser }), add({}, otherWorkspace),
+  ]);
+  const dated = [[oldest, [first, removed, caseMismatch, number, foreignUser, foreignWorkspace]],
+    [cutoff, [tieOne, tieTwo]], [newer, [future]]];
+  for (const [stamp, receipts] of dated) {
+    const ids = receipts.map(({ id }) => id);
+    await database.query("UPDATE lucid_memory.memories SET created_at=$1 WHERE id=ANY($2::uuid[])", [stamp, ids]);
+    await database.query("UPDATE lucid_memory.add_receipts SET created_at=$1 WHERE memory_id=ANY($2::uuid[])", [stamp, ids]);
+  }
+
+  const edited = await client.update({ userId, id: first.id, patch: {
+    metadata, ifRevision: first.id, retainHistory: true, evidenceRefs: ["Fixture.Retention-Evidence"],
+  } });
+  await client.delete({ userId, id: removed.id });
+  const args = { userId, createdThrough: cutoff, sourceRef, metadataEquals };
+  const expected = [
+    { id: first.id, revision: edited.revision, createdAt: oldest },
+    ...[tieOne.id, tieTwo.id].sort().map((id) => ({ id, revision: id, createdAt: cutoff })),
+  ];
+  const before = await client.history({ userId, id: first.id });
+  assert.deepEqual(await client.previewRetention(args), { items: expected, hasMore: false });
+  assert.deepEqual(await client.previewRetention({ ...args, limit: 3 }), { items: expected, hasMore: false });
+  assert.deepEqual(await client.previewRetention({ ...args, limit: 2 }), { items: expected.slice(0, 2), hasMore: true });
+  assert.deepEqual(await client.previewRetention({ ...args, createdThrough: oldest }), { items: expected.slice(0, 1), hasMore: false });
+  assert.deepEqual(await client.previewRetention({ ...args, createdThrough: "2026-01-02T03:04:05.676Z" }),
+    { items: [], hasMore: false });
+  assert.deepEqual(await client.previewRetention({ ...args, userId: otherUser }),
+    { items: [{ id: foreignUser.id, revision: foreignUser.id, createdAt: oldest }], hasMore: false });
+  assert.deepEqual(await otherWorkspace.previewRetention(args),
+    { items: [{ id: foreignWorkspace.id, revision: foreignWorkspace.id, createdAt: oldest }], hasMore: false });
+
+  const route = endpoint + "/retention/preview";
+  const body = { user_id: userId, created_through: cutoff };
+  error(await request(baseUrl, route, { method: "POST", body }), 401, "unauthenticated");
+  error(await request(baseUrl, route, { method: "POST", key: apiKey, body: { ...body, workspace_id: "untrusted" } }),
+    400, "validation_error");
+  const wire = status(await request(baseUrl, route, { method: "POST", key: apiKey, body }), 200, "RetentionPreview");
+  assert.ok(wire.items.every((item) => Object.keys(item).sort().join(",") === "created_at,id,revision"));
+  assert.deepEqual(wire.items.map(({ id }) => id), [
+    ...[first.id, caseMismatch.id, number.id].sort(), ...[tieOne.id, tieTwo.id].sort(),
+  ]);
+  assert.deepEqual(await client.history({ userId, id: first.id }), before);
+  assert.deepEqual(await client.get({ userId, id: first.id }), edited);
+
+  const start = await client.previewRetention({ ...args, cursor: null, limit: 2 });
+  assert.deepEqual(start.items, expected.slice(0, 2));
+  assert.equal(start.hasMore, true);
+  assert.equal(typeof start.nextCursor, "string");
+  const continuation = { ...args, cursor: start.nextCursor };
+  const invalid = { status: 400, code: "invalid_cursor" };
+  const { nextCursor: listCursor } = await client.list({ userId, limit: 1 });
+  assert.equal(typeof listCursor, "string");
+  const [payload, signature] = start.nextCursor.split(".");
+  const tampered = payload + "." + (signature.startsWith("A") ? "B" : "A") + signature.slice(1);
+  for (const change of [
+    { userId: otherUser }, { createdThrough: newer }, { sourceRef: "fixture.Retention" },
+    { metadataEquals: { key: "Fixture.Class", value: "changed" } },
+    { cursor: listCursor }, { cursor: tampered },
+  ]) await assert.rejects(client.previewRetention({ ...continuation, ...change }), invalid);
+  await assert.rejects(otherWorkspace.previewRetention(continuation), invalid);
+  await assert.rejects(client.list({ userId, cursor: start.nextCursor }), invalid);
+
+  await client.delete({ userId, id: start.items.at(-1).id });
+  const [last] = expected.slice(2);
+  const finalEdit = await client.update({ userId, id: last.id, patch: { metadata, ifRevision: last.revision } });
+  const final = { ...last, revision: finalEdit.revision };
+  assert.deepEqual(await client.previewRetention(continuation),
+    { items: [final], hasMore: false, nextCursor: null });
+  assert.deepEqual(await client.previewRetention({ ...args, cursor: null, createdThrough: "2026-01-02T03:04:05.676Z" }),
+    { items: [], hasMore: false, nextCursor: null });
+  console.log("Retention preview verified: inclusive age, ordered bounded candidates, exact filters, both scopes, current revisions and unchanged history.");
+  console.log("Retention pagination verified: UUID ties, deleted boundary and fresh revision, selector and scope binding, and the real Express browser proxy.");
+}
+
+async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, workspace }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const other = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "fixture-retention-apply";
+  const text = "Synthetic expiry batch";
+  const sourceRef = "Fixture.Expiring";
+  const metadataEquals = { key: "Fixture.Class", value: "" };
+  const metadata = { "Fixture.Class": "" };
+  const idempotencyKey = "fixture-retention-replay";
+  const initialEvidence = ["Fixture.Original"];
+  const addInput = { userId, text, sourceRef, metadata, evidenceRefs: initialEvidence };
+  const [first, second, untouched] = await Promise.all([
+    client.add(addInput, { idempotencyKey }), client.add(addInput), client.add(addInput),
+  ]);
+  const edited = await client.update({ userId, id: first.id, patch: {
+    ifRevision: first.id, retainHistory: true, evidenceRefs: ["Fixture.Current"], changeReason: "Synthetic retention reason",
+  } });
+  await database.query(`
+    UPDATE lucid_memory.memories SET embedding_revision=$4, embedding_identity=$5, embedding=ARRAY[1, 0]
+    WHERE workspace_id=$1 AND user_id=$2 AND id=$3
+  `, [workspace, userId, first.id, edited.revision, "e".repeat(64)]);
+  const selector = { userId, createdThrough: "9999-01-01T00:00:00.000Z", sourceRef, metadataEquals };
+  const preview = await client.previewRetention(selector);
+  assert.equal(preview.items.length, 3);
+  const items = preview.items.filter(({ id }) => id !== untouched.id).map(({ id, revision }) => ({ id, revision }));
+  const approval = { ...selector, items };
+  const current = await client.history({ userId, id: first.id });
+  const missing = { status: 404, code: "not_found" };
+  const stale = { status: 409, code: "revision_conflict" };
+  const ineligible = { status: 409, code: "retention_conflict" };
+
+  const path = endpoint + "/retention/apply";
+  const body = { user_id: userId, created_through: selector.createdThrough, items };
+  error(await request(baseUrl, path, { method: "POST", body }), 401, "unauthenticated");
+  error(await request(baseUrl, path, { method: "POST", key: apiKey, body: { ...body, items: [] } }), 400, "validation_error");
+
+  await assert.rejects(other.applyRetention(approval), missing);
+  await assert.rejects(client.applyRetention({ ...approval, userId: "fixture-retention-other" }), missing);
+  const unknown = randomUUID();
+  await assert.rejects(client.applyRetention({ ...approval, items: [...items, { id: unknown, revision: unknown }] }), missing);
+  await assert.rejects(client.applyRetention({ ...approval, items: [{ id: first.id, revision: first.id }, items.find(({ id }) => id === second.id)] }), stale);
+  for (const selectorChange of [
+    { createdThrough: "2026-01-01T00:00:00.000Z" },
+    { sourceRef: sourceRef.toLowerCase() },
+    { metadataEquals: { key: "Fixture.Missing", value: "" } },
+    { metadataEquals: { key: metadataEquals.key, value: "different" } },
+  ]) await assert.rejects(client.applyRetention({ ...approval, ...selectorChange }), ineligible);
+
+  const countBatches = async () => (await database.query(`
+    SELECT count(*)::int AS count FROM lucid_memory.retention_batches WHERE workspace_id=$1 AND user_id=$2
+  `, [workspace, userId])).rows[0].count;
+  const verifyUnchanged = async () => {
+    assert.deepEqual(await client.previewRetention(selector), preview);
+    assert.deepEqual(await client.history({ userId, id: first.id }), current);
+    assert.equal(await countBatches(), 0);
+  };
+  await verifyUnchanged();
+  for (const failure of ["RAISE EXCEPTION 'Synthetic retention marker failure'", "RETURN NULL"]) {
+    await database.query(`
+      CREATE FUNCTION lucid_memory.reject_fixture_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.user_id = 'fixture-retention-apply' THEN
+          ${failure};
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER reject_fixture_retention BEFORE INSERT ON lucid_memory.retention_batches
+        FOR EACH ROW EXECUTE FUNCTION lucid_memory.reject_fixture_retention()
+    `);
+    try {
+      await assert.rejects(client.applyRetention(approval), { status: 500, code: "internal_error" });
+      await verifyUnchanged();
+    } finally {
+      await database.query("DROP TRIGGER reject_fixture_retention ON lucid_memory.retention_batches; DROP FUNCTION lucid_memory.reject_fixture_retention()");
+    }
+  }
+
+  await database.query(`
+    CREATE FUNCTION lucid_memory.skip_fixture_retention_row() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.user_id = 'fixture-retention-apply' AND OLD.id = '${first.id}'::uuid AND NEW.deleted_at IS NOT NULL THEN
+        RETURN NULL;
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    CREATE TRIGGER skip_fixture_retention_row BEFORE UPDATE ON lucid_memory.memories
+      FOR EACH ROW EXECUTE FUNCTION lucid_memory.skip_fixture_retention_row()
+  `);
+  try {
+    await assert.rejects(client.applyRetention(approval), { status: 500, code: "internal_error" });
+    await verifyUnchanged();
+  } finally {
+    await database.query("DROP TRIGGER skip_fixture_retention_row ON lucid_memory.memories; DROP FUNCTION lucid_memory.skip_fixture_retention_row()");
+  }
+
+  const [receipt, replay] = await Promise.all([
+    client.applyRetention(approval),
+    client.applyRetention({ ...approval, items: items.slice().reverse().map(({ id, revision }) => ({
+      id: id.toUpperCase(), revision: revision.toUpperCase(),
+    })) }),
+  ]);
+  assert.deepEqual(receipt, { deletedIds: items.map(({ id }) => id).sort() });
+  assert.deepEqual(replay, receipt);
+  assert.equal(await countBatches(), 1);
+  assert.deepEqual(await client.applyRetention({ ...approval, createdThrough: "0001-01-01T00:00:00.000Z" }), receipt);
+  for (const { id } of items) {
+    await assert.rejects(client.get({ userId, id }), missing);
+    await assert.rejects(client.previous({ userId, id }), missing);
+    await assert.rejects(client.history({ userId, id }), missing);
+  }
+  await assert.rejects(other.applyRetention(approval), missing);
+  await assert.rejects(client.applyRetention({ ...approval, items: items.slice(0, 1) }), missing);
+  assert.deepEqual(await client.add(addInput, { idempotencyKey }), first);
+  assert.deepEqual((await client.previewRetention(selector)).items.map(({ id }) => id), [untouched.id]);
+  assert.deepEqual((await client.search({ userId, query: "expiry", sourceRef })).items.map(({ id }) => id), [untouched.id]);
+  const { rows: [purged] } = await database.query(`
+    SELECT count(*)::int AS count, bool_and(deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND source_ref IS NULL
+      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AND previous_text IS NULL AND older_versions IS NULL
+      AND previous_change_reason IS NULL AND previous_consolidated_id IS NULL AND previous_consolidated_revision IS NULL
+      AND embedding_revision IS NULL AND embedding_identity IS NULL AND embedding IS NULL) AS content_free
+    FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND id=ANY($3::uuid[])
+  `, [workspace, userId, receipt.deletedIds]);
+  assert.deepEqual(purged, { count: 2, content_free: true });
+  await assert.rejects(database.query(
+    "INSERT INTO lucid_memory.retention_batches VALUES ($1, $2, 'invalid')", [workspace, userId]), { code: "23514" });
+
+  const writer = await database.connect();
+  try {
+    await writer.query("BEGIN");
+    const revision = randomUUID();
+    await writer.query(`
+      UPDATE lucid_memory.memories SET edit_revision=$4 WHERE workspace_id=$1 AND user_id=$2 AND id=$3
+    `, [workspace, userId, untouched.id, revision]);
+    const approvalWhileEditing = assert.rejects(client.applyRetention({
+      ...selector, items: [{ id: untouched.id, revision: untouched.id }],
+    }), stale);
+    void approvalWhileEditing.catch(() => {});
+    await until(async () => (await database.query(`
+      SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type='Lock'
+        AND query LIKE '%created_at <= $4::timestamptz%'
+        AND query LIKE '%ORDER BY id FOR NO KEY UPDATE%') AS blocked
+    `)).rows[0].blocked, "Retention apply did not wait for the controlled edit");
+    await writer.query("COMMIT");
+    await approvalWhileEditing;
+    assert.equal((await client.get({ userId, id: untouched.id })).revision, revision);
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+  }
+  console.log("Retention apply verified: scope, exact selector, reviewed-only deletion, atomic rollback and purge, and concurrent revision guards.");
+  return { approval, receipt };
+}
+
+async function proveConsolidationPreview({ baseUrl, apiKey, workspaceBKey }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const otherWorkspace = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "fixture-consolidation";
+  const text = "Synthetic duplicate for consolidation";
+  const metadata = { MixedCase: { labels: [true, 2], check: "same" }, group: 1 };
+  const sourceRef = "Fixture.Source";
+  const add = (label, fields = {}) => client.add({ userId, text, metadata, ...fields }, { idempotencyKey: label });
+  const [keep, remove, differentOwner, differentWorkspace] = await Promise.all([
+    add("consolidate-keep", { evidenceRefs: ["Fixture.First", "Fixture.Shared"] }),
+    add("consolidate-remove", { metadata: { group: 1, MixedCase: { check: "same", labels: [true, 2] } },
+      sourceRef, evidenceRefs: ["Fixture.Shared", "Fixture.Second"] }),
+    add("consolidate-other", { userId: "fixture-consolidation-other" }),
+    otherWorkspace.add({ userId, text, metadata }),
+  ]);
+  const args = { userId, keepId: keep.id.toUpperCase(), removeId: remove.id };
+  const read = (id) => client.get({ userId, id });
+  const original = await read(keep.id);
+  const edited = await client.update({ userId, id: keep.id, patch: {
+    ifRevision: original.revision, retainHistory: true, evidenceRefs: original.evidenceRefs,
+  } });
+  const beforeHistory = await client.history({ userId, id: keep.id });
+  const other = await read(remove.id);
+  const expected = {
+    keep: { id: keep.id, revision: edited.revision, evidenceRefs: ["Fixture.First", "Fixture.Shared"] },
+    remove: { id: remove.id, revision: other.revision, sourceRef, evidenceRefs: ["Fixture.Shared", "Fixture.Second"] },
+    replacement: { text, metadata, sourceRef, evidenceRefs: ["Fixture.First", "Fixture.Shared", "Fixture.Second"] },
+  };
+  assert.notEqual(edited.revision, original.revision);
+  assert.deepEqual(await client.previewConsolidation(args), expected);
+  assert.deepEqual(await client.previewConsolidation(args), expected);
+  assert.deepEqual(await read(keep.id), edited);
+  assert.deepEqual(await read(remove.id), other);
+  assert.deepEqual(await client.history({ userId, id: keep.id }), beforeHistory);
+  assert.deepEqual(await add("consolidate-keep", { evidenceRefs: original.evidenceRefs }), keep);
+  assert.deepEqual((await client.search({ userId, query: "consolidation" })).items.map(({ id }) => id).sort(),
+    [keep.id, remove.id].sort());
+
+  const reverse = await client.previewConsolidation({ userId, keepId: remove.id, removeId: keep.id });
+  assert.deepEqual(reverse, { keep: expected.remove, remove: expected.keep,
+    replacement: { ...expected.replacement, evidenceRefs: ["Fixture.Shared", "Fixture.Second", "Fixture.First"] } });
+  const missing = { status: 404, code: "not_found" };
+  await assert.rejects(client.previewConsolidation({ ...args, userId: "fixture-consolidation-other" }), missing);
+  await assert.rejects(otherWorkspace.previewConsolidation(args), missing);
+  await assert.rejects(client.previewConsolidation({ ...args, keepId: differentOwner.id }), missing);
+  await assert.rejects(client.previewConsolidation({ ...args, removeId: differentWorkspace.id }), missing);
+  await assert.rejects(client.previewConsolidation({ ...args, removeId: randomUUID() }), missing);
+
+  const conflict = { status: 409, code: "consolidation_conflict", retryable: false };
+  const cases = [
+    { text: text + " " },
+    { metadata: { ...metadata, MixedCase: { labels: [2, true], check: "same" } } },
+    { sourceRef: "fixture.Source" },
+    { evidenceRefs: Array.from({ length: 7 }, (_, number) => "Fixture.More-" + number) },
+  ];
+  for (const [index, input] of cases.entries()) {
+    const issue = await add("consolidate-conflict-" + index, input);
+    const pair = { userId, keepId: index === 2 ? remove.id : keep.id, removeId: issue.id };
+    await assert.rejects(client.previewConsolidation(pair), conflict);
+  }
+  const maximum = await add("consolidate-limit", {
+    sourceRef, evidenceRefs: Array.from({ length: 6 }, (_, number) => "Fixture.Max-" + number),
+  });
+  assert.equal((await client.previewConsolidation({ userId, keepId: remove.id, removeId: maximum.id }))
+    .replacement.evidenceRefs.length, 8);
+  const noEvidence = await add("consolidate-no-evidence");
+  const noSource = await add("consolidate-no-source");
+  assert.deepEqual((await client.previewConsolidation({ userId, keepId: noEvidence.id, removeId: noSource.id }))
+    .replacement, { text, metadata });
+
+  const route = endpoint + "/consolidation/preview";
+  const body = { user_id: userId, keep_id: keep.id.toUpperCase(), remove_id: remove.id };
+  error(await request(baseUrl, route, { key: apiKey, method: "POST", body: { ...body, remove_id: keep.id } }), 400, "validation_error");
+  error(await request(baseUrl, route, { method: "POST", body }), 401, "unauthenticated");
+  const newRevision = await client.update({ userId, id: remove.id, patch: { metadata, ifRevision: other.revision } });
+  assert.notEqual(newRevision.revision, other.revision);
+  assert.equal((await client.previewConsolidation(args)).remove.revision, newRevision.revision);
+  await client.delete({ userId, id: remove.id });
+  await assert.rejects(client.previewConsolidation(args), missing);
+  console.log("Consolidation preview verified: current scoped revisions, exact duplicate rules, unchanged reads and receipts, and deleted-pair denial.");
+}
+
+async function proveConsolidationDiscovery({ baseUrl, apiKey, workspaceBKey, database, workspace }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const otherWorkspace = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "fixture-duplicate-discovery";
+  const otherUser = "fixture-duplicate-discovery-other";
+  const text = "Synthetic exact duplicate discovery fact";
+  const padding = "x".repeat(1024);
+  const ids = [];
+  for (let index = 0; index < 102; index++) {
+    const edition = index === 101 ? 0 : index;
+    const metadata = index === 101 ? { padding, edition } : { edition, padding };
+    ids.push((await client.add({ userId, text, metadata })).id);
+  }
+  const [keepId, removeId] = [ids[0], ids[101]];
+  const group = [keepId, removeId].sort();
+  const exact = { groups: [group], scannedCount: 102, truncated: false };
+  const path = endpoint + "/consolidation/candidates";
+  const query = path + "?" + new URLSearchParams({ user_id: userId });
+  const raw = await request(baseUrl, query, { key: apiKey });
+  assert.deepEqual(status(raw, 200, "ConsolidationCandidates"), { groups: [group], scanned_count: 102, truncated: false });
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId }), exact);
+  const first = await listing(baseUrl, apiKey, userId, 100);
+  const second = await listing(baseUrl, apiKey, userId, 100, first.body.next_cursor);
+  assert.equal(first.body.items.length, 100);
+  assert.equal(second.body.items.length, 2);
+  assert.ok(first.body.items.every(({ id }) => id !== keepId));
+  assert.ok(Buffer.byteLength(raw.raw) * 100 < Buffer.byteLength(first.raw) + Buffer.byteLength(second.raw));
+
+  const duplicate = { userId, text, metadata: { edition: 0, padding } };
+  await client.add({ ...duplicate, userId: otherUser });
+  await otherWorkspace.add(duplicate);
+  const scopedSingleton = { groups: [], scannedCount: 1, truncated: false };
+  assert.deepEqual(await otherWorkspace.discoverConsolidationCandidates({ userId }), scopedSingleton);
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId: otherUser }), scopedSingleton);
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId }), exact);
+  error(await request(baseUrl, query), 401, "unauthenticated");
+  error(await request(baseUrl, path, { key: apiKey }), 400, "validation_error");
+  error(await request(baseUrl, query + "&workspace_id=fixture-workspace-b", { key: apiKey }), 400, "validation_error");
+
+  const preview = await client.previewConsolidation({ userId, keepId, removeId });
+  assert.deepEqual([preview.keep.revision, preview.remove.revision], [keepId, removeId]);
+  await client.update({ userId, id: removeId, patch: { text: text + " " } });
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId }), { ...exact, groups: [] });
+  await client.update({ userId, id: removeId, patch: { text } });
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId }), exact);
+  await client.delete({ userId, id: removeId });
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId }), { groups: [], scannedCount: 101, truncated: false });
+
+  const tiedUser = "fixture-duplicate-discovery-ties";
+  const inserted = await database.query(`
+    INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at)
+    SELECT $1, $2, ('deadbeef-1000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+      $3, jsonb_build_object('edition', CASE WHEN n <= 2 THEN 1 WHEN n <= 4 THEN 2 ELSE n END),
+      '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z'
+    FROM generate_series(1, 256) AS n RETURNING id
+  `, [workspace, tiedUser, text]);
+  const [oldest, next, third, fourth] = inserted.rows.map(({ id }) => id).sort();
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId: tiedUser }), {
+    groups: [[oldest, next], [third, fourth]], scannedCount: 256, truncated: false,
+  });
+  await database.query(`
+    INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at)
+    VALUES ($1, $2, 'deadbeef-1000-4000-8000-000000000257', $3, '{"edition":257}',
+      '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')
+  `, [workspace, tiedUser, text]);
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId: tiedUser }), {
+    groups: [[third, fourth]], scannedCount: 256, truncated: true,
+  });
+  await client.delete({ userId: tiedUser, id: "deadbeef-1000-4000-8000-000000000257" });
+  assert.deepEqual(await client.discoverConsolidationCandidates({ userId: tiedUser }), {
+    groups: [[oldest, next], [third, fourth]], scannedCount: 256, truncated: false,
+  });
+  console.log("Consolidation discovery verified: compact groups, scope, current edits, tombstones, timestamp ties, exact scan ceiling and overflow.");
+}
+
+async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, database, workspace }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const other = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
+  const userId = "fixture-consolidation-decision";
+  const text = "Synthetic reviewed policy";
+  const add = (fields, idempotencyKey) => client.add({ userId, text, ...fields }, { idempotencyKey });
+  const read = (id) => client.get({ userId, id });
+  const review = async (keep, remove) => {
+    const { keep: left, remove: right } = await client.previewConsolidation({ userId, keepId: keep.id, removeId: remove.id });
+    return { userId, keepId: left.id, removeId: right.id, keepRevision: left.revision, removeRevision: right.revision };
+  };
+  const missing = { status: 404, code: "not_found" };
+  const stale = { status: 409, code: "revision_conflict" };
+  const conflict = { status: 409, code: "consolidation_conflict" };
+  const [keep, remove] = await Promise.all([
+    add({ evidenceRefs: ["Fixture.Keep"] }, "fixture-decision-keep"),
+    add({ evidenceRefs: ["Fixture.Remove"], sourceRef: "Fixture.Transferred" }, "fixture-decision-remove"),
+  ]);
+  const beforeKeep = await read(keep.id);
+  const beforeRemove = await read(remove.id);
+  const rejected = { ...await review(keep, remove), decision: "reject" };
+  assert.deepEqual(await client.decideConsolidation(rejected), {
+    keepId: keep.id, removeId: remove.id, keepRevision: beforeKeep.revision, decision: "reject",
+  });
+  await assert.rejects(client.decideConsolidation({ ...rejected, decision: "approve" }), conflict);
+  assert.deepEqual(await read(keep.id), beforeKeep);
+  assert.deepEqual(await read(remove.id), beforeRemove);
+  assert.deepEqual((await client.history({ userId, id: keep.id })).items, []);
+
+  const reviewUpdate = await client.update({ userId, id: keep.id, patch: {
+    ifRevision: beforeKeep.revision, retainHistory: true, evidenceRefs: beforeKeep.evidenceRefs, changeReason: "Synthetic review",
+  } });
+  const approve = { ...await review(keep, remove), decision: "approve" };
+  assert.equal(approve.keepRevision, reviewUpdate.revision);
+  const unlinked = await add({});
+  const unlinkedPair = { ...await review(keep, unlinked), decision: "reject" };
+  const ineligible = await client.update({ userId, id: unlinked.id, patch: { text: "Synthetic changed duplicate" } });
+  assert.notEqual(ineligible.revision, unlinkedPair.removeRevision);
+  await assert.rejects(client.decideConsolidation(unlinkedPair), stale);
+  for (const outdated of [
+    { ...approve, keepRevision: beforeKeep.revision, removeRevision: randomUUID() },
+    { ...approve, removeRevision: randomUUID() },
+  ]) await assert.rejects(client.decideConsolidation(outdated), stale);
+  await assert.rejects(client.decideConsolidation({ ...approve, userId: "fixture-other-decision-owner" }), missing);
+  await assert.rejects(other.decideConsolidation(approve), missing);
+
+  const mismatched = await add({ text: "Synthetic unrelated policy" });
+  await assert.rejects(client.decideConsolidation({ ...approve, removeId: mismatched.id, removeRevision: mismatched.id }), conflict);
+  const route = endpoint + "/consolidation/decision";
+  const body = { user_id: userId, keep_id: keep.id, remove_id: remove.id,
+    keep_revision: approve.keepRevision, remove_revision: approve.removeRevision, decision: "approve" };
+  error(await request(baseUrl, route, { method: "POST", body }), 401, "unauthenticated");
+  error(await request(baseUrl, route, { key: apiKey, method: "POST", body: { ...body, keep_revision: null } }), 400, "validation_error");
+
+  const beforeHistory = await client.history({ userId, id: keep.id });
+  const verifyNoApproval = async () => {
+    assert.deepEqual(await read(keep.id), reviewUpdate);
+    assert.deepEqual(await read(remove.id), beforeRemove);
+    assert.deepEqual(await client.history({ userId, id: keep.id }), beforeHistory);
+    const receipts = await database.query("SELECT decision FROM lucid_memory.consolidation_decisions WHERE workspace_id=$1 AND user_id=$2",
+      [workspace, userId]);
+    assert.deepEqual(receipts.rows, [{ decision: "reject" }]);
+  };
+  await verifyNoApproval();
+  await database.query(`
+    CREATE FUNCTION lucid_memory.reject_fixture_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.user_id = 'fixture-consolidation-decision' AND NEW.decision = 'approve' THEN
+        RAISE EXCEPTION 'Synthetic approval receipt failure';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    CREATE TRIGGER reject_fixture_approval BEFORE INSERT ON lucid_memory.consolidation_decisions
+    FOR EACH ROW EXECUTE FUNCTION lucid_memory.reject_fixture_approval()
+  `);
+  try {
+    await assert.rejects(client.decideConsolidation(approve), { status: 500, code: "internal_error" });
+    await verifyNoApproval();
+  } finally {
+    await database.query("DROP TRIGGER reject_fixture_approval ON lucid_memory.consolidation_decisions; DROP FUNCTION lucid_memory.reject_fixture_approval()");
+  }
+
+  for (const phase of ["survivor", "duplicate"]) {
+    await database.query(`
+      CREATE FUNCTION lucid_memory.suppress_fixture_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.user_id = 'fixture-consolidation-decision' AND OLD.deleted_at IS NULL AND (
+          ('${phase}' = 'survivor' AND NEW.previous_consolidated_id IS NOT NULL) OR
+          ('${phase}' = 'duplicate' AND NEW.deleted_at IS NOT NULL)
+        ) THEN
+          RETURN NULL;
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER suppress_fixture_approval BEFORE UPDATE ON lucid_memory.memories
+      FOR EACH ROW EXECUTE FUNCTION lucid_memory.suppress_fixture_approval()
+    `);
+    try {
+      await assert.rejects(client.decideConsolidation(approve), { status: 500, code: "internal_error" });
+      await verifyNoApproval();
+    } finally {
+      await database.query("DROP TRIGGER suppress_fixture_approval ON lucid_memory.memories; DROP FUNCTION lucid_memory.suppress_fixture_approval()");
+    }
+  }
+
+  const [receipt, replay] = await Promise.all([
+    client.decideConsolidation(approve),
+    client.decideConsolidation({ ...approve, keepId: keep.id.toUpperCase(), removeRevision: approve.removeRevision.toUpperCase() }),
+  ]);
+  assert.deepEqual(receipt, replay);
+  assert.deepEqual(Object.keys(receipt).sort(), ["decision", "keepId", "keepRevision", "removeId"]);
+  assert.notEqual(receipt.keepRevision, reviewUpdate.revision);
+  const after = await read(keep.id);
+  assert.deepEqual(after, { ...reviewUpdate, updatedAt: after.updatedAt, revision: receipt.keepRevision,
+    evidenceRefs: ["Fixture.Keep", "Fixture.Remove"], sourceRef: "Fixture.Transferred" });
+  assert.deepEqual((await client.search({ userId, query: "reviewed", sourceRef: after.sourceRef })).items.map(({ id }) => id), [keep.id]);
+  await assert.rejects(read(remove.id), missing);
+  await assert.rejects(client.history({ userId, id: remove.id }), missing);
+  assert.deepEqual(await add({ evidenceRefs: ["Fixture.Remove"], sourceRef: after.sourceRef }, "fixture-decision-remove"), remove);
+  await assert.rejects(read(remove.id), missing);
+  assert.deepEqual(await add({ evidenceRefs: ["Fixture.Keep"] }, "fixture-decision-keep"), keep);
+  const history = await client.history({ userId, id: keep.id });
+  const lineage = { id: remove.id, revision: beforeRemove.revision };
+  assert.deepEqual(history.items, [{
+    revision: reviewUpdate.revision, text, metadata: {}, updatedAt: reviewUpdate.updatedAt,
+    evidenceRefs: ["Fixture.Keep"], consolidatedFrom: lineage,
+  }, ...beforeHistory.items]);
+  assert.equal(Object.hasOwn((await client.previous({ userId, id: keep.id })).previous, "consolidatedFrom"), false);
+  await assert.rejects(database.query(
+    "UPDATE lucid_memory.memories SET previous_consolidated_revision=NULL WHERE workspace_id=$1 AND user_id=$2 AND id=$3",
+    [workspace, userId, keep.id]), { code: "23514", constraint: "memory_previous_consolidation_complete" });
+  assert.deepEqual(await client.history({ userId, id: keep.id }), history);
+  const corrected = await client.update({ userId, id: keep.id, patch: {
+    ifRevision: after.revision, retainHistory: true, text: "Synthetic correction",
+  } });
+  assert.deepEqual((await client.history({ userId, id: keep.id })).items[1].consolidatedFrom, lineage);
+  const cleared = await client.update({ userId, id: keep.id, patch: { ifRevision: corrected.revision, text } });
+  assert.deepEqual(await client.history({ userId, id: keep.id }), { currentRevision: cleared.revision, items: [] });
+  await client.delete({ userId, id: keep.id });
+  assert.deepEqual(await client.decideConsolidation(approve), receipt);
+  assert.deepEqual(await client.decideConsolidation(rejected), {
+    keepId: keep.id, removeId: remove.id, keepRevision: beforeKeep.revision, decision: "reject",
+  });
+  await assert.rejects(other.decideConsolidation(approve), missing);
+
+  const [left, right] = await Promise.all([add({}), add({})]);
+  const forward = { ...await review(left, right), decision: "approve" };
+  const reverse = { ...await review(right, left), decision: "approve" };
+  const outcomes = await Promise.allSettled([client.decideConsolidation(forward), client.decideConsolidation(reverse)]);
+  const accepted = outcomes.find(({ status }) => status === "fulfilled");
+  const denied = outcomes.find(({ status }) => status === "rejected");
+  assert.equal(accepted?.value.decision, "approve");
+  assert.equal(denied?.reason.code, "not_found");
+  const survivingId = accepted.value.keepId;
+  const vanishedId = accepted.value.removeId;
+  const loser = survivingId === left.id ? reverse : forward;
+  await assert.rejects(client.decideConsolidation(loser), missing);
+  await client.delete({ userId, id: survivingId });
+  const { rows: [purged] } = await database.query(`
+    SELECT count(*)::int AS count, bool_and(text IS NULL AND metadata IS NULL AND source_ref IS NULL
+      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AND previous_text IS NULL AND older_versions IS NULL
+      AND previous_consolidated_id IS NULL AND previous_consolidated_revision IS NULL) AS content_free
+    FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND id IN ($3, $4, $5, $6)
+  `, [workspace, userId, keep.id, remove.id, survivingId, vanishedId]);
+  assert.deepEqual(purged, { count: 4, content_free: true });
+  console.log("Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.");
+  return { approve, receipt };
+}
+
 async function proveDefaultPageSize({ service, database, apiKey, workspace }) {
   const owner = "fixture-default-page-size";
   const text = "Synthetic default page record";
@@ -249,7 +1027,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   status(await request(service, "/ready"), 200, "Status");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -439,7 +1217,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -467,7 +1245,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -484,6 +1262,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["001_memory.sql", "219ba2688eb439b48750b264be3555b40c606e2d02760423c4b64e4593ec9bf2"],
         ["002_source_reference.sql", "791c452b4fe1fcf7cb1063283cb7622dcbf769656cab041e1708a5fdd046559d"],
         ["003_edit_revision.sql", "41e4a754ebc0f523dc066a5c8a7eb2e21878a1c398f677117923067fcea6de04"],
+        ["004_previous_version.sql", "bdc045db353468e64caadc62452f628be14d18a9da175deee1e30d8299ad17d7"],
+        ["005_revision_history.sql", "d870ae3b5af78820088b470392783cac966a3b50e4297d35b5d5f373cd4c14d1"],
+        ["006_history_change_reason.sql", "210572de1d452f49003fd1b906a0c2ef5da06e0d8bf9c190886a393cd33fce9c"],
+        ["007_revision_evidence.sql", "5be65bc738953c1b69f4f52e182a9d22ce6d2d3bb1a46fbf9b698c92daf04f34"],
+        ["008_consolidation_decisions.sql", "e21b1ddb684f309a90db701655986b4da02bf23a97f3944afefe55f3a2acd985"],
+        ["009_semantic_index.sql", "cca1d5c5cf8ea87dc59130a4a5c78f15100cd3aa0ab948d826e77d3da8b7f8f7"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -515,6 +1299,35 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       if (baselineVersion === 3) {
         await previous.query("UPDATE lucid_memory.memories SET edit_revision = $2 WHERE id = $1", [fixtures[0].id, existingToken]);
       }
+      const olderSnapshot = { revision: randomUUID(), text: "schema four retained text", metadata: { fixture: "legacy" }, updated_at: time };
+      const oldestSnapshot = { ...olderSnapshot, revision: randomUUID(), text: "schema five older retained text" };
+      if (baselineVersion >= 4) {
+        await previous.query(`
+          UPDATE lucid_memory.memories SET edit_revision = $2, previous_revision = $3, previous_text = $4,
+            previous_metadata = $5, previous_updated_at = $6 WHERE id = $1
+        `, [fixtures[0].id, existingToken, olderSnapshot.revision, olderSnapshot.text, olderSnapshot.metadata, time]);
+      }
+      if (baselineVersion >= 5) {
+        await previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1",
+          [fixtures[0].id, JSON.stringify([oldestSnapshot])]);
+      }
+      if (baselineVersion >= 6) {
+        await previous.query("UPDATE lucid_memory.memories SET previous_change_reason = $2 WHERE id = $1",
+          [fixtures[0].id, "Pre-upgrade correction"]);
+      }
+      const previousEvidence = ["Legacy.Reviewed"];
+      const currentEvidence = ["Legacy.Current"];
+      if (baselineVersion >= 7) {
+        await previous.query("UPDATE lucid_memory.memories SET evidence_refs=$2, previous_evidence_refs=$3 WHERE id=$1",
+          [fixtures[0].id, currentEvidence, previousEvidence]);
+      }
+      const embeddingIdentity = "9".repeat(64);
+      if (baselineVersion === 9) {
+        await previous.query(`
+          UPDATE lucid_memory.memories SET embedding_revision=edit_revision, embedding_identity=$2, embedding=ARRAY[1, 0]
+          WHERE id=$1
+        `, [fixtures[0].id, embeddingIdentity]);
+      }
       const before = (await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
       const ledgerBefore = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
       await runCommand("status", 1, '"status":"unmigrated"', previousEnv);
@@ -523,12 +1336,32 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
+      if (baselineVersion === 9) {
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows, []);
+        const { rows } = await previous.query(`
+          SELECT embedding_revision, embedding_identity, embedding FROM lucid_memory.memories WHERE id=$1
+        `, [fixtures[0].id]);
+        assert.deepEqual(rows, [{ embedding_revision: existingToken, embedding_identity: embeddingIdentity, embedding: [1, 0] }]);
+      }
       const { rows: [unwritten] } = await previous.query(`
         SELECT count(*) = 2 AND bool_and(edit_revision IS NULL) AS no_backfill FROM lucid_memory.memories
       `);
       if (baselineVersion === 2) assert.equal(unwritten.no_backfill, true);
+      if (baselineVersion === 8) {
+        const { rows: [embedding] } = await previous.query(`
+          SELECT count(*)::integer AS rows, bool_and(embedding IS NULL AND embedding_revision IS NULL AND
+            embedding_identity IS NULL) AS unindexed FROM lucid_memory.memories
+        `);
+        const { rows: [constraint] } = await previous.query(`
+          SELECT convalidated FROM pg_constraint WHERE conrelid = 'lucid_memory.memories'::regclass
+            AND conname = 'memory_embedding_is_current'
+        `);
+        assert.deepEqual(embedding, { rows: 2, unindexed: true });
+        assert.equal(constraint.convalidated, false);
+        console.log("Semantic index verified: schema-8 upgrade left existing live and deleted records unindexed.");
+      }
       const { rows: [constraint] } = await previous.query(`
         SELECT convalidated FROM pg_constraint WHERE conrelid = 'lucid_memory.memories'::regclass
           AND conname = 'deleted_memory_has_no_edit_revision'
@@ -542,15 +1375,37 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         else {
           const record = status(lookup, 200, "Memory");
           assert.equal(record.source_ref, item.source);
-          assert.equal(record.revision, baselineVersion === 3 ? existingToken : item.id);
+          assert.deepEqual(record.evidence_refs, baselineVersion >= 7 ? currentEvidence : undefined);
+          assert.equal(record.revision, baselineVersion >= 3 ? existingToken : item.id);
+          const prior = baselineVersion >= 7 ? { ...olderSnapshot, evidence_refs: previousEvidence }
+            : baselineVersion >= 4 ? olderSnapshot : null;
+          const migratedItems = prior ? [prior] : [];
+          if (baselineVersion >= 6) migratedItems[0] = { ...prior, change_reason: "Pre-upgrade correction" };
+          if (baselineVersion >= 5) migratedItems.push(oldestSnapshot);
           assert.deepEqual(status(await historyOf(previousBase, apiKey, owner, item.id), 200, "PreviousResult"),
-            { current_revision: record.revision, previous: null });
+            { current_revision: record.revision, previous: prior });
+          assert.deepEqual(status(await revisionsOf(previousBase, apiKey, owner, item.id), 200, "RevisionHistoryResult"),
+            { current_revision: record.revision, items: migratedItems });
+          if (prior) {
+            const evidence = baselineVersion >= 6 ? { evidence_refs: ["Legacy.New-Evidence"] } : {};
+            const changeReason = "Checked the legacy fixture.";
+            const updated = status(await byId(previousBase, apiKey, owner, item.id, "PATCH",
+              { text: "revision six correction", if_revision: record.revision, retain_history: true, change_reason: changeReason, ...evidence }),
+            200, "Memory");
+            const history = status(await revisionsOf(previousBase, apiKey, owner, item.id), 200, "RevisionHistoryResult");
+            assert.equal(history.current_revision, updated.revision);
+            assert.deepEqual(updated.evidence_refs, evidence.evidence_refs);
+            assert.deepEqual(history.items, [{
+              revision: record.revision, text: record.text, metadata: record.metadata, updated_at: time, change_reason: changeReason,
+              ...(baselineVersion >= 7 ? { evidence_refs: currentEvidence } : {}),
+            }, ...migratedItems]);
+          }
         }
       }
       assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows, before);
       if (baselineVersion === 2) {
         reportRevision("revision-2 upgrade preserved preexisting records and receipts without a rewrite");
-      } else {
+      } else if (baselineVersion === 3) {
         const { rows: [snapshot] } = await previous.query(`
           SELECT count(*) = 2 AND bool_and(previous_revision IS NULL AND previous_text IS NULL
             AND previous_metadata IS NULL AND previous_updated_at IS NULL) AS empty FROM lucid_memory.memories
@@ -563,6 +1418,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         assert.equal(constraint.convalidated, false);
         error(await historyOf(previousBase, apiKey, owner, fixtures[1].id), 404, "not_found");
         reportHistory("revision-3 upgrade preserved edit tokens and receipts without inventing history");
+      } else if (baselineVersion === 6) {
+        console.log("Provenance verified: schema-6 upgrade preserved correction reasons, legacy sources and original receipts.");
+      } else if (baselineVersion === 7) {
+        const decisions = await previous.query("SELECT keep_id FROM lucid_memory.consolidation_decisions");
+        assert.deepEqual(decisions.rows, []);
+        console.log("Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.");
+      } else {
+        error(await revisionsOf(previousBase, apiKey, owner, fixtures[1].id), 404, "not_found");
+        console.log(`Revision history verified: schema-${baselineVersion} snapshots stayed readable without invented reasons after upgrade.`);
       }
     } finally {
       if (previousHost.listening) await closeServer(previousHost);
@@ -643,6 +1507,16 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await listing(service, apiKey, unicodeUsers[0], 1, "opaque\0value"), 400, "validation_error");
 
   const scoped = await fixture.startScoped();
+  error(await request(scoped, endpoint + "/search", {
+    key: apiKey, method: "POST", body: { user_id: user, query: "synthetic semantic request", mode: "semantic" },
+  }), 503, "semantic_unavailable");
+  await proveConsolidationDiscovery({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
+  await proveConsolidationPreview({ baseUrl: scoped, apiKey, workspaceBKey });
+  await proveEvidenceLookup({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
+  await proveRetentionPreview({ baseUrl: scoped, apiKey, workspaceBKey, database });
+  await proveProfileRefresh({ baseUrl: scoped, apiKey, workspaceBKey, database });
+  const retentionReplay = await proveRetentionApply({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
+  const decisionReplay = await proveConsolidationDecision({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
   const sameWorkspace = status(await add(scoped, apiKey, otherUser, "fixture-key", replacement), 201, "Receipt");
   const other = status(await add(scoped, workspaceBKey, user, "fixture-key", replacement), 201, "Receipt");
   assert.equal(new Set([first.id, sameWorkspace.id, other.id]).size, 3);
@@ -988,6 +1862,99 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const historyFinal = status(await patchHistory({ text: "historyretained", if_revision: clearedHistoryState.revision,
     retain_previous: true }), 200, "Memory");
   assert.deepEqual(await inspectHistory(), { current_revision: historyFinal.revision, previous: snapshotOf(clearedHistoryState) });
+
+  const extendedOwner = "fixture-extended-history";
+  const extendedText = "syntheticextendedseed";
+  const revisionClient = createMemoryClient({ baseUrl: scoped, apiKey });
+  const seedEvidence = ["Fixture.Evidence-1", "Fixture.Evidence-2"];
+  const baseInput = { userId: extendedOwner, text: extendedText, sourceRef: "Fixture.Original-Source" };
+  const extendedInput = { ...baseInput, evidenceRefs: seedEvidence };
+  const extendedOptions = { idempotencyKey: "extended-history" };
+  const [extendedSeed, matchingReceipt] = await Promise.all([
+    revisionClient.add(extendedInput, extendedOptions), revisionClient.add(extendedInput, extendedOptions),
+  ]);
+  assert.deepEqual(matchingReceipt, extendedSeed);
+  assert.deepEqual(Object.keys(extendedSeed).sort(), ["createdAt", "id"]);
+  for (const changed of [baseInput, { ...baseInput, evidenceRefs: [...seedEvidence].reverse() },
+    { ...baseInput, evidenceRefs: ["Fixture.Changed"] }]) {
+    await assert.rejects(revisionClient.add(changed, extendedOptions), { status: 409, code: "idempotency_conflict" });
+  }
+  const extendedId = extendedSeed.id;
+  const extendedScope = { userId: extendedOwner, id: extendedId };
+  assert.deepEqual((await revisionClient.list({ userId: extendedOwner })).items.map((item) => item.evidenceRefs), [seedEvidence]);
+  const qualified = await revisionClient.search({ userId: extendedOwner, query: extendedText, sourceRef: baseInput.sourceRef });
+  assert.deepEqual(qualified.items.map((item) => item.evidenceRefs), [seedEvidence]);
+  assert.deepEqual((await revisionClient.search({ userId: extendedOwner, query: extendedText, sourceRef: seedEvidence[0] })).items, []);
+  assert.deepEqual((await revisionClient.search({ userId: extendedOwner, query: "Evidence" })).items, []);
+  await assert.rejects(revisionClient.get({ ...extendedScope, userId: otherUser }), { status: 404, code: "not_found" });
+  error(await byId(scoped, workspaceBKey, extendedOwner, extendedId), 404, "not_found");
+  error(await byId(scoped, workspaceBKey, extendedOwner, extendedId, "PATCH",
+    { if_revision: extendedId, evidence_refs: ["Fixture.CrossScope"] }), 404, "not_found");
+  const fixed = "2090-03-01T00:01:02.345Z";
+  await database.query("UPDATE lucid_memory.memories SET updated_at=$2 WHERE id=$1", [extendedId, fixed]);
+  let extendedLive = await revisionClient.get(extendedScope);
+  assert.deepEqual(await revisionClient.history(extendedScope), { currentRevision: extendedLive.revision, items: [] });
+  const committedVersions = [];
+  for (let index = 1; index <= 6; index += 1) {
+    const { revision, text, metadata, updatedAt, evidenceRefs } = extendedLive;
+    const reason = index % 2 ? { changeReason: "Synthetic correction " + index } : {};
+    committedVersions.unshift({ revision, text, metadata, updatedAt, evidenceRefs, ...reason });
+    extendedLive = await revisionClient.update({ ...extendedScope, patch: {
+      text: "syntheticextended" + index, metadata: { index, nullable: null }, ifRevision: revision, retainHistory: true,
+      evidenceRefs: ["Fixture.Edition-" + index], ...reason,
+    } });
+  }
+  const editCandidate = { ...extendedScope, patch: {
+    text: "syntheticextendedrace", ifRevision: extendedLive.revision, retainHistory: true,
+  } };
+  const editReasons = ["Synthetic correction from editor A", "Synthetic correction from editor B"];
+  const raceEvidence = [["Fixture.Editor-A"], ["Fixture.Editor-B"]];
+  const competingHistoryEdits = await Promise.allSettled(editReasons.map((changeReason, index) =>
+    revisionClient.update({ ...editCandidate, patch: { ...editCandidate.patch, changeReason, evidenceRefs: raceEvidence[index] } })));
+  const winnerIndex = competingHistoryEdits.findIndex(({ status }) => status === "fulfilled");
+  const winnerResult = competingHistoryEdits[winnerIndex];
+  const loserResult = competingHistoryEdits.find(({ status }) => status === "rejected");
+  assert.ok(winnerResult && loserResult);
+  assert.equal(loserResult.reason.code, "revision_conflict");
+  const { revision, text, metadata, updatedAt, evidenceRefs } = extendedLive;
+  committedVersions.unshift({ revision, text, metadata, updatedAt, evidenceRefs, changeReason: editReasons[winnerIndex] });
+  assert.deepEqual(winnerResult.value.evidenceRefs, raceEvidence[winnerIndex]);
+  const expectedExtended = { currentRevision: winnerResult.value.revision, items: committedVersions.slice(0, 5) };
+  const inspectExtended = (client = revisionClient) => client.history(extendedScope);
+  assert.deepEqual(await inspectExtended(), expectedExtended);
+  assert.ok(expectedExtended.items.every((item) => item.updatedAt === fixed), "Commit order is independent of tied timestamps.");
+  const { changeReason, ...immediate } = expectedExtended.items[0];
+  assert.equal(changeReason, editReasons[winnerIndex]);
+  assert.deepEqual((await revisionClient.previous(extendedScope)).previous, immediate);
+  assert.equal(Object.hasOwn(await revisionClient.get(extendedScope), "changeReason"), false);
+  error(await byId(scoped, apiKey, extendedOwner, extendedId, "PATCH", {
+    text: "reason without history", change_reason: "Rejected correction",
+  }), 400, "validation_error");
+  await assert.rejects(database.query(
+    "UPDATE lucid_memory.memories SET previous_change_reason = $2 WHERE id = $1", [extendedId, "é".repeat(257)],
+  ), (failure) => failure.code === "23514" && failure.constraint === "memory_previous_reason_bounded",
+  "Migration 006 rejects an over-cap reason");
+  for (const [column, constraint] of [
+    ["evidence_refs", "memory_evidence_refs_bounded"], ["previous_evidence_refs", "memory_previous_evidence_refs_bounded"],
+  ]) {
+    await assert.rejects(database.query(`UPDATE lucid_memory.memories SET ${column} = $2 WHERE id = $1`,
+      [extendedId, Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index)]),
+    (failure) => failure.code === "23514" && failure.constraint === constraint);
+  }
+  assert.deepEqual(await inspectExtended(), expectedExtended);
+  assert.deepEqual((await revisionClient.get(extendedScope)).evidenceRefs, raceEvidence[winnerIndex]);
+  assert.deepEqual((await revisionClient.search({ userId: extendedOwner, query: expectedExtended.items[0].text })).items, []);
+  await assert.rejects(revisionClient.history({ ...extendedScope, userId: otherUser }), { status: 404, code: "not_found" });
+  error(await revisionsOf(scoped, workspaceBKey, extendedOwner, extendedId), 404, "not_found");
+  await assert.rejects(database.query(
+    "UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1",
+    [extendedId, JSON.stringify(Array.from({ length: 5 }, () => snapshotOf({
+      revision: randomUUID(), text: "over-cap fixture snapshot", metadata: {}, updated_at: fixed,
+    })))],
+  ), (failure) => failure.code === "23514" && failure.constraint === "memory_older_versions_bounded",
+  "Migration 005 rejects five older versions when the immediate predecessor is already retained.");
+  assert.deepEqual(await inspectExtended(), expectedExtended);
+  console.log("Revision history verified: five predecessors in commit order with tied timestamps, one concurrent winner, and scoped reads.");
 
   const pagingUser = "fixture-pages";
   const tiedText = "synthetictie";
@@ -1417,14 +2384,17 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       FOR EACH ROW WHEN (NEW.text = 'historyrollback') EXECUTE FUNCTION lucid_memory.fixture_reject_history();
   `);
   try {
+    const beforeRollback = status(await revisionsOf(service, apiKey, historyOwner, historyId), 200, "RevisionHistoryResult");
     const rejected = await byId(service, apiKey, historyOwner, historyId, "PATCH", {
-      text: "historyrollback", if_revision: retried.revision, retain_previous: true,
+      text: "historyrollback", if_revision: retried.revision, retain_history: true, change_reason: "Rejected correction reason",
+      evidence_refs: ["Fixture.Rejected-Evidence"],
     });
     assert.equal(rejected.status, 500, "Mutation proof 55P02 guarded write");
     error(rejected, 500, "internal_error");
     console.log("Mutation checkpoint 55P02 guarded write");
     assert.deepEqual(status(await historyOf(service, apiKey, historyOwner, historyId), 200, "PreviousResult"),
       { current_revision: retried.revision, previous: snapshotOf(historyFinal) });
+    assert.deepEqual(status(await revisionsOf(service, apiKey, historyOwner, historyId), 200, "RevisionHistoryResult"), beforeRollback);
     assert.deepEqual(status(await byId(service, apiKey, historyOwner, historyId), 200, "Memory"), retried);
   } finally {
     await database.query("DROP TRIGGER fixture_reject_history ON lucid_memory.memories; DROP FUNCTION lucid_memory.fixture_reject_history()");
@@ -1443,6 +2413,52 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await historyOf(service, apiKey, historyOwner, historyId), 404, "not_found");
   reportHistory("service restart preserved the predecessor and deletion and replay kept history scrubbed");
 
+  const restartedRevisionClient = createMemoryClient({ baseUrl: service, apiKey });
+  assert.deepEqual(await inspectExtended(restartedRevisionClient), expectedExtended);
+  assert.ok(logs.every((entry) => !entry.includes("Synthetic correction")));
+  const reduced = await restartedRevisionClient.update({ ...extendedScope, patch: {
+    evidenceRefs: [], ifRevision: expectedExtended.currentRevision, retainPrevious: true,
+  } });
+  assert.equal(Object.hasOwn(reduced, "evidenceRefs"), false);
+  assert.equal(reduced.sourceRef, baseInput.sourceRef);
+  const onlyPrevious = await inspectExtended(restartedRevisionClient);
+  assert.equal(onlyPrevious.currentRevision, reduced.revision);
+  assert.deepEqual(onlyPrevious.items.map((item) => item.revision), [expectedExtended.currentRevision]);
+  assert.equal(onlyPrevious.items[0].changeReason, undefined);
+  assert.deepEqual(onlyPrevious.items[0].evidenceRefs, raceEvidence[winnerIndex]);
+  const restored = await restartedRevisionClient.update({ ...extendedScope, patch: {
+    text: onlyPrevious.items[0].text, ifRevision: reduced.revision, retainHistory: true, evidenceRefs: ["Fixture.Reattested"],
+  } });
+  assert.equal((await inspectExtended(restartedRevisionClient)).items.length, 2);
+  const clearedExtended = await restartedRevisionClient.update({ ...extendedScope, patch: { text: "syntheticordinary" } });
+  assert.equal(Object.hasOwn(clearedExtended, "evidenceRefs"), false);
+  assert.deepEqual(await inspectExtended(restartedRevisionClient), { currentRevision: clearedExtended.revision, items: [] });
+  await restartedRevisionClient.update({ ...extendedScope, patch: {
+    text: restored.text, ifRevision: clearedExtended.revision, retainHistory: true, evidenceRefs: ["Fixture.Prior-To-Delete"],
+  } });
+  const beforeDelete = await restartedRevisionClient.get(extendedScope);
+  await restartedRevisionClient.update({ ...extendedScope, patch: {
+    text: "syntheticbeforedelete", ifRevision: beforeDelete.revision, retainHistory: true, changeReason: "Final synthetic correction",
+    evidenceRefs: ["Fixture.Current-To-Delete"],
+  } });
+  assert.equal((await inspectExtended(restartedRevisionClient)).items.length, 2);
+  await restartedRevisionClient.delete(extendedScope);
+  await assert.rejects(inspectExtended(restartedRevisionClient), { status: 404, code: "not_found" });
+  const { rows: [extendedTombstone] } = await database.query(`
+    SELECT older_versions IS NULL AND previous_revision IS NULL AND previous_text IS NULL
+      AND previous_metadata IS NULL AND previous_updated_at IS NULL AND previous_change_reason IS NULL
+      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AS clean
+    FROM lucid_memory.memories WHERE id=$1
+  `, [extendedId]);
+  assert.equal(extendedTombstone.clean, true);
+  assert.deepEqual(await restartedRevisionClient.add(extendedInput, extendedOptions), extendedSeed);
+  await assert.rejects(restartedRevisionClient.get(extendedScope), { status: 404, code: "not_found" });
+  assert.deepEqual((await restartedRevisionClient.list({ userId: extendedOwner })).items, []);
+  assert.ok(logs.every((entry) => !entry.includes("Fixture.Evidence-1") && !entry.includes("Fixture.Rejected-Evidence")));
+  console.log("Provenance verified: references survived restart on their revisions, deletion scrubbed them, and replay returned only the receipt.");
+  await assert.rejects(inspectExtended(restartedRevisionClient), { status: 404, code: "not_found" });
+  console.log("Revision history verified: restart, single-predecessor compatibility, ordinary reset, deletion and original receipt replay.");
+
   for (const [first, proof] of [
     ["edit", "PATCH-first overlap committed the guarded edit before a content-free deletion with original replay."],
     ["delete", "DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."],
@@ -1457,12 +2473,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum='fixture-checksum-mismatch' WHERE version=1");
   error(await request(service, "/ready"), 503, "unavailable");
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum=$1 WHERE version=1", [applied.checksum]);
-  await database.query("INSERT INTO lucid_memory.schema_migrations (version, checksum) VALUES (5, 'fixture-incompatible')");
+  const { rows: [ahead] } = await database.query(`
+    INSERT INTO lucid_memory.schema_migrations (version, checksum)
+    SELECT max(version) + 1, 'fixture-incompatible' FROM lucid_memory.schema_migrations RETURNING version
+  `);
   error(await request(service, "/ready"), 503, "unavailable");
   error(await listing(service, apiKey, user), 503, "unavailable");
   await runCommand("status", 1, '"status":"incompatible"');
   await runCommand("migrate", 1, "Migration failed");
-  await database.query("DELETE FROM lucid_memory.schema_migrations WHERE version=5");
+  await database.query("DELETE FROM lucid_memory.schema_migrations WHERE version=$1", [ahead.version]);
   await database.query(`CREATE ROLE phase1a_read_only;
     GRANT USAGE ON SCHEMA lucid_memory TO phase1a_read_only;
     GRANT SELECT ON ALL TABLES IN SCHEMA lucid_memory TO phase1a_read_only`);
@@ -1583,6 +2602,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT ON lucid_memory.schema_migrations TO phase1a_runtime_grants;
     GRANT SELECT, INSERT, UPDATE ON lucid_memory.memories TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.add_receipts TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
   `);
   const writableUrl = new URL(connectionString);
   writableUrl.searchParams.set("options", "-c role=phase1a_runtime_grants");
@@ -1601,7 +2622,11 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND
              has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
-             has_table_privilege('lucid_memory.add_receipts', 'INSERT') AS has_grants
+             has_table_privilege('lucid_memory.add_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
+             has_table_privilege('lucid_memory.consolidation_decisions', 'INSERT') AND
+             has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
+             has_table_privilege('lucid_memory.retention_batches', 'INSERT') AS has_grants
     `);
     assert.deepEqual(witness, { role: "phase1a_runtime_grants", mode: "on", has_grants: true });
   } finally {
@@ -1650,7 +2675,19 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const writableEnv = { ...adminEnv, MEMORY_DATABASE_URL: writableUrl.href };
   await restartWith(writableEnv);
   status(await request(service, "/ready"), 200, "Status");
+  const restartedClient = createMemoryClient({ baseUrl: service, apiKey });
+  assert.deepEqual(await restartedClient.decideConsolidation(decisionReplay.approve), decisionReplay.receipt);
+  console.log("Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.");
+  await database.query("REVOKE INSERT ON lucid_memory.consolidation_decisions FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await database.query("GRANT INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  assert.deepEqual(await restartedClient.applyRetention(retentionReplay.approval), retentionReplay.receipt);
+  await database.query("REVOKE INSERT ON lucid_memory.retention_batches FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await database.query("GRANT INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   const writableReceipt = status(await submitReadOnly(), 201, "Receipt");
   assert.deepEqual(Object.keys(writableReceipt).sort(), ["created_at", "id"]);
   const writableRecord = status(await byId(service, apiKey, readOnlyOwner, writableReceipt.id), 200, "Memory");
@@ -1706,6 +2743,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       assert.equal(update.rowCount, 1, "Set one evaluation fixture timestamp");
     },
   });
+  await exerciseSemanticEvaluation({ fixture, service, adminEnv, database, apiKey, workspace, workspaceBKey, installed, logs });
   const browserReplayPrivate = [];
   if (process.env.LUCID_TEST_BROWSER === "1") {
     const { exerciseBrowser } = await import("./browser-demo.mjs");

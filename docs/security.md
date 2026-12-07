@@ -28,7 +28,7 @@ Authenticate each protected request before selecting records. Accept the workspa
 
 ## Secrets, logs and data lifecycle
 
-Previous-version contents use the same workspace and user scope as the live record. Keep them out of logs and retrieval context. Source references are caller-supplied record data. Use opaque identifiers without credentials. Apply the same workspace and user policy as for text and omit reference values from operational logs. The application owns any access policy for the referenced source. Stored references supply no authority and trigger no outbound requests.
+Previous-version contents use the same workspace and user scope as the live record. Keep them out of logs and retrieval context. Source and revision evidence references are caller-supplied record data. Use opaque identifiers without credentials. Apply the same workspace and user policy as for text and omit reference values from operational logs. The application owns any access policy for the referenced source. Stored references supply no authority and trigger no outbound requests.
 
 The demo context preview rechecks each selected memory through the active host session. It displays only the approved current IDs and literal text after every read succeeds. Keep the selection and assembled preview in the current view. Discard it on identity change, selection change or a selected-record mutation, and require explicit reassembly to check for later changes.
 
@@ -38,7 +38,7 @@ Log structured operational fields such as timestamp, route template, bounded req
 
 The [scoped export example](../examples/python/README.md#export-live-memories) puts live text and metadata in an operator-owned file. Restrict its directory and file access and apply operator controls to any later copy. Deletion in Memory leaves these separate copies under operator control. The offline verifier checks the file structure and declared user against the operator's expectation. Provenance, current authority and later use remain operator responsibilities.
 
-Use storage encryption and backup access controls appropriate to the deployment. A confirmed deletion clears memory text and metadata from live storage and search and preserves the minimal tombstone within the scoped system. An existing creation receipt may retain `id` and `created_at` so replay is safe and does not restore data. Backup retention, restoration and deletion reconciliation remain operator responsibilities. Review [self-host operations](operations.md) for restore acceptance and retention documentation.
+Use storage encryption and backup access controls appropriate to the deployment. A confirmed deletion clears memory text, metadata, references and semantic embeddings from active storage and search and clears retained snapshots and preserves the minimal tombstone within the scoped system. A creation receipt retains `id` and `created_at` for replay. A consolidation receipt retains reviewed UUIDs, the decision and the resulting survivor revision within the same scope. Approval clears the superseded record and its snapshots. A retention marker retains a scoped digest of the approved ID and revision pairs. It carries no selector or memory contents. Evidence explicitly transferred to the survivor follows that record’s own retention and deletion rules. Backup retention, restoration and deletion reconciliation remain operator responsibilities. Review [self-host operations](operations.md) for restore acceptance and retention documentation.
 
 ## Acceptance before wider exposure
 

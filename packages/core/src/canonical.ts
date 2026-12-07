@@ -14,7 +14,10 @@ export function canonicalJson(value: Json): string {
 export function addFingerprint(input: Add): string {
   const original = { user_id: input.user_id, text: input.text, metadata: input.metadata ?? {} };
   const source = input.source_ref;
-  const canonical = canonicalJson(source === undefined ? original : { ...original, source_ref: source });
-  const domain = source === undefined ? "lucid-memory:add:v1\0" : "lucid-memory:add:v2\0";
+  const evidence = input.evidence_refs;
+  const payload = source === undefined ? original : { ...original, source_ref: source };
+  const canonical = canonicalJson(evidence === undefined ? payload : { ...payload, evidence_refs: evidence });
+  const domain = evidence !== undefined ? "lucid-memory:add:v3\0"
+    : source === undefined ? "lucid-memory:add:v1\0" : "lucid-memory:add:v2\0";
   return createHash("sha256").update(domain).update(canonical, "utf8").digest("hex");
 }

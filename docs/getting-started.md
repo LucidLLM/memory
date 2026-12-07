@@ -62,14 +62,14 @@ export MEMORY_ARTIFACT_DIR="$PWD/dist/autodev-release"
 
 For a supplied package set that ships `SHA256SUMS`, set `MEMORY_ARTIFACT_DIR` to its absolute directory, compare the manifest with the release handoff, and run `(cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)`.
 
-In clean consumer directories outside the source checkout, install the Node client and Python wheel using Node.js 24 and Python 3.12. The filenames below match the current local dev14 candidate. Use the verified filenames for your package set. Package managers need access to the registries for third-party dependencies.
+In clean consumer directories outside the source checkout, install the Node client and Python wheel using Node.js 24 and Python 3.12. The filenames below match the dev16 private preview. Use the verified filenames for your package set. Package managers need access to the registries for third-party dependencies.
 
 ```sh
 npm install --ignore-scripts \
-  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-0.1.0-dev.14.tgz" \
-  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-0.1.0-dev.14.tgz"
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-0.1.0-dev.16.tgz" \
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-0.1.0-dev.16.tgz"
 python3.12 -m venv .venv
-.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-0.1.0.dev14-py3-none-any.whl"
+.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-0.1.0.dev16-py3-none-any.whl"
 ```
 
 To install from source, use the `.tar.gz` in a separate Python environment. The TypeScript and Python SDK guides show how to configure your local service URL and perform a scoped write and read.

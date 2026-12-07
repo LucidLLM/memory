@@ -1,9 +1,9 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { browserClientState, MemoryApiError, type HostMemoryClient, type SearchInput, type SearchResult } from "@lucidllm/memory/browser";
+import { browserClientState, MemoryApiError, type HostMemoryClient, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "@lucidllm/memory/browser";
 
 export const reactState = browserClientState;
 
-type Scope = { client: HostMemoryClient; sessionKey?: string | undefined };
+type Scope = { client: HostMemoryClient<SearchMode>; sessionKey?: string | undefined };
 const MemoryContext = createContext<Scope | undefined>(undefined);
 
 export function MemoryProvider({ client, sessionKey, children }: Scope & { children?: ReactNode }) {
@@ -17,18 +17,23 @@ function useScope(): Scope {
   return scope;
 }
 
-export function useMemoryClient(): HostMemoryClient {
+export function useMemoryClient(): HostMemoryClient<SearchMode> {
   return useScope().client;
 }
 
-type SearchState =
+type SearchState<Mode extends SearchMode> =
   | { status: "idle" | "loading" | "cancelled" }
-  | ({ status: "success" | "empty" } & SearchResult)
+  | ({ status: "success" | "empty" } & SearchResult<Mode>)
   | { status: "error"; error: MemoryApiError };
+type SearchView<Mode extends SearchMode> = SearchState<Mode> & { cancel: () => void };
+type SearchOptions = { enabled?: boolean };
 
-export function useMemorySearch(input: SearchInput, { enabled = true }: { enabled?: boolean } = {}): SearchState & { cancel: () => void } {
+export function useMemorySearch(input: SearchInput, options?: SearchOptions): SearchView<"lexical">;
+export function useMemorySearch(input: SemanticSearchInput, options?: SearchOptions): SearchView<"semantic">;
+export function useMemorySearch(input: SearchInput<SearchMode>, options?: SearchOptions): SearchView<SearchMode>;
+export function useMemorySearch(input: SearchInput<SearchMode>, { enabled = true }: SearchOptions = {}): SearchView<SearchMode> {
   const scope = useScope();
-  const { userId, query, limit, sourceRef, createdFrom, explain, metadataEquals } = input;
+  const { userId, query, limit, sourceRef, createdFrom, explain, metadataEquals, mode } = input;
   const metadataKey = metadataEquals?.key;
   const metadataValue = metadataEquals?.value;
   const malformedMetadata = metadataEquals !== undefined &&
@@ -36,10 +41,10 @@ export function useMemorySearch(input: SearchInput, { enabled = true }: { enable
       !Object.hasOwn(metadataEquals, "key") || !Object.hasOwn(metadataEquals, "value") ||
       typeof metadataKey !== "string" || typeof metadataValue !== "string");
   const key = useMemo(() => ({
-    scope, userId, query, limit, sourceRef, createdFrom, metadataKey, metadataValue, malformedMetadata, explain,
+    scope, userId, query, limit, sourceRef, createdFrom, metadataKey, metadataValue, malformedMetadata, explain, mode,
     enabled: enabled && query.trim().length > 0,
-  }), [scope, userId, query, limit, sourceRef, createdFrom, metadataKey, metadataValue, malformedMetadata, explain, enabled]);
-  const [snapshot, setSnapshot] = useState<{ key: typeof key; view: SearchState }>();
+  }), [scope, userId, query, limit, sourceRef, createdFrom, metadataKey, metadataValue, malformedMetadata, explain, mode, enabled]);
+  const [snapshot, setSnapshot] = useState<{ key: typeof key; view: SearchState<SearchMode> }>();
   const pending = useRef<{ key: typeof key; controller: AbortController }>();
 
   useEffect(() => {
@@ -58,10 +63,13 @@ export function useMemorySearch(input: SearchInput, { enabled = true }: { enable
           ...(key.createdFrom === undefined ? {} : { createdFrom: key.createdFrom }),
           ...(metadataEquals === undefined ? {} : { metadataEquals }),
           ...(key.explain === true ? { explain: true } : {}),
+          ...(key.mode === undefined ? {} : { mode: key.mode }),
         }, { signal: controller.signal });
         if (pending.current === request) {
           const explanation = key.explain === true ? result.explanation : undefined;
-          if (key.explain === true && (explanation?.mode !== "lexical" || explanation.matchedOn !== "live_text" ||
+          const expectedMode = key.mode ?? "lexical";
+          const matchedOn = expectedMode === "semantic" ? "live_embedding" : "live_text";
+          if (key.explain === true && (explanation?.mode !== expectedMode || explanation.matchedOn !== matchedOn ||
             explanation.sourceFilterApplied !== (key.sourceRef !== undefined))) {
             throw new MemoryApiError("response");
           }

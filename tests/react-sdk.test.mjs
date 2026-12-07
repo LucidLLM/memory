@@ -275,3 +275,42 @@ test("React search safely reports current failures and typed cancellation before
   assert.equal(retried.signal.aborted, true);
   assert.equal(search.requests.length, 3);
 });
+
+test("React search switches mode, rejects a mismatched explanation and ignores the superseded request", async () => {
+  const requests = [];
+  let state;
+  const client = { search: (input, options) => new Promise((resolve) => requests.push({ input, options, resolve })) };
+  function Search({ mode, query }) {
+    state = useMemorySearch({ userId: "fixture", query, mode, explain: true });
+    return null;
+  }
+  const tree = (mode, query = "icy paths") => createElement(MemoryProvider, { client },
+    createElement(Search, { mode, query }));
+  let renderer;
+  await act(async () => { renderer = create(tree(undefined)); });
+  try {
+    const [lexical] = requests;
+    assert.equal(Object.hasOwn(lexical.input, "mode"), false);
+    await act(async () => renderer.update(tree("semantic")));
+    const semantic = requests.at(-1);
+    assert.equal(semantic.input.mode, "semantic");
+    assert.equal(lexical.options.signal.aborted, true);
+    await act(async () => lexical.resolve({ items: [], explanation: {
+      mode: "lexical", matchedOn: "live_text", sourceFilterApplied: false,
+    } }));
+    assert.equal(state.status, "loading");
+    await act(async () => semantic.resolve({ items: [{ id: "fixture-paraphrase" }], explanation: {
+      mode: "semantic", matchedOn: "live_embedding", sourceFilterApplied: false,
+    } }));
+    assert.equal(state.status, "success");
+    assert.equal(state.explanation.matchedOn, "live_embedding");
+    await act(async () => renderer.update(tree("semantic", "snow-covered routes")));
+    await act(async () => requests.at(-1).resolve({ items: [], explanation: {
+      mode: "semantic", matchedOn: "live_text", sourceFilterApplied: false,
+    } }));
+    assert.equal(state.status, "error");
+    assert.equal(state.error.kind, "response");
+  } finally {
+    await act(async () => renderer.unmount());
+  }
+});

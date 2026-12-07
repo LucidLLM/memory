@@ -4,7 +4,7 @@ on:
   workflow_run:
     workflows: [LucidLLM Memory campaign verification]
     types: [completed]
-    branches: [automation/lucid-memory-subscription]
+    branches: [main, automation/lucid-memory-subscription]
 
 permissions: {}
 

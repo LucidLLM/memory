@@ -19,7 +19,9 @@ For the public release, the planned support policy covers the latest published v
 
 ## Preview status
 
-The dev14 candidate is verified for source builds and local package archives on the documented private self-hosted profile. It uses Node.js 24, Python 3.12 for the Python SDK, PostgreSQL 16, HTTP v1, and schema revision 4. Follow the [archive installation steps](docs/getting-started.md#install-candidate-packages) for these preview packages. The service binds to loopback by default. The service derives the workspace from its configured bearer. Your trusted application authenticates users and supplies the authorized user ID. See [security and data boundaries](docs/security.md).
+The dev16 private preview supports the documented self-hosted profile. It uses Node.js 24, Python 3.12 for the Python SDK, PostgreSQL 16, HTTP v1, and schema revision 10. Follow the [archive installation steps](docs/getting-started.md#install-candidate-packages) for these preview packages. The service binds to loopback by default. The service derives the workspace from its configured bearer. Your trusted application authenticates users and supplies the authorized user ID. See [security and data boundaries](docs/security.md).
+
+The preview includes opt-in [bounded revision history](docs/api.md#bounded-revision-history) with optional correction reasons, [revision evidence](docs/api.md#revision-evidence), [reviewable exact-duplicate consolidation](docs/api.md#preview-exact-duplicate-consolidation), [optional semantic search](docs/api.md#optional-semantic-search), [reviewed scoped retention](docs/api.md#preview-scoped-retention), and [evidence-linked profiles](docs/api.md#refresh-a-derived-profile). For an existing installation, follow the [schema upgrade and recovery procedure](docs/operations.md#upgrade-and-rollback).
 
 ## Repository layout
 

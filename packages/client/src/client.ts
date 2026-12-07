@@ -1,6 +1,9 @@
-import { schemas, type Memory as WireMemory } from "@lucidllm/memory-contracts";
+import {
+  schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
+} from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryHistoryClient } from "./types.js";
+import { MemoryApiError, type Memory, type MemoryFilteredSemanticCoverageClient, type PreviousVersion, type RevisionEvidence,
+  type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
   if (!input || typeof input !== "object" || Array.isArray(input) ||
@@ -19,7 +22,26 @@ function memory(item: WireMemory): Memory {
     createdAt: item.created_at, updatedAt: item.updated_at,
     ...(item.source_ref === undefined ? {} : { sourceRef: item.source_ref }),
     ...(item.revision === undefined ? {} : { revision: item.revision }),
+    ...(item.evidence_refs === undefined ? {} : { evidenceRefs: item.evidence_refs }),
   };
+}
+
+function version(item: WireVersion): PreviousVersion {
+  return {
+    revision: item.revision, text: item.text, metadata: item.metadata, updatedAt: item.updated_at,
+    ...(item.evidence_refs === undefined ? {} : { evidenceRefs: item.evidence_refs }),
+  };
+}
+
+function sourceEvidence({ source_ref, evidence_refs }: Pick<WireRevisionEvidence, "source_ref" | "evidence_refs">) {
+  return {
+    ...(source_ref === undefined ? {} : { sourceRef: source_ref }),
+    ...(evidence_refs === undefined ? {} : { evidenceRefs: evidence_refs }),
+  };
+}
+
+function revisionEvidence(item: WireRevisionEvidence): RevisionEvidence {
+  return { id: item.id, revision: item.revision, ...sourceEvidence(item) };
 }
 
 function status(body: unknown) {
@@ -34,14 +56,40 @@ function createIdempotencyKey(): string {
   }
 }
 
-export function memoryMethods(send: ReturnType<typeof requester>): MemoryHistoryClient {
+export function memoryMethods(send: ReturnType<typeof requester>): MemoryFilteredSemanticCoverageClient {
+  function search(input: SearchInput, options?: RequestOptions): Promise<SearchResult>;
+  function search(input: SemanticSearchInput, options?: RequestOptions): Promise<SearchResult<"semantic">>;
+  function search(input: SearchInput<SearchMode>, options?: RequestOptions): Promise<SearchResult<SearchMode>>;
+  async function search(input: SearchInput<SearchMode>, options?: RequestOptions): Promise<SearchResult<SearchMode>> {
+    fields(input, ["userId", "query", "limit", "sourceRef", "createdFrom", "metadataEquals", "explain", "mode"]);
+    const { explain, ...search } = validate(schemas.Search, {
+      user_id: input.userId, query: input.query, limit: input.limit, source_ref: input.sourceRef,
+      created_from: input.createdFrom, metadata_equals: input.metadataEquals, explain: input.explain, mode: input.mode,
+    });
+    const body = explain === true ? { ...search, explain } : search;
+    return send("searchMemories", { body, decode(value) {
+      const { items, explanation } = schemas.SearchResult.parse(value);
+      const records = items.map(memory);
+      if (explain !== true) {
+        if (explanation) throw new MemoryApiError("response");
+        return { items: records };
+      }
+      if (explanation?.mode !== (search.mode ?? "lexical") ||
+          explanation.source_filter_applied !== (search.source_ref !== undefined)) throw new MemoryApiError("response");
+      return { items: records, explanation: {
+        mode: explanation.mode, matchedOn: explanation.matched_on, sourceFilterApplied: explanation.source_filter_applied,
+      } };
+    } }, options);
+  }
+
   return {
     health: (options) => send("health", { decode: status }, options),
     ready: (options) => send("ready", { decode: status }, options),
     async add(input, options) {
-      fields(input, ["userId", "text", "metadata", "sourceRef"]);
+      fields(input, ["userId", "text", "metadata", "sourceRef", "evidenceRefs"]);
       const body = validate(schemas.Add, {
         user_id: input.userId, text: input.text, metadata: input.metadata, source_ref: input.sourceRef,
+        evidence_refs: input.evidenceRefs,
       });
       const supplied = options?.idempotencyKey;
       const key = supplied === undefined ? createIdempotencyKey() : validate(schemas.IdempotencyKey, supplied);
@@ -58,24 +106,132 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryHistory
         return { items: result.items.map(memory), nextCursor: result.next_cursor };
       } }, options);
     },
-    async search(input, options) {
-      fields(input, ["userId", "query", "limit", "sourceRef", "createdFrom", "metadataEquals", "explain"]);
-      const { explain, ...search } = validate(schemas.Search, {
-        user_id: input.userId, query: input.query, limit: input.limit, source_ref: input.sourceRef,
-        created_from: input.createdFrom, metadata_equals: input.metadataEquals, explain: input.explain,
+    search,
+    async semanticIndexCoverage(input, options) {
+      fields(input, ["userId"]);
+      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      return send("semanticIndexCoverage", { query, decode(value) {
+        const { scanned_count, indexed_count, truncated } = schemas.SemanticIndexCoverage.parse(value);
+        return { scannedCount: scanned_count, indexedCount: indexed_count, truncated };
+      } }, options);
+    },
+
+    async filteredSemanticIndexCoverage(input, options) {
+      fields(input, ["userId", "sourceRef", "createdFrom", "metadataEquals"]);
+      const body = validate(schemas.FilteredSemanticIndexCoverageInput, {
+        user_id: input.userId, source_ref: input.sourceRef,
+        created_from: input.createdFrom, metadata_equals: input.metadataEquals,
       });
-      const body = explain === true ? { ...search, explain } : search;
-      return send("searchMemories", { body, decode(value) {
-        const { items, explanation } = schemas.SearchResult.parse(value);
-        const records = items.map(memory);
-        if (explain !== true) {
-          if (explanation) throw new MemoryApiError("response");
-          return { items: records };
+      return send("filteredSemanticIndexCoverage", { body, decode(value) {
+        const { scanned_count, matching_count, indexed_count, truncated } = schemas.FilteredSemanticIndexCoverage.parse(value);
+        return { scannedCount: scanned_count, matchingCount: matching_count, indexedCount: indexed_count, truncated };
+      } }, options);
+    },
+    async indexMemory(input, options) {
+      fields(input, ["id", "userId", "ifRevision"]);
+      const { id } = validate(schemas.IdPath, { id: input.id });
+      const body = validate(schemas.SemanticIndexInput, { user_id: input.userId, if_revision: input.ifRevision });
+      return send("indexMemory", { id, body, decode(value) {
+        const result = schemas.SemanticIndexReceipt.parse(value);
+        if (result.id.toLowerCase() !== id.toLowerCase() ||
+            result.revision.toLowerCase() !== body.if_revision.toLowerCase()) throw new MemoryApiError("response");
+        return { id: result.id, revision: result.revision };
+      } }, options);
+    },
+    async applyRetention(input, options) {
+      fields(input, ["userId", "createdThrough", "sourceRef", "metadataEquals", "items"]);
+      const body = validate(schemas.RetentionApplyInput, {
+        user_id: input.userId, created_through: input.createdThrough,
+        source_ref: input.sourceRef, metadata_equals: input.metadataEquals, items: input.items,
+      });
+      const expected = body.items.map(({ id }) => id.toLowerCase()).sort();
+      return send("applyRetention", { body, decode(value) {
+        const { deleted_ids } = schemas.RetentionApplyReceipt.parse(value);
+        if (deleted_ids.length !== expected.length || deleted_ids.some((id, index) => id.toLowerCase() !== expected[index])) {
+          throw new MemoryApiError("response");
         }
-        if (explanation?.source_filter_applied !== (search.source_ref !== undefined)) throw new MemoryApiError("response");
-        return { items: records, explanation: {
-          mode: explanation.mode, matchedOn: explanation.matched_on, sourceFilterApplied: explanation.source_filter_applied,
-        } };
+        return { deletedIds: deleted_ids };
+      } }, options);
+    },
+    async lookupEvidence(input, options) {
+      fields(input, ["userId", "evidenceRef", "limit", "cursor"]);
+      const body = validate(schemas.EvidenceLookupInput, {
+        user_id: input.userId, evidence_ref: input.evidenceRef, limit: input.limit, cursor: input.cursor,
+      });
+      return send("lookupEvidence", { body, decode(value) {
+        const { items, next_cursor } = schemas.EvidenceLookupPage.parse(value);
+        return {
+          items: items.map(({ id, current_revision, live, retained }) => ({ id, currentRevision: current_revision, live, retained })),
+          nextCursor: next_cursor,
+        };
+      } }, options);
+    },
+    async refreshProfile(input, options) {
+      fields(input, ["userId", "keys"]);
+      const body = validate(schemas.RefreshProfileInput, { user_id: input.userId, keys: input.keys });
+      return send("refreshProfile", { body, decode(value) {
+        const { attributes } = schemas.DerivedProfile.parse(value);
+        let last = -1;
+        return { attributes: attributes.map(({ key, value, evidence }) => {
+          const position = body.keys.indexOf(key);
+          if (position <= last) throw new MemoryApiError("response");
+          last = position;
+          return { key, value, evidence: revisionEvidence(evidence) };
+        }) };
+      } }, options);
+    },
+    async previewRetention(input, options) {
+      fields(input, ["userId", "createdThrough", "limit", "cursor", "sourceRef", "metadataEquals"]);
+      const body = validate(schemas.RetentionPreviewInput, {
+        user_id: input.userId, created_through: input.createdThrough, limit: input.limit, cursor: input.cursor,
+        source_ref: input.sourceRef, metadata_equals: input.metadataEquals,
+      });
+      return send("previewRetention", { body, decode(value) {
+        const { items, has_more, next_cursor } = schemas.RetentionPreview.parse(value);
+        if (body.cursor !== undefined && next_cursor === undefined) throw new MemoryApiError("response");
+        return { items: items.map(({ id, revision, created_at }) => ({ id, revision, createdAt: created_at })),
+          hasMore: has_more, ...(next_cursor === undefined ? {} : { nextCursor: next_cursor }) };
+      } }, options);
+    },
+    async discoverConsolidationCandidates(input, options) {
+      fields(input, ["userId"]);
+      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      return send("discoverConsolidationCandidates", { query, decode(value) {
+        const { groups, scanned_count, truncated } = schemas.ConsolidationCandidates.parse(value);
+        return { groups, scannedCount: scanned_count, truncated };
+      } }, options);
+    },
+    async previewConsolidation(input, options) {
+      fields(input, ["userId", "keepId", "removeId"]);
+      const body = validate(schemas.ConsolidationPreviewInput, {
+        user_id: input.userId, keep_id: input.keepId, remove_id: input.removeId,
+      });
+      return send("previewConsolidation", { body, decode(value) {
+        const { keep, remove, replacement } = schemas.ConsolidationPreview.parse(value);
+        if (keep.id.toLowerCase() !== body.keep_id.toLowerCase() || remove.id.toLowerCase() !== body.remove_id.toLowerCase()) {
+          throw new MemoryApiError("response");
+        }
+        return {
+          keep: revisionEvidence(keep), remove: revisionEvidence(remove),
+          replacement: { text: replacement.text, metadata: replacement.metadata, ...sourceEvidence(replacement) },
+        };
+      } }, options);
+    },
+    async decideConsolidation(input, options) {
+      fields(input, ["userId", "keepId", "removeId", "keepRevision", "removeRevision", "decision"]);
+      const body = validate(schemas.ConsolidationDecisionInput, {
+        user_id: input.userId, keep_id: input.keepId, remove_id: input.removeId,
+        keep_revision: input.keepRevision, remove_revision: input.removeRevision, decision: input.decision,
+      });
+      return send("decideConsolidation", { body, decode(value) {
+        const result = schemas.ConsolidationDecisionReceipt.parse(value);
+        const unchanged = result.keep_revision.toLowerCase() === body.keep_revision.toLowerCase();
+        if (result.decision !== body.decision || unchanged !== (body.decision === "reject") ||
+            result.keep_id.toLowerCase() !== body.keep_id.toLowerCase() ||
+            result.remove_id.toLowerCase() !== body.remove_id.toLowerCase()) {
+          throw new MemoryApiError("response");
+        }
+        return { keepId: result.keep_id, removeId: result.remove_id, keepRevision: result.keep_revision, decision: result.decision };
       } }, options);
     },
     async get(input, options) {
@@ -90,22 +246,37 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryHistory
       const query = validate(schemas.UserQuery, { user_id: input.userId });
       return send("getPreviousMemory", { id, query, decode(value) {
         const { current_revision, previous } = schemas.PreviousResult.parse(value);
-        return { currentRevision: current_revision, previous: previous === null ? null : {
-          revision: previous.revision, text: previous.text, metadata: previous.metadata, updatedAt: previous.updated_at,
-        } };
+        return { currentRevision: current_revision, previous: previous === null ? null : version(previous) };
+      } }, options);
+    },
+    async history(input, options) {
+      fields(input, ["userId", "id"]);
+      const { id } = validate(schemas.IdPath, { id: input.id });
+      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      return send("getMemoryHistory", { id, query, decode(value) {
+        const { current_revision, items } = schemas.RevisionHistoryResult.parse(value);
+        return { currentRevision: current_revision, items: items.map((item) => ({
+          ...version(item), ...(item.change_reason === undefined ? {} : { changeReason: item.change_reason }),
+          ...(item.consolidated_from === undefined ? {} : { consolidatedFrom: {
+            id: item.consolidated_from.id, revision: item.consolidated_from.revision,
+          } }),
+        })) };
       } }, options);
     },
     async update(input, options) {
       fields(input, ["userId", "id", "patch"]);
       const { id } = validate(schemas.IdPath, { id: input.id });
       const query = validate(schemas.UserQuery, { user_id: input.userId });
-      fields(input.patch, ["text", "metadata", "ifRevision", "retainPrevious"]);
-      const { text, metadata, ifRevision, retainPrevious } = input.patch;
+      fields(input.patch, ["text", "metadata", "ifRevision", "retainPrevious", "retainHistory", "changeReason", "evidenceRefs"]);
+      const { text, metadata, ifRevision, retainPrevious, retainHistory, changeReason, evidenceRefs } = input.patch;
       const body = validate(schemas.Patch, {
         ...(text === undefined ? {} : { text }),
         ...(metadata === undefined ? {} : { metadata }),
         ...(ifRevision === undefined ? {} : { if_revision: ifRevision }),
         ...(retainPrevious === undefined ? {} : { retain_previous: retainPrevious }),
+        ...(retainHistory === undefined ? {} : { retain_history: retainHistory }),
+        ...(changeReason === undefined ? {} : { change_reason: changeReason }),
+        ...(evidenceRefs === undefined ? {} : { evidence_refs: evidenceRefs }),
       });
       return send("patchMemory", { id, query, body, decode: (value) => memory(schemas.Memory.parse(value)) }, options);
     },

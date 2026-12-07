@@ -43,6 +43,16 @@ test("changed TypeScript ignores erased declarations and comments", () => {
   assert.deepEqual(changedTypeScriptSyntax("fixture.ts", source, [1, 2, 3, 4, 5, 6, 8, 10]), {
     lines: [8], owners: [8], ownerSpans: { 8: 8 },
   });
+  const overloads = [
+    "export function find(input: string): string;",
+    "export function find(input: number): number;",
+    "export function find(input: string | number) {",
+    "  return input;",
+    "}",
+  ].join("\n");
+  assert.deepEqual(changedTypeScriptSyntax("fixture.ts", overloads, [1, 2, 3, 4]), {
+    lines: [3, 4], owners: [], ownerSpans: {},
+  });
 });
 
 test("runtime heritage and optional-chain tails keep source and decision evidence", () => {

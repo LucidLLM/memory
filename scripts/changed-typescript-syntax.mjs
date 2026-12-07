@@ -26,6 +26,7 @@ function isDecision(node) {
 function isErased(node) {
   return (ts.isTypeNode(node) && ts.isPartOfTypeNode(node)) || ts.isInterfaceDeclaration(node) ||
     ts.isTypeAliasDeclaration(node) || ts.isTypeParameterDeclaration(node) ||
+    (ts.isFunctionDeclaration(node) && node.body === undefined) ||
     ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       (node.isTypeOnly || node.importClause?.isTypeOnly)) ||
     node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword);

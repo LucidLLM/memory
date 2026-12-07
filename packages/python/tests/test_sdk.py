@@ -1,5 +1,6 @@
 import asyncio
-from datetime import UTC
+from dataclasses import asdict
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -38,6 +39,32 @@ def check_request(request, vector):
 
 
 def check_result(which, result, wire):
+    if which == "refresh_profile":
+        assert asdict(result) == {"attributes": [
+            {"key": item["key"], "value": item["value"], "evidence": {
+                field: item["evidence"].get(field) for field in ("id", "revision", "source_ref", "evidence_refs")
+            }} for item in wire["attributes"]
+        ]}
+    if which == "lookup_evidence":
+        assert asdict(result) == {"next_cursor": wire["next_cursor"], "items": [
+            {key: item[key] for key in ("id", "current_revision", "live", "retained")} for item in wire["items"]
+        ]}
+    if which == "apply_retention":
+        assert asdict(result) == {"deleted_ids": wire["deleted_ids"]}
+    if which == "preview_retention":
+        assert result.has_more == wire["has_more"]
+        assert result.next_cursor == wire.get("next_cursor")
+        for candidate, expected in zip(result.items, wire["items"], strict=True):
+            assert asdict(candidate) == {
+                "id": expected["id"], "created_at": datetime.fromisoformat(expected["created_at"]),
+                "revision": expected["revision"],
+            }
+    if which == "semantic_index_coverage":
+        assert asdict(result) == {key: wire[key] for key in ("scanned_count", "indexed_count", "truncated")}
+    if which == "filtered_semantic_index_coverage":
+        assert asdict(result) == {key: wire[key] for key in ("scanned_count", "matching_count", "indexed_count", "truncated")}
+    if which == "index_memory":
+        assert asdict(result) == wire
     if which == "previous":
         assert result.current_revision == wire["current_revision"]
         if wire["previous"] is None:
@@ -47,7 +74,33 @@ def check_result(which, result, wire):
             assert result.previous.text == wire["previous"]["text"]
             assert result.previous.metadata == wire["previous"]["metadata"]
             assert result.previous.updated_at.tzinfo is UTC
+            assert result.previous.evidence_refs == wire["previous"].get("evidence_refs")
             assert not hasattr(result.previous, "future")
+    if which == "discover_consolidation_candidates":
+        assert asdict(result) == {key: wire[key] for key in ("groups", "scanned_count", "truncated")}
+    if which == "preview_consolidation":
+        assert asdict(result) == {
+            "keep": {**{key: wire["keep"][key] for key in ("id", "revision", "evidence_refs")}, "source_ref": None},
+            "remove": {**wire["remove"], "evidence_refs": None},
+            "replacement": {key: wire["replacement"][key] for key in ("text", "metadata", "source_ref", "evidence_refs")},
+        }
+    if which == "decide_consolidation":
+        assert asdict(result) == {key: wire[key] for key in ("keep_id", "remove_id", "keep_revision", "decision")}
+    if which == "history":
+        assert result.current_revision == wire["current_revision"]
+        assert len(result.items) == len(wire["items"])
+        for version, expected in zip(result.items, wire["items"], strict=True):
+            assert version.revision == expected["revision"]
+            assert version.text == expected["text"]
+            assert version.metadata == expected["metadata"]
+            assert version.updated_at.tzinfo is UTC
+            assert version.change_reason == expected.get("change_reason")
+            assert version.evidence_refs == expected.get("evidence_refs")
+            lineage = expected.get("consolidated_from")
+            assert (asdict(version.consolidated_from) if version.consolidated_from else None) == (
+                {key: lineage[key] for key in ("id", "revision")} if lineage else None
+            )
+            assert not hasattr(version, "future")
     if which == "delete":
         assert result is None
     if which in ("health", "ready"):
@@ -66,6 +119,7 @@ def check_result(which, result, wire):
         expected = wire["items"][0] if which in ("list", "search") else wire
         assert memory.source_ref == expected.get("source_ref")
         assert memory.revision == expected.get("revision")
+        assert memory.evidence_refs == expected.get("evidence_refs")
     if which == "list":
         assert result.next_cursor is None
     if which == "search":
@@ -89,6 +143,140 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_invalid_revision_history_contract():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    for vector in contract["schemas"]:
+        if vector["valid"]:
+            continue
+        if vector["schema"] == "Patch" and {"retain_history", "change_reason", "evidence_refs"} & vector["input"].keys():
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+                lambda _request: pytest.fail("Unexpected request.")
+            )) as client:
+                with pytest.raises(MemoryApiError) as caught:
+                    client.update(user_id=_USER, id=_ID, patch=vector["input"])
+                assert caught.value.kind == "validation"
+        if vector["schema"] == "RevisionHistoryResult":
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+                lambda _request: reply(200, vector["input"])
+            )) as client:
+                with pytest.raises(MemoryApiError) as caught:
+                    client.history(user_id=_USER, id=_ID)
+                assert caught.value.kind == "response"
+
+
+def test_invalid_create_evidence_references_never_reach_transport():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _request: pytest.fail("Unexpected request.")
+    )) as client:
+        for vector in contract["schemas"]:
+            if vector["schema"] == "Add" and not vector["valid"] and "evidence_refs" in vector["input"]:
+                with pytest.raises(MemoryApiError) as caught:
+                    client.add(**vector["input"])
+                assert caught.value.kind == "validation"
+
+
+def test_profile_refresh_rejects_invalid_fields_and_unbound_results():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    valid = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "refresh_profile")
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _request: pytest.fail("Unexpected request.")
+    )) as client:
+        for vector in contract["schemas"]:
+            if vector["schema"] == "RefreshProfileInput" and not vector["valid"]:
+                if "workspace_id" in vector["input"]:
+                    # The keyword-only method has no workspace authority parameter.
+                    with pytest.raises(TypeError):
+                        client.refresh_profile(**vector["input"])
+                else:
+                    with pytest.raises(MemoryApiError) as caught:
+                        client.refresh_profile(**vector["input"])
+                    assert caught.value.kind == "validation"
+
+    first, second, _ = valid["response"]["body"]["attributes"]
+    malformed = [
+        vector["input"] for vector in contract["schemas"] if vector["schema"] == "DerivedProfile" and not vector["valid"]
+    ] + [{"attributes": [{**first, "key": "unsolicited"}]}, {"attributes": [second, first]}]
+    for payload in malformed:
+        with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+            lambda _request: reply(200, payload)
+        )) as client:
+            with pytest.raises(MemoryApiError) as caught:
+                client.refresh_profile(**valid["args"])
+            assert caught.value.kind == "response"
+
+
+def test_retention_apply_rejects_invalid_inputs_and_unbound_receipts():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _request: pytest.fail("Unexpected request.")
+    )) as client:
+        for vector in contract["schemas"]:
+            if vector["schema"] == "RetentionApplyInput" and not vector["valid"]:
+                with pytest.raises(MemoryApiError) as caught:
+                    client.apply_retention(**vector["input"])
+                assert caught.value.kind == "validation"
+
+    valid = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "apply_retention")
+    ids = valid["response"]["body"]["deleted_ids"]
+    bad_payloads = [
+        vector["input"] for vector in contract["schemas"]
+        if vector["schema"] == "RetentionApplyReceipt" and not vector["valid"]
+    ] + [{"deleted_ids": ids[:1]}, {"deleted_ids": list(reversed(ids))}, {"deleted_ids": [ids[0], "00000000-0000-0000-0000-000000000000"]},
+         {"deleted_ids": None}]
+    for payload in bad_payloads:
+        with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+            lambda _request: reply(200, payload)
+        )) as client:
+            with pytest.raises(MemoryApiError) as caught:
+                client.apply_retention(**valid["args"])
+            assert caught.value.kind == "response"
+
+
+def test_evidence_lookup_rejects_invalid_wire_values():
+
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    for vector in contract["schemas"]:
+        if vector["schema"] == "EvidenceLookupInput" and not vector["valid"] and "workspace_id" not in vector["input"]:
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+                lambda _: pytest.fail("Invalid evidence fields reached transport"),
+            )) as client:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.lookup_evidence(**vector["input"])
+                assert failure.value.kind == "validation"
+        if vector["schema"] == "EvidenceLookupPage" and not vector["valid"]:
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+                lambda _: reply(200, vector["input"]),
+            )) as client:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.lookup_evidence(user_id=_USER, evidence_ref="Fixture.Revoked")
+                assert failure.value.kind == "response"
+
+
+def test_retention_preview_rejects_invalid_wire_values():
+    contract = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    for vector in contract["schemas"]:
+        if vector["valid"]:
+            continue
+        if vector["schema"] == "RetentionPreviewInput" and "created_through" in vector["input"] and "workspace_id" not in vector["input"]:
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+                lambda _request: pytest.fail("Unexpected request.")
+            )) as client:
+                with pytest.raises(MemoryApiError, match="settings and fields"):
+                    client.preview_retention(**vector["input"])
+        if vector["schema"] == "RetentionPreview":
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+                lambda _request: reply(200, vector["input"])
+            )) as client:
+                with pytest.raises(MemoryApiError, match="invalid response"):
+                    client.preview_retention(user_id=_USER, created_through="2026-01-02T03:04:05.678Z")
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(
+        lambda _request: reply(200, {"items": [], "has_more": False})
+    )) as client:
+        with pytest.raises(MemoryApiError, match="invalid response"):
+            client.preview_retention(user_id=_USER, created_through="2026-01-02T03:04:05.678Z", cursor=None)
 
 
 def test_invalid_search_cutoffs_never_reach_transport():
@@ -427,6 +615,8 @@ def test_owned_transport_logs_omit_query_scope_and_cursor(servers, caplog):
     [
         ("get-503-unavailable", "get", 503, "unavailable", _ID, _ID, "http", True),
         ("search-503-unavailable", "search", 503, "unavailable", _ID, _ID, "http", True),
+        ("evidence-503-unavailable", "lookup_evidence", 503, "unavailable", _ID, _ID, "http", True),
+        ("filtered-coverage-503-unavailable", "filtered_semantic_index_coverage", 503, "unavailable", _ID, _ID, "http", True),
         ("add-503-unavailable", "add", 503, "unavailable", _ID, _ID, "http", False),
         ("update-503-unavailable", "update", 503, "unavailable", _ID, _ID, "http", False),
         ("read-500-unavailable", "get", 500, "unavailable", _ID, _ID, "http", False),
@@ -436,7 +626,7 @@ def test_owned_transport_logs_omit_query_scope_and_cursor(servers, caplog):
         ("invalid-success-id", "health", 200, None, "synthetic-invalid-id", None, "response", False),
     ],
     ids=[
-        "get-503-unavailable", "search-503-unavailable", "add-503-unavailable", "update-503-unavailable",
+        "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable", "filtered-coverage-503-unavailable", "add-503-unavailable", "update-503-unavailable",
         "read-500-unavailable", "read-503-other-code", "mismatched-error-id", "invalid-error-id", "invalid-success-id",
     ],
 )
@@ -444,11 +634,13 @@ def test_response_correlation_and_read_retryability(case, operation, status, cod
     args = {
         "get": {"user_id": _USER, "id": _ID},
         "search": {"user_id": _USER, "query": "fact"},
+        "lookup_evidence": {"user_id": _USER, "evidence_ref": "Fixture.Revoked"},
+        "filtered_semantic_index_coverage": {"user_id": _USER},
         "add": {"user_id": _USER, "text": "fact", "idempotency_key": "fixture-retry"},
         "update": {"user_id": _USER, "id": _ID, "patch": {"text": "fact", "if_revision": _ID}},
         "health": {},
     }[operation]
-    method = {"get": "GET", "search": "POST", "add": "POST", "update": "PATCH", "health": "GET"}[operation]
+    method = {"get": "GET", "search": "POST", "lookup_evidence": "POST", "filtered_semantic_index_coverage": "POST", "add": "POST", "update": "PATCH", "health": "GET"}[operation]
     marker = f"Wire response [{case}]"
     calls = []
     upstream = "Synthetic upstream error message"
@@ -494,3 +686,166 @@ def test_response_correlation_and_read_retryability(case, operation, status, cod
     expected = (method, None if operation == "health" else f"Bearer {_KEY}")
     matches = all(request == expected for request in calls)
     assert matches, "SDK request method and credential scope"
+
+
+def test_semantic_index_coverage_validates_scoped_request_and_counts():
+    vector = next(row for row in _FIXTURE["vectors"] if row["call"] == "semantic_index_coverage")
+    contracts = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    payload = None
+
+    async def handler(request):
+        check_request(request, vector)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(MemoryApiError) as error:
+            client.semantic_index_coverage(user_id="")
+        assert error.value.kind == "validation"
+        for row in contracts["schemas"]:
+            if row["schema"] != "SemanticIndexCoverage":
+                continue
+            payload = row["input"]
+            if row["valid"]:
+                assert asdict(client.semantic_index_coverage(user_id=_USER)) == payload
+            else:
+                with pytest.raises(MemoryApiError) as error:
+                    client.semantic_index_coverage(user_id=_USER)
+                assert error.value.kind == "response" and error.value.request_id == _ID
+
+
+def test_filtered_semantic_coverage_validates_selectors_and_counts():
+    vector = next(row for row in _FIXTURE["vectors"] if row["call"] == "filtered_semantic_index_coverage")
+    contracts = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    payload = None
+
+    async def handler(request):
+        check_request(request, vector)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for row in contracts["schemas"]:
+            if row["schema"] == "FilteredSemanticIndexCoverageInput" and not row["valid"]:
+                if "workspace_id" in row["input"]:
+                    with pytest.raises(TypeError):
+                        client.filtered_semantic_index_coverage(**row["input"])
+                    continue
+                with pytest.raises(MemoryApiError) as error:
+                    client.filtered_semantic_index_coverage(**row["input"])
+                assert error.value.kind == "validation"
+            elif row["schema"] == "FilteredSemanticIndexCoverage":
+                payload = row["input"]
+                if row["valid"]:
+                    assert asdict(client.filtered_semantic_index_coverage(**vector["args"])) == payload
+                else:
+                    with pytest.raises(MemoryApiError) as error:
+                        client.filtered_semantic_index_coverage(**vector["args"])
+                    assert error.value.kind == "response" and error.value.request_id == _ID
+
+
+def test_consolidation_discovery_validates_scoped_request_and_candidate_groups():
+    vector = next(row for row in _FIXTURE["vectors"] if row["call"] == "discover_consolidation_candidates")
+    contracts = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    payload = None
+
+    async def handler(request):
+        check_request(request, vector)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(MemoryApiError) as error:
+            client.discover_consolidation_candidates(user_id="")
+        assert error.value.kind == "validation"
+        for row in contracts["schemas"]:
+            if row["schema"] != "ConsolidationCandidates":
+                continue
+            payload = row["input"]
+            if row["valid"]:
+                assert asdict(client.discover_consolidation_candidates(user_id=_USER)) == payload
+            else:
+                with pytest.raises(MemoryApiError) as error:
+                    client.discover_consolidation_candidates(user_id=_USER)
+                assert error.value.kind == "response" and error.value.request_id == _ID
+
+
+def test_consolidation_preview_rejects_duplicate_ids_and_malformed_responses():
+    vector = next(row for row in _FIXTURE["vectors"] if row["call"] == "preview_consolidation")
+    valid = vector["response"]["body"]
+    payload = valid
+
+    async def handler(request):
+        check_request(request, vector)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(MemoryApiError) as error:
+            client.preview_consolidation(**{**vector["args"], "remove_id": vector["args"]["keep_id"].lower()})
+        assert error.value.kind == "validation"
+        for payload in [
+            {**valid, "keep": {**valid["keep"], "id": valid["remove"]["id"]}},
+            {**valid, "remove": {**valid["remove"], "revision": ""}},
+            {**valid, "replacement": {**valid["replacement"], "evidence_refs": []}},
+        ]:
+            with pytest.raises(MemoryApiError) as error:
+                client.preview_consolidation(**vector["args"])
+            assert error.value.kind == "response" and error.value.request_id == _ID
+
+
+def test_consolidation_decision_enforces_identity_and_decoded_outcome():
+    vector = next(row for row in _FIXTURE["vectors"] if row["call"] == "decide_consolidation")
+    arguments = vector["args"]
+    expected = vector["response"]["body"]
+    output = expected
+    sent = 0
+
+    async def handler(request):
+        nonlocal sent
+        sent += 1
+        check_request(request, vector)
+        return reply(200, output)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for invalid in ({"keep_id": arguments["remove_id"].upper()}, {"decision": "merge"}, {"keep_revision": None}):
+            with pytest.raises(MemoryApiError) as error:
+                client.decide_consolidation(**{**arguments, **invalid})
+            assert error.value.kind == "validation"
+        assert sent == 0
+        assert client.decide_consolidation(**arguments).keep_revision == expected["keep_revision"]
+        for wrong in ({"keep_id": arguments["remove_id"]}, {"remove_id": arguments["keep_id"]},
+                      {"decision": "reject"}, {"keep_revision": arguments["keep_revision"]}, {"keep_revision": []}):
+            output = {**expected, **wrong}
+            with pytest.raises(MemoryApiError) as error:
+                client.decide_consolidation(**arguments)
+            assert (error.value.kind, error.value.request_id) == ("response", _ID)
+    assert sent == 6
+
+def test_semantic_requests_reject_invalid_mode_and_mismatched_responses():
+    vector = next(item for item in _FIXTURE["vectors"] if item["call"] == "index_memory")
+    indexed = vector["response"]["body"]
+    calls = []
+    downstream = indexed
+
+    def handler(request):
+        calls.append(request.url.path)
+        return reply(200, downstream)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(MemoryApiError) as invalid_mode:
+            client.search(user_id=_USER, query="icy paths", mode="hybrid")
+        assert invalid_mode.value.kind == "validation" and not calls
+        with pytest.raises(MemoryApiError) as invalid_revision:
+            client.index_memory(**{**vector["args"], "if_revision": "invalid"})
+        assert invalid_revision.value.kind == "validation" and not calls
+        for field, other in (("id", "revision"), ("revision", "id")):
+            downstream = {**indexed, field: indexed[other]}
+            with pytest.raises(MemoryApiError) as wrong_receipt:
+                client.index_memory(**vector["args"])
+            assert wrong_receipt.value.kind == "response" and wrong_receipt.value.request_id == _ID
+        for explanation in (
+            {"mode": "lexical", "matched_on": "live_text", "source_filter_applied": False},
+            {"mode": "semantic", "matched_on": "live_text", "source_filter_applied": False},
+            {"mode": "semantic", "matched_on": "live_embedding", "source_filter_applied": True},
+        ):
+            downstream = {"items": [], "explanation": explanation}
+            with pytest.raises(MemoryApiError) as wrong_explanation:
+                client.search(user_id=_USER, query="icy paths", mode="semantic", explain=True)
+            assert wrong_explanation.value.kind == "response" and wrong_explanation.value.request_id == _ID

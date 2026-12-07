@@ -9,6 +9,13 @@ export const limits = {
   metadataDepth: 16,
   defaultPage: 20,
   maxPage: 100,
+  maxHistory: 5,
+  changeReason: 512,
+  maxEvidenceRefs: 8,
+  consolidationScan: 256,
+  semanticCoverageScan: 4_096,
+  maxProfileFields: 16,
+  profileString: 256,
 } as const;
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -40,10 +47,18 @@ function validJson(value: unknown, depth: number): value is Json {
 const userId = boundedString(limits.user).refine((value) => value === value.trim() && !/[\p{Cc}]/u.test(value)).meta({ "x-maxUtf8Bytes": limits.user });
 const text = boundedString(limits.text);
 const sourceReference = z.string().min(1).max(128).regex(/^[A-Za-z0-9._~-]+(?![\s\S])/);
+const evidenceRefs = z.array(sourceReference).max(limits.maxEvidenceRefs)
+  .refine((refs) => new Set(refs).size === refs.length).meta({
+    uniqueItems: true,
+    description: "Ordered, case-sensitive application reference IDs supporting this revision.",
+  });
+const attachedEvidence = evidenceRefs.min(1);
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ precision: 3 });
-const searchCreationCutoff = timestamp.length(24).refine((value) => !value.startsWith("0000")).meta({
+const creationCutoff = timestamp.length(24).refine((value) => !value.startsWith("0000")).meta({
   not: { pattern: "^0000" },
+});
+const searchCreationCutoff = creationCutoff.meta({
   description: "Inclusive creation-time lower bound in UTC, with exactly three fractional digits and a year from 0001 to 9999.",
 });
 const metadataString = z.string().regex(/^[^\u0000\uD800-\uDFFF]*(?![\s\S])/u);
@@ -61,34 +76,187 @@ const metadata = z.custom<JsonObject>(
 ).meta({ type: "object", additionalProperties: true, "x-maxCanonicalUtf8Bytes": limits.metadata, "x-maxDepth": limits.metadataDepth });
 
 export const errorCodes = [
-  "validation_error", "invalid_cursor", "unauthenticated", "not_found", "idempotency_conflict", "revision_conflict",
-  "payload_too_large", "unsupported_media_type", "internal_error", "unavailable",
+  "validation_error", "invalid_cursor", "unauthenticated", "not_found", "idempotency_conflict", "revision_conflict", "consolidation_conflict", "retention_conflict",
+  "payload_too_large", "unsupported_media_type", "internal_error", "unavailable", "semantic_unavailable", "semantic_scope_too_large",
 ] as const;
 export type ErrorCode = typeof errorCodes[number];
+
+const evidenceMatch = z.looseObject({
+  id: uuid, current_revision: uuid, live: z.boolean(), retained: z.boolean(),
+}).refine(({ live, retained }) => live || retained).meta({
+  description: "One memory referencing the evidence ID in its current revision, a retained revision, or both.",
+});
 
 const receiptFields = { id: uuid, created_at: timestamp };
 const memory = z.looseObject({
   ...receiptFields, user_id: userId, text, metadata, source_ref: sourceReference.optional(), revision: uuid.optional(), updated_at: timestamp,
+  evidence_refs: attachedEvidence.optional(),
 });
 
-const previousVersion = z.looseObject({ revision: uuid, text, metadata, updated_at: timestamp });
-const searchExplanation = z.strictObject({
-  mode: z.literal("lexical"), matched_on: z.literal("live_text"), source_filter_applied: z.boolean(),
+const previousVersion = z.looseObject({
+  revision: uuid, text, metadata, updated_at: timestamp, evidence_refs: attachedEvidence.optional(),
 });
+const changeReason = boundedString(limits.changeReason).meta({
+  description: "Caller-supplied reason for the edit that replaced this revision.",
+  "x-maxUtf8Bytes": limits.changeReason,
+});
+const consolidationLineage = z.looseObject({ id: uuid, revision: uuid });
+const historyVersion = previousVersion.extend({
+  change_reason: changeReason.optional(), consolidated_from: consolidationLineage.optional(),
+});
+const consolidationPair = { keep_id: uuid, remove_id: uuid };
+const distinctPair = ({ keep_id, remove_id }: { keep_id: string; remove_id: string }) =>
+  keep_id.toLowerCase() !== remove_id.toLowerCase();
+const retentionSelection = {
+  user_id: userId, created_through: creationCutoff.meta({
+    description: "Inclusive creation-time upper bound in UTC, with exactly three fractional digits and a year from 0001 to 9999.",
+  }), source_ref: sourceReference.optional(), metadata_equals: metadataEquals.optional(),
+};
+const consolidationDecision = z.enum(["approve", "reject"]);
+const sourceEvidence = { source_ref: sourceReference.optional(), evidence_refs: attachedEvidence.optional() };
+const revisionEvidence = z.looseObject({ id: uuid, revision: uuid, ...sourceEvidence });
+const profileKey = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+(?![\s\S])/);
+const profileValue = z.union([
+  metadataString.max(limits.profileString).refine((value) => encoder.encode(value).length <= limits.profileString)
+    .meta({ "x-maxUtf8Bytes": limits.profileString }),
+  z.number().refine((value) => !Number.isInteger(value) || Number.isSafeInteger(value)),
+  z.boolean(),
+]);
+const profileAttribute = z.looseObject({
+  key: profileKey,
+  value: profileValue,
+  evidence: revisionEvidence,
+});
+const consolidationReplacement = z.looseObject({ text, metadata, ...sourceEvidence });
+const sourceFilter = { source_filter_applied: z.boolean() };
+const searchSelectors = {
+  source_ref: sourceReference.optional(),
+  created_from: searchCreationCutoff.optional(),
+  metadata_equals: metadataEquals.optional(),
+};
+const coverageCount = z.number().int().min(0).max(limits.semanticCoverageScan);
+const coverageFields = {
+  scanned_count: coverageCount,
+  indexed_count: coverageCount.meta({ description: "Matching live records with a current projection for the configured model identity." }),
+  truncated: z.boolean().meta({ description: "True when older scoped live records were outside the scan." }),
+};
+const coverageIsBounded = ({ scanned_count, indexed_count, truncated }: {
+  scanned_count: number; indexed_count: number; truncated: boolean;
+}) => indexed_count <= scanned_count && (!truncated || scanned_count === limits.semanticCoverageScan);
+const searchMode = z.enum(["lexical", "semantic"]);
+const searchExplanation = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("lexical"), matched_on: z.literal("live_text"), ...sourceFilter }),
+  z.strictObject({ mode: z.literal("semantic"), matched_on: z.literal("live_embedding"), ...sourceFilter }),
+]);
 
 export const schemas = {
-  Add: z.strictObject({ user_id: userId, text, metadata: metadata.optional(), source_ref: sourceReference.optional() }),
-  Search: z.strictObject({
-    user_id: userId, query: boundedString(limits.query), limit: page.optional(), source_ref: sourceReference.optional(),
-    created_from: searchCreationCutoff.optional(), metadata_equals: metadataEquals.optional(), explain: z.boolean().optional(),
+  Add: z.strictObject({
+    user_id: userId, text, metadata: metadata.optional(), source_ref: sourceReference.optional(),
+    evidence_refs: attachedEvidence.optional(),
   }),
+  Search: z.strictObject({
+    user_id: userId, query: boundedString(limits.query), limit: page.optional(), ...searchSelectors,
+    explain: z.boolean().optional(),
+    mode: searchMode.optional(),
+  }),
+  SemanticIndexInput: z.strictObject({ user_id: userId, if_revision: uuid }),
+  SemanticIndexReceipt: z.looseObject({ id: uuid, revision: uuid }),
+  SemanticIndexCoverage: z.looseObject(coverageFields).refine(coverageIsBounded)
+    .meta({ description: "Embedding coverage of the newest scoped live records in one read." }),
+  FilteredSemanticIndexCoverageInput: z.strictObject({ user_id: userId, ...searchSelectors }),
+  FilteredSemanticIndexCoverage: z.looseObject({
+    ...coverageFields,
+    matching_count: coverageCount.meta({ description: "Scanned live records that match every supplied selector." }),
+  }).refine((value) => coverageIsBounded(value) &&
+    value.indexed_count <= value.matching_count && value.matching_count <= value.scanned_count,
+  ).meta({ description: "Embedding coverage for a selector within the newest scoped live window in one read." }),
   Patch: z.strictObject({
     text: text.optional(), metadata: metadata.optional(), if_revision: uuid.optional(), retain_previous: z.boolean().optional(),
-  }).refine((value) => (value.text !== undefined || value.metadata !== undefined) &&
-    (value.retain_previous !== true || value.if_revision !== undefined)).meta({
-    minProperties: 1, anyOf: [{ required: ["text"] }, { required: ["metadata"] }],
-    if: { properties: { retain_previous: { const: true } }, required: ["retain_previous"] },
-    then: { required: ["if_revision"] },
+    retain_history: z.boolean().optional(), change_reason: changeReason.optional(), evidence_refs: evidenceRefs.optional(),
+  }).refine((value) => (value.text !== undefined || value.metadata !== undefined || value.evidence_refs !== undefined) &&
+    ((value.retain_previous !== true && value.retain_history !== true && value.evidence_refs === undefined) ||
+      value.if_revision !== undefined) &&
+    (value.retain_history !== true || value.retain_previous !== false) &&
+    (value.change_reason === undefined || value.retain_history === true)).meta({
+    minProperties: 1, anyOf: [{ required: ["text"] }, { required: ["metadata"] }, { required: ["evidence_refs"] }],
+    allOf: [
+      { if: { required: ["evidence_refs"] }, then: { required: ["if_revision"] } },
+      { if: { properties: { retain_previous: { const: true } }, required: ["retain_previous"] }, then: { required: ["if_revision"] } },
+      { if: { properties: { retain_history: { const: true } }, required: ["retain_history"] },
+        then: { required: ["if_revision"], properties: { retain_previous: { const: true } } } },
+      { if: { required: ["change_reason"] },
+        then: { required: ["retain_history"], properties: { retain_history: { const: true } } } },
+    ],
+  }),
+  ConsolidationCandidates: z.looseObject({
+    groups: z.array(z.array(uuid).min(2).max(limits.consolidationScan).meta({ uniqueItems: true }))
+      .max(limits.consolidationScan / 2).meta({ description: "Non-singleton groups of exact text and metadata matches. IDs ascend within a group. Groups ascend by first ID." }),
+    scanned_count: z.number().int().min(0).max(limits.consolidationScan),
+    truncated: z.boolean().meta({ description: "True when older scoped live records were outside the scan." }),
+  }).refine(({ groups, scanned_count, truncated }) => {
+    const ids = groups.flat().map((id) => id.toLowerCase());
+    return ids.length <= scanned_count && new Set(ids).size === ids.length &&
+      (!truncated || scanned_count === limits.consolidationScan);
+  }).meta({ description: "Candidate IDs from one bounded read of live memories. Use pair preview for current revisions and eligibility." }),
+  ConsolidationPreviewInput: z.strictObject({ user_id: userId, ...consolidationPair })
+    .refine(distinctPair)
+    .meta({ description: "Two distinct live memory IDs in the supplied user scope. The keep ID identifies the proposed survivor." }),
+  ConsolidationPreview: z.looseObject({
+    keep: revisionEvidence, remove: revisionEvidence, replacement: consolidationReplacement,
+  }),
+  ConsolidationDecisionInput: z.strictObject({
+    user_id: userId, ...consolidationPair, keep_revision: uuid, remove_revision: uuid, decision: consolidationDecision,
+  }).refine(distinctPair).meta({ description: "Explicit terminal decision for an ordered pair of reviewed revisions in the user scope." }),
+  ConsolidationDecisionReceipt: z.looseObject({
+    ...consolidationPair, keep_revision: uuid, decision: consolidationDecision,
+  }).meta({ description: "Content-free outcome. The survivor revision is the new revision on approval, or the reviewed revision on rejection." }),
+  EvidenceLookupInput: z.strictObject({
+    user_id: userId,
+    evidence_ref: sourceReference.meta({ description: "One exact, case-sensitive application evidence ID." }),
+    limit: page.optional().meta({ description: "Number of live records to inspect per page, regardless of the number of matches." }),
+    cursor: cursor.optional(),
+  }),
+  EvidenceLookupPage: z.looseObject({
+    items: z.array(evidenceMatch).max(limits.maxPage),
+    next_cursor: cursor.nullable().meta({ description: "Continue with the same user and evidence ID, even if items is empty. Null ends the scan." }),
+  }),
+  RetentionPreviewInput: z.strictObject({
+    ...retentionSelection, limit: page.optional(),
+    cursor: cursor.nullable().optional().meta({
+      description: "Omit for a single batch, send null to start paging, or send the previous page's next_cursor.",
+    }),
+  }),
+  RetentionApplyInput: z.strictObject({
+    ...retentionSelection,
+    items: z.array(z.strictObject({ id: uuid, revision: uuid })).min(1).max(limits.maxPage)
+      .refine((items) => new Set(items.map(({ id }) => id.toLowerCase())).size === items.length)
+      .meta({ description: "Explicit reviewed ID and revision pairs. IDs must be distinct, ignoring case." }),
+  }),
+  RetentionApplyReceipt: z.looseObject({
+    deleted_ids: z.array(uuid).min(1).max(limits.maxPage)
+      .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length).meta({
+      uniqueItems: true, description: "Only the approved IDs, in ascending UUID order.",
+    }),
+  }),
+  RetentionPreview: z.looseObject({
+    items: z.array(z.looseObject({ ...receiptFields, revision: uuid })).max(limits.maxPage),
+    has_more: z.boolean().meta({ description: "True when additional matching live records are outside the returned batch." }),
+    next_cursor: cursor.nullable().optional().meta({
+      description: "Present for paged requests. Send this token with the same scope and selector, or stop when it is null.",
+    }),
+  }).refine(({ items, has_more, next_cursor }) =>
+    next_cursor === undefined || (has_more === (next_cursor !== null) && (!has_more || items.length > 0)),
+  ),
+  RefreshProfileInput: z.strictObject({
+    user_id: userId,
+    keys: z.array(profileKey).min(1).max(limits.maxProfileFields)
+      .refine((keys) => new Set(keys).size === keys.length)
+      .meta({ uniqueItems: true, description: "Case-sensitive keys inside metadata.profile, in desired response order." }),
+  }),
+  DerivedProfile: z.looseObject({
+    attributes: z.array(profileAttribute).max(limits.maxProfileFields)
+      .refine((attributes) => new Set(attributes.map(({ key }) => key)).size === attributes.length)
+      .meta({ description: "At most one supported value per requested key. Missing keys are omitted." }),
   }),
   ListQuery: z.strictObject({ user_id: userId, limit: page.optional(), cursor: cursor.optional() }),
   UserQuery: z.strictObject({ user_id: userId }),
@@ -99,6 +267,7 @@ export const schemas = {
   Receipt: z.looseObject(receiptFields),
   Memory: memory,
   PreviousResult: z.looseObject({ current_revision: uuid, previous: previousVersion.nullable() }),
+  RevisionHistoryResult: z.looseObject({ current_revision: uuid, items: z.array(historyVersion).max(limits.maxHistory) }),
   ListResult: z.looseObject({ items: z.array(memory).max(limits.maxPage), next_cursor: cursor.nullable() }),
   SearchExplanation: searchExplanation,
   SearchResult: z.looseObject({ items: z.array(memory).max(limits.maxPage), explanation: searchExplanation.optional() }),
@@ -111,11 +280,40 @@ export const schemas = {
   }),
 } as const;
 
+export type RevisionEvidence = Pick<z.infer<typeof revisionEvidence>, "id" | "revision" | "source_ref" | "evidence_refs">;
+export type ConsolidationRecord = RevisionEvidence;
+export type SemanticIndexCoverage = Pick<z.infer<typeof schemas.SemanticIndexCoverage>, "scanned_count" | "indexed_count" | "truncated">;
+export type FilteredSemanticIndexCoverage = SemanticIndexCoverage &
+  Pick<z.infer<typeof schemas.FilteredSemanticIndexCoverage>, "matching_count">;
+export type ConsolidationCandidates = Pick<z.infer<typeof schemas.ConsolidationCandidates>, "groups" | "scanned_count" | "truncated">;
+export type ConsolidationPreview = {
+  keep: ConsolidationRecord;
+  remove: ConsolidationRecord;
+  replacement: Pick<z.infer<typeof consolidationReplacement>, "text" | "metadata" | "source_ref" | "evidence_refs">;
+};
+export type ConsolidationDecisionInput = z.infer<typeof schemas.ConsolidationDecisionInput>;
+export type ConsolidationDecisionReceipt = Pick<z.infer<typeof schemas.ConsolidationDecisionReceipt>, "keep_id" | "remove_id" | "keep_revision" | "decision">;
+export type ConsolidationLineage = Pick<z.infer<typeof consolidationLineage>, "id" | "revision">;
 export type MetadataEquals = z.infer<typeof metadataEquals>;
+export type EvidenceMatch = Pick<z.infer<typeof evidenceMatch>, "id" | "current_revision" | "live" | "retained">;
+export type EvidenceLookupPage = { items: EvidenceMatch[]; next_cursor: string | null };
+export type RetentionApplyInput = z.infer<typeof schemas.RetentionApplyInput>;
+export type RetentionApplyReceipt = { deleted_ids: string[] };
+export type RetentionPreviewInput = z.infer<typeof schemas.RetentionPreviewInput>;
+export type RetentionCandidate = Receipt & { revision: string };
+export type RetentionPreview = Pick<z.infer<typeof schemas.RetentionPreview>, "has_more" | "next_cursor"> & { items: RetentionCandidate[] };
+export type ProfileAttribute = {
+  key: string;
+  value: z.infer<typeof profileValue>;
+  evidence: RevisionEvidence;
+};
+export type DerivedProfile = { attributes: ProfileAttribute[] };
 export type Add = z.infer<typeof schemas.Add>;
 export type Patch = z.infer<typeof schemas.Patch>;
 export type SearchExplanation = z.infer<typeof searchExplanation>;
 export type Receipt = Pick<z.infer<typeof schemas.Receipt>, "id" | "created_at">;
-export type Memory = Pick<z.infer<typeof schemas.Memory>, "id" | "created_at" | "updated_at" | "user_id" | "text" | "metadata" | "source_ref" | "revision">;
-export type PreviousVersion = Pick<z.infer<typeof previousVersion>, "revision" | "text" | "metadata" | "updated_at">;
+export type Memory = Pick<z.infer<typeof schemas.Memory>, "id" | "created_at" | "updated_at" | "user_id" | "text" | "metadata" | "source_ref" | "revision" | "evidence_refs">;
+export type PreviousVersion = Pick<z.infer<typeof previousVersion>, "revision" | "text" | "metadata" | "updated_at" | "evidence_refs">;
 export type PreviousResult = { current_revision: string; previous: PreviousVersion | null };
+export type HistoryVersion = PreviousVersion & { change_reason?: string; consolidated_from?: ConsolidationLineage };
+export type RevisionHistoryResult = { current_revision: string; items: HistoryVersion[] };

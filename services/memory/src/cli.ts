@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
+import { ollamaEmbedding } from "./embedding.js";
 import { createMemoryApp, databaseStatus, migrate } from "@lucidllm/memory-server";
 import { databaseUrl, readSettings } from "./config.js";
 
@@ -59,13 +60,14 @@ async function bind(server: Server, port: number, host: string) {
 
 async function serve() {
   const settings = readSettings(process.env);
+  const embedding = ollamaEmbedding(process.env);
   const database = pool(settings.connectionString);
   const shutdown = createShutdown(database, {
     log, fail: () => { process.exitCode = 1; }, hardExit: () => process.exit(1),
   });
   const app = createMemoryApp({
     pool: database, principals: [{ key: settings.apiKey, workspace: settings.workspace }],
-    cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log,
+    cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log, embedding,
   });
   const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
   const listening = await bind(server, settings.port, settings.host).then(() => true, () => false);

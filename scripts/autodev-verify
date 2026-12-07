@@ -30,6 +30,11 @@ elif [[ ${1:-} == mutation ]]; then
     printf 'Usage: bash scripts/autodev-verify mutation [all|typescript|python]\n' >&2
     exit 2
   fi
+elif [[ ${1:-} == rollback ]]; then
+  if [[ $# -gt 2 || ( $# -eq 2 && "$2" != campaign-seed ) ]]; then
+    printf 'Usage: bash scripts/autodev-verify rollback [campaign-seed]\n' >&2
+    exit 2
+  fi
 elif [[ $# -ne 1 ]]; then
   printf 'Usage: bash scripts/autodev-verify PHASE\n' >&2
   exit 2
@@ -66,6 +71,13 @@ if [[ "$phase" == changed || "$phase" == mutation || "$phase" == rollback ]]; th
 fi
 if [[ "$phase" == rollback ]]; then
   earlier_revision=9cf08dd536e08c1913afe16b90e1b0cae9140b9e
+  earlier_tree=
+  rollback_mode=--earlier-image-rollback
+  if [[ ${2:-} == campaign-seed ]]; then
+    earlier_revision=76b82fb5abeff53acb0bacc6e952f87cd98d39db
+    earlier_tree=e6ede5ddad745ce58cde9408b7ca15e4985a5e4a
+    rollback_mode=--campaign-seed-rollback
+  fi
   earlier_source="$workspace/earlier"
   mkdir "$earlier_source"
   run 'Use a checkout containing the pinned earlier commit and its history.' \
@@ -81,9 +93,11 @@ if [[ "$phase" == rollback ]]; then
       git archive --format=tar --output="$scratch/earlier.tar" "$earlier"
       [[ "$(git get-tar-commit-id < "$scratch/earlier.tar")" == "$earlier" ]]
       [[ "$(git get-tar-commit-id < "$scratch/candidate.tar")" == "$candidate" ]]
-      printf "Earlier source %s tree %s.\n" "$earlier" "$(git rev-parse "$earlier^{tree}")"
+      tree=$(git rev-parse "$earlier^{tree}")
+      [[ -z "$4" || "$tree" == "$4" ]]
+      printf "Earlier source %s tree %s.\n" "$earlier" "$tree"
       printf "Candidate source %s tree %s.\n" "$candidate" "$(git rev-parse "$candidate^{tree}")"
-    ' _ "$earlier_revision" "$comparison_base" "$workspace"
+    ' _ "$earlier_revision" "$comparison_base" "$workspace" "$earlier_tree"
   run 'Inspect the pinned earlier archive.' tar --extract --file "$workspace/earlier.tar" \
     --directory "$earlier_source" --no-same-owner --no-same-permissions
 fi
@@ -130,7 +144,7 @@ if [[ "$phase" == changed || "$phase" == mutation || "$phase" == rollback ]]; th
       ;;
     rollback)
       run 'Inspect the earlier image, isolated schema, and rollback checks.' \
-        node tests/integration/compose-release.mjs "$changed_socket" --earlier-image-rollback \
+        node tests/integration/compose-release.mjs "$changed_socket" "$rollback_mode" \
         "$earlier_source" "$earlier_revision" "$comparison_base"
       ;;
   esac

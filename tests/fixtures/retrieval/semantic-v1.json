@@ -1,0 +1,8 @@
+{
+  "query": "conditions for icy paths",
+  "query_vector": [1, 0, 0],
+  "target": { "text": "I prefer winter hikes on frozen trails.", "vector": [3, 0, 0] },
+  "tie": { "text": "I enjoy trekking on snow-packed routes.", "vector": [6, 0, 0] },
+  "distractor": { "text": "The spare garage key is blue.", "vector": [1, 2, 0] },
+  "edited": { "text": "The spare front door key is yellow.", "vector": [0, 1, 0] }
+}

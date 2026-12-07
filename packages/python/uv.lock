@@ -201,7 +201,7 @@ wheels = [
 
 [[package]]
 name = "lucidllm-memory"
-version = "0.1.0.dev14"
+version = "0.1.0.dev16"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

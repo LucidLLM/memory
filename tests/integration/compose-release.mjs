@@ -14,8 +14,9 @@ assert.ok(socket === "/var/run/docker.sock" || socket === `/run/user/${process.g
   "Use the local Docker Unix socket for disposable Compose projects.");
 const mode = process.argv[3];
 const verifyRollback = mode === "--verify-restore-rollback";
-const verifyEarlierImage = mode === "--earlier-image-rollback";
-assert.equal(process.argv.length, new Map([[undefined, 3], ["--verify-restore-rollback", 4], ["--earlier-image-rollback", 7]]).get(mode),
+const earlierSchemas = new Map([["--earlier-image-rollback", 1], ["--campaign-seed-rollback", 4]]);
+const earlierSchema = earlierSchemas.get(mode);
+assert.equal(process.argv.length, earlierSchema ? 7 : new Map([[undefined, 3], ["--verify-restore-rollback", 4]]).get(mode),
   "Supply a supported Compose fixture mode and its arguments.");
 const random = () => randomBytes(32).toString("hex");
 const baseName = "lucid-phase1d-" + randomBytes(10).toString("hex");
@@ -54,7 +55,7 @@ const fixtures = {
   deleted: "restoredeleted", activeKey: "fixture-replay-active", deletedKey: "fixture-replay-deleted",
   activeBefore: "beforeactive", activeRef: "Compose.Active-01", deletedRef: "Compose.Deleted-02",
 };
-const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql"];
+const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql"];
 const ledgerChecksums = migrationFiles.map((file) =>
   createHash("sha256").update(readFileSync(`packages/server/migrations/${file}`)).digest("hex"));
 const endpoint = "/v1/memories";
@@ -162,6 +163,16 @@ function assertRuntimePrivileges(project) {
       AND NOT has_table_privilege('memory_runtime', 'lucid_memory.schema_migrations', 'INSERT,UPDATE,DELETE,TRUNCATE')
       AND NOT has_table_privilege('memory_runtime', 'lucid_memory.memories', 'DELETE,TRUNCATE')
       AND NOT has_table_privilege('memory_runtime', 'lucid_memory.add_receipts', 'UPDATE,DELETE,TRUNCATE')
+      AND CASE WHEN to_regclass('lucid_memory.consolidation_decisions') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.consolidation_decisions', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.consolidation_decisions', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.consolidation_decisions', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.retention_batches') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.retention_batches', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.retention_batches', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.retention_batches', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
       AND NOT pg_has_role('memory_runtime', 'memory_migrator', 'MEMBER');
   `);
   assert.equal(checks, "t", "Runtime cannot create objects or remove retained state.");
@@ -229,11 +240,145 @@ async function verifyPostgresDiagnostics(project, url) {
 
 const scrubbedTombstone = `deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL
   AND search_vector IS NULL AND source_ref IS NULL AND edit_revision IS NULL
-  AND previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL AND previous_updated_at IS NULL`;
+  AND previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL AND previous_updated_at IS NULL
+  AND older_versions IS NULL AND previous_change_reason IS NULL`;
+
+const retentionRestoreUser = "fixture-post-backup-retention";
+const retentionRestoreSearch = "retentionrestorefixture";
+const reviewedPair = ({ id, revision }) => ({ id, revision });
+const memoryIds = (records) => records.map(({ id }) => id).sort();
+
+async function prepareRetentionRestore(client) {
+  const userId = retentionRestoreUser;
+  const sourceRef = "Compose.RetentionRestore";
+  const eligible = "temporary:eligible";
+  const evidenceRefs = ["Fixture.RetentionRestoreEvidence"];
+  const records = [];
+  for (const name of ["first", "second", "held"]) {
+    const shouldHold = name === "held";
+    const input = { userId, sourceRef, evidenceRefs, text: retentionRestoreSearch,
+      metadata: { policy: shouldHold ? "temporary:held" : eligible } };
+    const options = { idempotencyKey: "fixture-retention-restore-" + name };
+    const receipt = await client.add(input, options);
+    const target = { userId, id: receipt.id };
+    const initial = await client.get(target);
+    const archived = shouldHold ? initial : await client.update({ ...target,
+      patch: { ifRevision: initial.revision, evidenceRefs, text: retentionRestoreSearch + " archived", retainHistory: true },
+    });
+    const history = await client.history(target);
+    assert.equal(history.items.length, shouldHold ? 0 : 1);
+    records.push({ input, options, receipt, target, archived, history });
+  }
+  const [first, second, held] = records;
+  const selector = { userId, sourceRef, createdThrough: held.receipt.createdAt,
+    metadataEquals: { key: "policy", value: eligible } };
+  const preview = await client.previewRetention(selector);
+  assert.equal(preview.hasMore, false);
+  assert.deepEqual(memoryIds(preview.items), memoryIds([first.archived, second.archived]));
+  return { client, first, second, held, selector };
+}
+
+async function confirmRetentionAfterBackup({ client, first, second, selector }) {
+  const changed = await client.update({ ...first.target,
+    patch: { ifRevision: first.archived.revision, text: retentionRestoreSearch + " corrected",
+      evidenceRefs: first.input.evidenceRefs, retainHistory: true },
+  });
+  assert.notEqual(changed.revision, first.archived.revision);
+  const reviewed = await client.previewRetention(selector);
+  const expected = [changed, second.archived].map(reviewedPair).sort((a, b) => a.id.localeCompare(b.id));
+  const items = reviewed.items.map(reviewedPair).sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(items, expected);
+  const approval = { ...selector, items };
+  const receipt = await client.applyRetention(approval);
+  assert.deepEqual(receipt, { deletedIds: memoryIds([changed, second.archived]) });
+  return { approval, receipt };
+}
+
+async function reconcileRetentionRestore(restoredClient, { client: sourceClient, first, second, held }, { approval, receipt }) {
+  assert.deepEqual(await sourceClient.applyRetention(approval), receipt, "The source replays its committed batch.");
+  await assert.rejects(restoredClient.applyRetention(approval), { status: 409, code: "revision_conflict" });
+  for (const record of [first, second, held]) {
+    assert.deepEqual(await restoredClient.get(record.target), record.archived, "The stale batch leaves every archived record intact.");
+    assert.deepEqual(await restoredClient.history(record.target), record.history);
+  }
+
+  const confirmed = new Map([first, second].map(({ target }) => [target.id, target]));
+  for (const id of receipt.deletedIds) {
+    const target = confirmed.get(id);
+    assert.ok(target, "Reconcile an ID from the confirmed batch in its original scope.");
+    await restoredClient.delete(target);
+  }
+  const absent = { status: 404, code: "not_found" };
+  await assert.rejects(restoredClient.applyRetention(approval), absent, "Scoped deletes leave no batch receipt on the restored database.");
+  for (const client of [sourceClient, restoredClient]) {
+    for (const record of [first, second]) {
+      assert.deepEqual(await client.add(record.input, record.options), record.receipt);
+      await assert.rejects(client.get(record.target), absent);
+      await assert.rejects(client.history(record.target), absent);
+    }
+    assert.deepEqual(await client.get(held.target), held.archived);
+    assert.deepEqual(memoryIds((await client.list({ userId: retentionRestoreUser })).items), [held.target.id]);
+    assert.deepEqual(memoryIds((await client.search({ userId: retentionRestoreUser, query: retentionRestoreSearch })).items),
+      [held.target.id]);
+  }
+  report("source retention replay, atomic stale rejection on restore, and scoped reconciliation preserved the held record and original create receipts");
+}
+
+async function prepareProfileRestore(client) {
+  const userId = "fixture-post-backup-profile";
+  const addContributor = async (name, profile) => {
+    const sourceRef = "Compose.ProfileRestore-" + name;
+    const { id } = await client.add({ userId, sourceRef, text: "Synthetic profile restore contributor" });
+    const target = { userId, id };
+    const evidenceRefs = ["Fixture.ProfileRestore-" + name];
+    const current = await client.update({ ...target, patch: {
+      ifRevision: id, metadata: { profile }, evidenceRefs, retainHistory: true,
+    } });
+    const { revision } = current;
+    assert.notEqual(revision, id);
+    return { target, current, evidence: { id, revision, sourceRef, evidenceRefs } };
+  };
+
+  const fallback = await addContributor("fallback", { format: "brief" });
+  // The service orders by update time at millisecond precision.
+  await pause(5);
+  const winner = await addContributor("winner", { format: "detailed", digest: true });
+  assert.ok(winner.current.updatedAt > fallback.current.updatedAt);
+  const request = { userId, keys: ["format", "digest"] };
+  const cachedProfile = await client.refreshProfile(request);
+  assert.deepEqual(cachedProfile, { attributes: [
+    { key: "format", value: "detailed", evidence: winner.evidence },
+    { key: "digest", value: true, evidence: winner.evidence },
+  ] });
+  const expected = { attributes: [{ key: "format", value: "brief", evidence: fallback.evidence }] };
+  return { request, winner, fallback, cachedProfile, expected };
+}
+
+async function reconcileProfileRestore(client, { request, winner, fallback, cachedProfile, expected }) {
+  const session = { acceptingTraffic: false, profile: cachedProfile };
+  const readSessionProfile = () => session.acceptingTraffic ? session.profile : undefined;
+
+  assert.deepEqual(await client.refreshProfile(request), cachedProfile, "The archive restores the deleted profile contributor.");
+  assert.deepEqual(await client.get(winner.target), winner.current);
+  assert.equal(readSessionProfile(), undefined);
+  await client.delete(winner.target);
+  await assert.rejects(client.get(winner.target), { status: 404, code: "not_found" });
+  await assert.rejects(client.history(winner.target), { status: 404, code: "not_found" });
+  assert.deepEqual(session.profile, cachedProfile, "The application's cached projection needs an explicit refresh.");
+  assert.equal(readSessionProfile(), undefined);
+
+  const refreshed = await client.refreshProfile(request);
+  assert.deepEqual(refreshed, expected, "Reconciliation reveals the fallback and omits the unsupported key.");
+  assert.deepEqual(await client.get(fallback.target), fallback.current);
+  session.profile = refreshed;
+  session.acceptingTraffic = true;
+  assert.deepEqual(readSessionProfile(), expected, "The reopened session uses only the refreshed attributes and evidence.");
+  report("profile refresh after scoped restore reconciliation replaced the cached projection with current fallback evidence before session traffic");
+}
 
 function assertDatabaseState(project, records) {
   assert.equal(sql(project, `
-    SELECT array_agg(version ORDER BY version) = ARRAY[1,2,3,4] AND
+    SELECT array_agg(version ORDER BY version) = ARRAY[${migrationFiles.map((_, index) => index + 1).join(",")}] AND
       array_agg(checksum ORDER BY version) = ARRAY['${ledgerChecksums.join("','")}']
       FROM lucid_memory.schema_migrations;
     SELECT count(*) = 1 FROM lucid_memory.memories
@@ -361,16 +506,20 @@ const v1Projection = ({ id, user_id, text, metadata, created_at, updated_at }) =
 
 async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
   const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-  const earlierChecksum = sha256(readFileSync(join(earlierDirectory, "packages/server/migrations/001_memory.sql")));
-  assert.equal(earlierChecksum, ledgerChecksums[0], "The old and new first migration bytes differ.");
+  const originalMigrations = migrationFiles.slice(0, earlierSchema);
+  const earlierChecksums = originalMigrations.map((file) =>
+    sha256(readFileSync(join(earlierDirectory, "packages/server/migrations", file))));
+  assert.deepEqual(earlierChecksums, ledgerChecksums.slice(0, earlierSchema), "Earlier migration bytes must be unchanged.");
   owned.add(baseName);
   owned.add(restored);
   const earlierImage = buildRevision(earlierDirectory, earlier);
-  const imageChecksum = docker(["run", "--rm", "--network=none", "--entrypoint=sh", earlierImage, "-ec",
-    'set -- packages/server/dist/migrations/*.sql; test "$#" -eq 1; test "$1" = packages/server/dist/migrations/001_memory.sql; sha256sum "$1"']);
-  assert.equal(imageChecksum.split(" ")[0], earlierChecksum, "Earlier image must contain only the archived revision-1 migration.");
+  const imageChecksums = docker(["run", "--rm", "--network=none", "--entrypoint=sh", earlierImage, "-ec",
+    "sha256sum packages/server/dist/migrations/*.sql"]).split("\n");
+  assert.deepEqual(imageChecksums, originalMigrations.map((file, index) =>
+    `${earlierChecksums[index]}  packages/server/dist/migrations/${file}`),
+  "Earlier image must contain exactly its archived migrations.");
   docker(["image", "tag", earlierImage, image(restored)]);
-  report(`archived earlier source ${earlier} built image ${earlierImage} with only revision 1 checksum ${earlierChecksum}`);
+  report(`archived earlier source ${earlier} built image ${earlierImage} with ${earlierSchema} verified migrations`);
 
   const postgres = startDatabase(baseName);
   const earlierDatabase = databaseIdentity(baseName);
@@ -382,9 +531,9 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
   const ledger = (project) => sql(project, "SELECT version, checksum, applied_at FROM lucid_memory.schema_migrations ORDER BY version;").split("\n");
   const versions = (rows) => rows.map((row) => row.split("|").slice(0, 2).join("|"));
   const originalLedger = ledger(baseName);
-  assert.deepEqual(versions(originalLedger), [`1|${earlierChecksum}`]);
+  assert.deepEqual(versions(originalLedger), earlierChecksums.map((checksum, index) => `${index + 1}|${checksum}`));
 
-  const legacyAdd = (url, replay, text) => request(url, endpoint, 201, {
+  const legacyAdd = earlierSchema === 4 ? add : (url, replay, text) => request(url, endpoint, 201, {
     method: "POST", replay, body: { user_id: fixtures.user, text, metadata: { earlier: true } },
   });
   const active = await legacyAdd(oldUrl, fixtures.activeKey, fixtures.activeBefore);
@@ -393,18 +542,52 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
     assert.match(receipt.id, /^[a-f0-9-]{36}$/);
     assert.deepEqual(Object.keys(receipt).sort(), ["created_at", "id"]);
   }
-  const edited = v1Projection(await request(oldUrl, byId(active.id), 200, {
-    method: "PATCH", body: { text: fixtures.active, metadata: { updated: true } },
-  }));
+  const editMetadata = earlierSchema === 4 ? { fixture: true, "Restored.Label": "" } : { updated: true };
+  const editLegacy = (id, text) => request(oldUrl, byId(id), 200, {
+    method: "PATCH", body: { text, metadata: editMetadata,
+      ...(earlierSchema === 4 ? { if_revision: id, retain_previous: true } : {}) },
+  });
+  const previous = earlierSchema === 4 ? await request(oldUrl, byId(active.id), 200) : undefined;
+  const edited = await editLegacy(active.id, fixtures.active);
+  const records = previous ? { active, deleted, revision: edited.revision, previous: {
+    revision: previous.revision, text: previous.text, metadata: previous.metadata, updated_at: previous.updated_at,
+  } } : undefined;
+  if (records) {
+    assert.notEqual(records.revision, records.previous.revision);
+    const editedDeleted = await editLegacy(deleted.id, "retained before the fixture deletion");
+    assert.notEqual(editedDeleted.revision, deleted.id);
+    const deletedHistory = await request(oldUrl, `${endpoint}/${deleted.id}/previous?user_id=${fixtures.user}`, 200);
+    assert.equal(deletedHistory.previous?.revision, deleted.id);
+  }
   assert.ok(edited.id === active.id && edited.created_at === active.created_at && edited.user_id === fixtures.user &&
-    edited.text === fixtures.active && isDeepStrictEqual(edited.metadata, { updated: true }),
-  "The older unguarded edit must preserve identity and write its requested text and metadata.");
+    edited.text === fixtures.active && isDeepStrictEqual(edited.metadata, editMetadata),
+  "The earlier edit must preserve identity and write its requested text and metadata.");
   await request(oldUrl, byId(deleted.id), 204, { method: "DELETE" });
 
-  async function checkLegacyState(project, url, revision) {
+  const receiptDigest = (project) => sql(project, `
+    SELECT encode(sha256(convert_to(string_agg(row_to_json(r)::text, '|' ORDER BY memory_id), 'UTF8')), 'hex')
+    FROM lucid_memory.add_receipts r
+    WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}'
+      AND idempotency_key IN ('${fixtures.activeKey}', '${fixtures.deletedKey}');
+  `);
+  const originalReceipts = receiptDigest(baseName);
+  assert.match(originalReceipts, /^[a-f0-9]{64}$/);
+
+  async function checkLegacyState(project, url, schema) {
     const live = await request(url, byId(active.id), 200);
-    assert.ok(isDeepStrictEqual(v1Projection(live), edited), "Live ID, timestamps, scope or edited content changed.");
-    assert.equal(live.revision, revision === 1 ? undefined : active.id, "Unexpected revision for the historical row.");
+    assert.ok(isDeepStrictEqual(v1Projection(live), v1Projection(edited)), "Live ID, timestamps, scope or edited content changed.");
+    assert.equal(live.revision, schema === 1 ? undefined : (records?.revision ?? active.id),
+      "Unexpected revision for the historical row.");
+    if (records) {
+      await assertLiveState(url, records);
+      if (schema > earlierSchema) {
+        await assertDatabaseState(project, records);
+        const historyPath = (id) => `${endpoint}/${id}/history?user_id=${fixtures.user}`;
+        assert.deepEqual(await request(url, historyPath(active.id), 200),
+          { current_revision: records.revision, items: [records.previous] });
+        await request(url, historyPath(deleted.id), 404);
+      }
+    }
     await request(url, byId(active.id, fixtures.otherUser), 404);
     assert.ok(isDeepStrictEqual(await legacyAdd(url, fixtures.activeKey, fixtures.activeBefore), active),
       "Active legacy replay must return the original content-free receipt.");
@@ -419,7 +602,10 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
     assert.equal(sql(project, `
       SELECT count(*) = 1 FROM lucid_memory.memories
       WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}' AND id = '${deleted.id}'
-        AND deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND search_vector IS NULL;
+        AND deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND search_vector IS NULL
+        ${schema >= 4 ? `AND source_ref IS NULL AND edit_revision IS NULL
+          AND previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL
+          AND previous_updated_at IS NULL` : ""};
       SELECT count(*) = 2 FROM lucid_memory.memories
       WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}';
       SELECT count(*) = 2 AND bool_and(
@@ -428,16 +614,17 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
       ) FROM lucid_memory.add_receipts
       WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}';
     `), "t\nt\nt", "Historical deletion, memory count or receipt linkage changed.");
+    assert.equal(receiptDigest(project), originalReceipts, "The stored legacy receipts and fingerprints must remain identical.");
   }
 
-  await checkLegacyState(baseName, oldUrl, 1);
+  await checkLegacyState(baseName, oldUrl, earlierSchema);
   compose(baseName, ["stop", "service"], { show: true });
   const dump = compose(baseName, dumpArgs, { binary: true, show: true });
   assert.equal(dump.subarray(0, 5).toString(), "PGDMP");
   const backup = join(scratch, "earlier.dump");
   writeFileSync(backup, dump, { mode: 0o600 });
   const digest = sha256(dump);
-  report(`earlier service wrote and edited fixture records on PostgreSQL ${postgres} and took a schema-1 archive with checksum ${digest}`);
+  report(`earlier service wrote and edited fixture records on PostgreSQL ${postgres} and took a schema-${earlierSchema} archive with checksum ${digest}`);
 
   const currentImage = buildRevision(".", candidate);
   assert.notEqual(currentImage, earlierImage, "Earlier and current image IDs must differ.");
@@ -448,16 +635,17 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
   assert.equal(databaseIdentity(baseName), earlierDatabase, "Candidate must upgrade the same original database.");
   const upgradedLedger = ledger(baseName);
   assert.deepEqual(versions(upgradedLedger), ledgerChecksums.map((checksum, index) => `${index + 1}|${checksum}`));
-  assert.equal(upgradedLedger[0], originalLedger[0]);
+  assert.deepEqual(upgradedLedger.slice(0, earlierSchema), originalLedger);
   const upgradedUrl = startRevision(baseName, currentImage);
-  await checkLegacyState(baseName, upgradedUrl, 4);
+  await checkLegacyState(baseName, upgradedUrl, migrationFiles.length);
+  const upgradedRecord = await request(upgradedUrl, byId(active.id), 200);
   const override = join(scratch, "earlier-migrate.yaml");
   writeFileSync(override, `services:\n  migrate:\n    image: ${image(restored)}\n`, { mode: 0o600 });
   assertMigrationResult(baseName, "status", "incompatible", 1, ["--file", "compose.yaml", "--file", override]);
   const postBackup = await legacyAdd(upgradedUrl, "after-backup-key", "afterbackupfixture");
   assert.match(postBackup.id, /^[a-f0-9-]{36}$/);
   await request(upgradedUrl, byId(postBackup.id), 200);
-  report(`candidate image ${currentImage} upgraded the original to schema 4 and the earlier binary refused the upgraded ledger`);
+  report(`candidate image ${currentImage} upgraded the original to schema ${migrationFiles.length} and the earlier binary refused the upgraded ledger`);
 
   const restoreStarted = Date.now();
   assert.equal(docker(["image", "inspect", "--format", "{{.Id}}", image(restored)]), earlierImage,
@@ -467,7 +655,7 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
   applySqlFile(restored, "bootstrap.sql");
   assert.equal(sql(restored, "SELECT to_regnamespace('lucid_memory') IS NULL;"), "t");
   const input = readFileSync(backup);
-  assert.equal(sha256(input), digest, "Rollback requires the original verified schema-1 archive.");
+  assert.equal(sha256(input), digest, "Rollback requires the original verified pre-upgrade archive.");
   compose(restored, restoreArgs, { input, show: true, checkRestore: assertRestoreSuccess });
   applySqlFile(restored, "grant-runtime.sql");
   assertRuntimePrivileges(restored);
@@ -476,15 +664,15 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
   assert.notEqual(rolledBackUrl, upgradedUrl);
   assert.ok(serviceKeys.get(rolledBackUrl) !== serviceKeys.get(upgradedUrl), "Rollback and upgrade credentials must differ.");
   await request(rolledBackUrl, byId(active.id), 401, { userKey: serviceKeys.get(upgradedUrl) });
-  await checkLegacyState(restored, rolledBackUrl, 1);
+  await checkLegacyState(restored, rolledBackUrl, earlierSchema);
   await request(rolledBackUrl, byId(postBackup.id), 404);
   assert.deepEqual((await search(rolledBackUrl, "afterbackupfixture")).items.map(({ id }) => id), []);
   assert.deepEqual((await search(upgradedUrl, "afterbackupfixture")).items.map(({ id }) => id), [postBackup.id]);
   assert.deepEqual(ledger(baseName), upgradedLedger);
-  assert.ok(isDeepStrictEqual(v1Projection(await request(upgradedUrl, byId(active.id), 200)), edited),
+  assert.ok(isDeepStrictEqual(await request(upgradedUrl, byId(active.id), 200), upgradedRecord),
     "Restoring the earlier database must preserve the upgraded source record.");
   await request(upgradedUrl, "/ready", 200);
-  report(`earlier image ${earlierImage} restored schema 1 in ${((Date.now() - restoreStarted) / 1000).toFixed(1)} seconds and the post-backup record remained only on the upgrade`);
+  report(`earlier image ${earlierImage} restored schema ${earlierSchema} in ${((Date.now() - restoreStarted) / 1000).toFixed(1)} seconds and the post-backup record remained only on the upgrade`);
 }
 
 async function verifyRelease() {
@@ -631,6 +819,12 @@ async function verifyRelease() {
   const archivedHistory = await request(url, deletionHistory, 200);
   assert.equal(archivedHistory.previous?.revision, beforeDeletionEdit.revision);
 
+  // Earlier-image rollback runs from an archived source tree without built SDKs.
+  const { createMemoryClient } = await import("@lucidllm/memory");
+  const clientFor = (baseUrl) => createMemoryClient({ baseUrl, apiKey: serviceKeys.get(baseUrl) });
+  const sourceClient = clientFor(url);
+  const retention = await prepareRetentionRestore(sourceClient);
+  const profile = await prepareProfileRestore(sourceClient);
   const backup = join(scratch, "memory.dump");
   const dump = compose(baseName, dumpArgs, { binary: true, show: true });
   assert.equal(dump.subarray(0, 5).toString(), "PGDMP");
@@ -638,6 +832,10 @@ async function verifyRelease() {
   const digest = createHash("sha256").update(dump).digest("hex");
   await request(url, deletionPath, 204, { method: "DELETE" });
   await request(url, deletionPath, 404);
+  const confirmedRetention = await confirmRetentionAfterBackup(retention);
+  await sourceClient.delete(profile.winner.target);
+  await assert.rejects(sourceClient.get(profile.winner.target), { status: 404, code: "not_found" });
+  assert.deepEqual(await sourceClient.refreshProfile(profile.request), profile.expected);
   const restoreStarted = Date.now();
   owned.add(restored);
   docker(["image", "tag", image(baseName), image(restored)]);
@@ -689,6 +887,9 @@ async function verifyRelease() {
   }
   report("post-backup deletion was reapplied to the isolated restore and its original receipt replay did not recreate the record");
 
+  const restoredClient = clientFor(restoreUrl);
+  await reconcileRetentionRestore(restoredClient, retention, confirmedRetention);
+  await reconcileProfileRestore(restoredClient, profile);
   await assertLiveState(restoreUrl, records);
   assertDatabaseState(restored, records);
   await assertLiveState(url, records);
@@ -717,7 +918,7 @@ async function verifyRelease() {
 let primary;
 try {
   for (const project of [baseName, restored]) preflight(project);
-  if (verifyEarlierImage) await runEarlierImageRollback(...process.argv.slice(4));
+  if (earlierSchema) await runEarlierImageRollback(...process.argv.slice(4));
   else await verifyRelease();
 } catch (error) {
   primary = error;
@@ -741,4 +942,4 @@ try {
   }, primary);
 }
 
-if (verifyEarlierImage) console.log("Earlier-image rollback verified and both owned projects cleaned.");
+if (earlierSchema) console.log("Earlier-image rollback verified and both owned projects cleaned.");

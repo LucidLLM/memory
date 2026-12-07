@@ -1,6 +1,6 @@
 {
   "name": "@lucidllm/memory-core",
-  "version": "0.1.0-dev.14",
+  "version": "0.1.0-dev.16",
   "description": "Canonical data rules for LucidLLM Memory.",
   "license": "Apache-2.0",
   "type": "module",
@@ -21,7 +21,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidllm/memory-contracts": "0.1.0-dev.14"
+    "@lucidllm/memory-contracts": "0.1.0-dev.16"
   },
   "repository": {
     "type": "git",

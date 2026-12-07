@@ -430,11 +430,12 @@ test("BFF rotates and expires opaque sessions, validates ingress, and safely map
     metadata: { hidden: "synthetic private metadata" }, source_ref: "Fixture.ForeignSource", created_at: date, updated_at: date,
   };
   const nextCursor = "synthetic-private-upstream-cursor";
-  const sourced = { text: "Synthetic sourced create", source_ref: "Fixture.CreateSource" };
+  const sourced = { text: "Synthetic sourced create", source_ref: "Fixture.CreateSource",
+    evidence_refs: ["Fixture.Create-Evidence-1", "Fixture.Create-Evidence-2"] };
   const sourcedId = "d760cc9f-efab-4a32-8d05-458c94df1c53";
   const sourcedKey = "fixture-1c-source";
   const privateListData = [own.text, foreign.id, foreign.user_id, foreign.text, foreign.metadata.hidden,
-    foreign.source_ref, nextCursor, sourced.text, sourced.source_ref];
+    foreign.source_ref, nextCursor, sourced.text, sourced.source_ref, ...sourced.evidence_refs];
   const raw = (status, payload) => new Response(payload === undefined ? null : JSON.stringify(payload), { status, headers: {
     "X-Request-Id": id, "Content-Type": "application/json",
   } });
@@ -953,6 +954,23 @@ test("BFF rejects invalid ingress without upstream calls and forwards exact scop
   assert.ok(privateValues.every((value) => !traces.includes(value)), "Ingress logs omit credentials and payload values");
 });
 
+test("BFF reports evidence lookup unavailable for a custom client without the method", async (t) => {
+  const key = "synthetic-evidence-host-key";
+  const { lookupEvidence: _lookupEvidence, ...client } = createMemoryClient({
+    baseUrl: "http://127.0.0.1:8787", apiKey: key,
+    fetch: async () => assert.fail("The host should resolve client capability locally."),
+  });
+  const request = await serveDemo(t, { client }, key);
+  const created = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  assert.equal(created.status, 200);
+  const response = await request(memory + "/evidence/lookup", {
+    method: "POST", from: origin, token: created.cookie.split(";")[0], csrf: created.data.session.csrf,
+    body: { evidence_ref: "Fixture.Revoked" },
+  });
+  assert.equal(response.status, 503);
+  assert.equal(response.data.error.code, "unavailable");
+});
+
 test("BFF scopes record and predecessor reads and forwards the exact revision on an explicit edit retry", async (t) => {
   const key = "synthetic-record-service-key";
   const upstream = "http://127.0.0.1:8787";
@@ -973,6 +991,7 @@ test("BFF scopes record and predecessor reads and forwards the exact revision on
   const recordPath = memory + "/" + id;
   const recordTemplate = memory + "/{id}";
   const historyPath = recordPath + "/previous";
+  const extendedPath = recordPath + "/history";
   const staged = [];
   const sent = [];
   const logged = [];
@@ -1026,7 +1045,7 @@ test("BFF scopes record and predecessor reads and forwards the exact revision on
     }) && Number.isInteger(entry.duration_ms) && entry.duration_ms >= 0, "the log contains only bounded correlation fields");
   }
 
-  for (const path of [recordPath, historyPath]) {
+  for (const path of [recordPath, historyPath, extendedPath]) {
     const wrongScope = await request(path + "?user_id=demo-riley", { token });
     assert.equal(wrongScope.status, 403);
     assert.equal(wrongScope.data.error.code, "scope_mismatch");
@@ -1067,6 +1086,23 @@ test("BFF scopes record and predecessor reads and forwards the exact revision on
   assert.equal(edited.status, 200);
   assert.deepEqual(edited.data, saved);
 
+  const extended = { current_revision: savedRevision, items: [
+    { ...predecessor, revision: reviewedRevision, change_reason: "Reviewed the synthetic source.",
+      evidence_refs: ["Fixture.Earlier-1"] },
+    { ...predecessor, consolidated_from: { id: missingRequest, revision: conflictRequest } },
+  ] };
+  const versions = await exchange(extendedPath, response(200, extended));
+  assert.equal(versions.status, 200);
+  assert.deepEqual(versions.data, extended);
+  assertLog(versions, "GET", recordTemplate + "/history");
+  const evidenced = { ...saved, evidence_refs: ["Fixture.Corrected-1", "Fixture.Corrected-2"] };
+  const extendedEdit = await exchange(recordPath, response(200, evidenced), "PATCH", {
+    text: draft, if_revision: reviewedRevision, retain_history: true, change_reason: "Reviewed the synthetic source.",
+    evidence_refs: evidenced.evidence_refs,
+  });
+  assert.equal(extendedEdit.status, 200);
+  assert.deepEqual(extendedEdit.data, evidenced);
+
   const metadataOnly = { ...saved, revision: "d6d82d10-c9c7-4684-868d-57fb6a320de3", metadata: { chosen: "synthetic metadata-only update" } };
   const metadataEdited = await exchange(recordPath, response(200, metadataOnly), "PATCH",
     { metadata: metadataOnly.metadata, retain_previous: false });
@@ -1079,6 +1115,16 @@ test("BFF scopes record and predecessor reads and forwards the exact revision on
   const missing = await exchange(historyPath, error(404, "not_found", missingRequest));
   assertError(missing, 404, "not_found", "This record is unavailable in the current scope.", missingRequest);
   assertLog(missing, "GET", recordTemplate + "/previous");
+  const originalHistory = client.history;
+  try {
+    client.history = undefined;
+    const calls = sent.length;
+    const unavailable = await request(extendedPath, { token });
+    assertError(unavailable, 503, "unavailable", "The Memory service is unavailable.");
+    assert.equal(sent.length, calls);
+  } finally {
+    client.history = originalHistory;
+  }
   assert.equal(staged.length, 0);
   const refused = wrongOwner.text + malformed.text + conflict.text + missing.text;
   const traces = JSON.stringify(logged);
@@ -1088,4 +1134,274 @@ test("BFF scopes record and predecessor reads and forwards the exact revision on
     metadataOnly.revision, metadataOnly.metadata.chosen];
   assert.ok(privateValues.every((value) => !refused.includes(value) && !traces.includes(value)),
     "errors and logs omit credentials, record identity, revision tokens and content");
+});
+
+for (const mode of ["preview", "decision"]) test("demo proxy uses its session scope and CSRF for consolidation " + mode, async (t) => {
+  const key = "synthetic-consolidation-bearer";
+  const removeId = "b4cbb2a0-61d3-4b22-80d3-84e626d58fea";
+  const path = memory + "/consolidation/" + mode;
+  const route = "/v1/memories/consolidation/" + mode;
+  const pair = { keep_id: id, remove_id: removeId };
+  const decision = mode === "decision";
+  const body = decision ? { ...pair, keep_revision: id, remove_revision: removeId, decision: "approve" } : pair;
+  const receipt = { ...pair, keep_revision: removeId, decision: "approve" };
+  const preview = {
+    keep: { id, revision: id, evidence_refs: ["Fixture.First"] },
+    remove: { id: removeId, revision: removeId, source_ref: "Fixture.Source" },
+    replacement: { text: "Synthetic duplicates", metadata: {}, source_ref: "Fixture.Source", evidence_refs: ["Fixture.First"] },
+  };
+  let count = 0;
+  let rejection;
+  const client = createMemoryClient({ baseUrl: "https://upstream.test", apiKey: key, fetch: async (url, init) => {
+    count += 1;
+    assert.equal(String(url), "https://upstream.test" + route);
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers.get("authorization"), "Bearer " + key);
+    assert.equal(init.headers.has("x-memory-csrf"), false);
+    assert.deepEqual(JSON.parse(init.body), { ...body, user_id: actor });
+    return new Response(JSON.stringify(rejection ? { error: {
+      code: "consolidation_conflict", message: "Synthetic conflict", request_id: id,
+    } } : decision ? receipt : preview), { status: rejection ? 409 : 200, headers: {
+      "content-type": "application/json", "x-request-id": id,
+    } });
+  } });
+  const call = await serveDemo(t, { client }, key);
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  const input = { token, csrf: session.data.session.csrf, from: origin, method: "POST", body };
+  const mismatched = await call(path, { ...input, body: { ...body, user_id: "demo-riley" } });
+  assert.equal(mismatched.status, 403);
+  assert.equal(mismatched.data.error.code, "scope_mismatch");
+  const missingCsrf = await call(path, { ...input, csrf: undefined });
+  assert.equal(missingCsrf.data.error.code, "csrf_rejected");
+  assert.equal(count, 0);
+  const result = await call(path, input);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, decision ? receipt : preview);
+  rejection = true;
+  const conflict = await call(path, input);
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.data.error.code, "consolidation_conflict");
+  assert.equal(count, 2);
+  if (decision) client.decideConsolidation = undefined;
+  else client.previewConsolidation = undefined;
+  assert.equal((await call(path, input)).status, 503);
+  assert.equal(count, 2);
+});
+
+test("demo proxy scopes and protects the semantic indexing and search routes", async (t) => {
+  const key = "synthetic-semantic-bearer";
+  const index = memory + "/" + id + "/semantic-index";
+  const input = { if_revision: id };
+  let servedMode = "semantic";
+  const calls = [];
+  const client = {
+    async indexMemory(fields) {
+      calls.push(fields);
+      return { id, revision: id };
+    },
+    async search(fields) {
+      calls.push(fields);
+      return { items: [], explanation: {
+        mode: servedMode, matchedOn: servedMode === "semantic" ? "live_embedding" : "live_text", sourceFilterApplied: false,
+      } };
+    },
+  };
+  const call = await serveDemo(t, { client }, key);
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  const headers = { method: "POST", from: origin, token, csrf: session.data.session.csrf };
+  const invalidScope = await call(index, { ...headers, body: { ...input, user_id: "demo-riley" } });
+  assert.equal(invalidScope.data.error.code, "scope_mismatch");
+  const forgery = await call(index, { ...headers, csrf: undefined, body: input });
+  assert.equal(forgery.data.error.code, "csrf_rejected");
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await call(index, { ...headers, body: input })).data, { id, revision: id });
+  const search = memory + "/search";
+  const query = "icy paths";
+  const body = { query, mode: "semantic", explain: true };
+  assert.deepEqual((await call(search, { ...headers, body })).data, {
+    items: [], explanation: { mode: "semantic", matched_on: "live_embedding", source_filter_applied: false },
+  });
+  assert.deepEqual(calls, [{ id, userId: actor, ifRevision: id }, { userId: actor, ...body }]);
+  servedMode = "lexical";
+  assert.equal((await call(search, { ...headers, body })).status, 503);
+  client.indexMemory = undefined;
+  const disabled = await call(index, { ...headers, body: input });
+  assert.equal(disabled.status, 503);
+  assert.equal(disabled.data.error.code, "semantic_unavailable");
+});
+
+test("demo semantic coverage derives user authority from the session", async (t) => {
+  const path = memory + "/semantic-index/coverage";
+  const calls = [];
+  const client = {
+    async semanticIndexCoverage(input) {
+      calls.push(input);
+      return { scannedCount: 3, indexedCount: 1, truncated: false };
+    },
+  };
+  const call = await serveDemo(t, { client }, "synthetic-coverage-bearer");
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  assert.equal((await call(path)).status, 401);
+  assert.equal((await call(path + "?user_id=demo-riley", { token })).data.error.code, "scope_mismatch");
+  assert.equal((await call(path + "?limit=1", { token })).status, 400);
+  assert.deepEqual(calls, []);
+  const result = await call(path, { token });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { scanned_count: 3, indexed_count: 1, truncated: false });
+  assert.deepEqual(calls, [{ userId: actor }]);
+  const from = { method: "POST", token, from: origin, csrf: session.data.session.csrf };
+  const selector = { source_ref: "Fixture.Source", created_from: "2026-01-02T03:04:05.678Z",
+    metadata_equals: { key: "Fixture.Cohort", value: "" } };
+  assert.equal((await call(path, { ...from, body: selector })).data.error.code, "semantic_unavailable");
+  client.filteredSemanticIndexCoverage = async (input) => {
+    calls.push(input);
+    return { scannedCount: 3, matchingCount: 2, indexedCount: 1, truncated: false };
+  };
+  assert.equal((await call(path, { ...from, csrf: undefined, body: selector })).data.error.code, "csrf_rejected");
+  assert.equal((await call(path, { ...from, body: { ...selector, workspace_id: "foreign" } })).status, 400);
+  const filtered = await call(path, { ...from, body: selector });
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(filtered.data, { scanned_count: 3, matching_count: 2, indexed_count: 1, truncated: false });
+  assert.deepEqual(calls.at(-1), {
+    userId: actor, sourceRef: selector.source_ref, createdFrom: selector.created_from, metadataEquals: selector.metadata_equals,
+  });
+
+  client.semanticIndexCoverage = undefined;
+  const disabled = await call(path, { token });
+  assert.equal(disabled.status, 503);
+  assert.equal(disabled.data.error.code, "semantic_unavailable");
+});
+
+test("demo duplicate discovery derives user authority from the session", async (t) => {
+  const path = memory + "/consolidation/candidates";
+  const calls = [];
+  const client = {
+    async discoverConsolidationCandidates(input) {
+      calls.push(input);
+      return { groups: [], scannedCount: 256, truncated: true };
+    },
+  };
+  const call = await serveDemo(t, { client }, "synthetic-discovery-bearer");
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  assert.equal((await call(path)).status, 401);
+  assert.equal((await call(path + "?user_id=demo-riley", { token })).data.error.code, "scope_mismatch");
+  assert.equal((await call(path + "?limit=1", { token })).status, 400);
+  assert.deepEqual(calls, []);
+  const result = await call(path, { token });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { groups: [], scanned_count: 256, truncated: true });
+  assert.deepEqual(calls, [{ userId: actor }]);
+  client.discoverConsolidationCandidates = undefined;
+  assert.equal((await call(path, { token })).status, 503);
+});
+
+test("demo profile refresh binds the session and passes revision evidence", async (t) => {
+  const path = memory + "/profile/refresh";
+  const calls = [];
+  const client = {
+    async refreshProfile(input) {
+      calls.push(input);
+      return { attributes: [
+        { key: "digest", value: false, evidence: { id, revision: id, sourceRef: "Fixture.Settings", evidenceRefs: ["Fixture.Note"] } },
+        { key: "days", value: 2.5, evidence: { id, revision: id } },
+      ] };
+    },
+  };
+  const call = await serveDemo(t, { client }, "synthetic-profile-bearer");
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  const keys = ["digest", "days"];
+  const body = { keys };
+  const headers = { method: "POST", from: origin, token, csrf: session.data.session.csrf };
+  assert.equal((await call(path, { ...headers, body: { ...body, user_id: "demo-riley" } })).data.error.code, "scope_mismatch");
+  assert.equal((await call(path, { ...headers, csrf: undefined, body })).data.error.code, "csrf_rejected");
+  assert.deepEqual(calls, []);
+  const result = await call(path, { ...headers, body });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { attributes: [
+    { key: "digest", value: false, evidence: { id, revision: id, source_ref: "Fixture.Settings", evidence_refs: ["Fixture.Note"] } },
+    { key: "days", value: 2.5, evidence: { id, revision: id } },
+  ] });
+  assert.deepEqual(calls, [{ userId: actor, keys }]);
+  client.refreshProfile = undefined;
+  assert.equal((await call(path, { ...headers, body })).status, 503);
+});
+
+test("demo retention apply uses the same scope and CSRF checks as preview", async (t) => {
+  const path = memory + "/retention/apply";
+  const calls = [];
+  const client = {
+    async applyRetention(input) {
+      calls.push(input);
+      return { deletedIds: [id] };
+    },
+  };
+  const call = await serveDemo(t, { client }, "synthetic-retention-bearer");
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  const createdThrough = "2026-01-02T03:04:05.678Z";
+  const items = [{ id, revision: id }];
+  const metadataEquals = { key: "Fixture.Class", value: "" };
+  const body = { created_through: createdThrough, items };
+  const headers = { method: "POST", from: origin, token, csrf: session.data.session.csrf };
+  assert.equal((await call(path, { ...headers, body: { ...body, user_id: "demo-riley" } })).data.error.code, "scope_mismatch");
+  assert.equal((await call(path, { ...headers, csrf: undefined, body })).data.error.code, "csrf_rejected");
+  assert.deepEqual(calls, []);
+  assert.deepEqual((await call(path, { ...headers, body })).data, { deleted_ids: [id] });
+  const filtered = { ...body, source_ref: "Fixture.Source", metadata_equals: metadataEquals };
+  assert.equal((await call(path, { ...headers, body: filtered })).status, 200);
+  assert.deepEqual(calls, [
+    { userId: actor, createdThrough, items },
+    { userId: actor, createdThrough, items, sourceRef: "Fixture.Source", metadataEquals },
+  ]);
+  client.applyRetention = undefined;
+  assert.equal((await call(path, { ...headers, body })).status, 503);
+});
+
+test("demo retention preview enforces the session and maps optional filters", async (t) => {
+  const key = "synthetic-retention-bearer";
+  const path = memory + "/retention/preview";
+  const createdAt = "2026-01-02T03:04:05.678Z";
+  const metadataEquals = { key: "Fixture.Class", value: "" };
+  const calls = [];
+  const client = {
+    async previewRetention(input) {
+      calls.push(input);
+      return { items: [{ id, revision: id, createdAt }], hasMore: Boolean(input.limit),
+        ...(input.cursor === undefined ? {} : { nextCursor: input.limit ? "fixture.next" : null }) };
+    },
+  };
+  const call = await serveDemo(t, { client }, key);
+  const session = await call(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+  const token = session.cookie.split(";")[0];
+  const body = { created_through: createdAt, limit: 1, source_ref: "Fixture.Source", metadata_equals: metadataEquals };
+  const headers = { method: "POST", from: origin, token, csrf: session.data.session.csrf };
+  assert.equal((await call(path, { ...headers, body: { ...body, user_id: "demo-riley" } })).data.error.code, "scope_mismatch");
+  assert.equal((await call(path, { ...headers, csrf: undefined, body })).data.error.code, "csrf_rejected");
+  assert.deepEqual(calls, []);
+  const result = await call(path, { ...headers, body });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { items: [{ id, revision: id, created_at: createdAt }], has_more: true });
+  const unfiltered = { created_through: createdAt };
+  assert.equal((await call(path, { ...headers, body: unfiltered })).status, 200);
+  const paged = await call(path, { ...headers, body: { ...body, cursor: null } });
+  assert.equal(paged.status, 200);
+  assert.deepEqual(paged.data, { ...result.data, next_cursor: "fixture.next" });
+  const resumed = await call(path, { ...headers, body: {
+    ...unfiltered, source_ref: body.source_ref, metadata_equals: metadataEquals, cursor: paged.data.next_cursor,
+  } });
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(resumed.data, { ...result.data, has_more: false, next_cursor: null });
+  assert.deepEqual(calls, [
+    { userId: actor, createdThrough: createdAt, limit: 1, sourceRef: "Fixture.Source", metadataEquals },
+    { userId: actor, createdThrough: createdAt },
+    { userId: actor, createdThrough: createdAt, limit: 1, cursor: null, sourceRef: "Fixture.Source", metadataEquals },
+    { userId: actor, createdThrough: createdAt, cursor: "fixture.next", sourceRef: "Fixture.Source", metadataEquals },
+  ]);
+  client.previewRetention = undefined;
+  assert.equal((await call(path, { ...headers, body })).status, 503);
 });

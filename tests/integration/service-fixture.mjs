@@ -193,7 +193,8 @@ export function createServiceFixture() {
       }
     });
     child.stderr.on("data", (chunk) => logs.push(chunk.toString()));
-    await until(async () => listening && (await request(service, "/health")).status === 200, "standalone service liveness");
+    const origin = `http://127.0.0.1:${environment.MEMORY_PORT}`;
+    await until(async () => listening && (await request(origin, "/health")).status === 200, "standalone service liveness");
     assert.equal(child.exitCode, null);
     assert.equal(child.signalCode, null);
     return child;

@@ -21,6 +21,8 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `POST /api/memory/v1/memories` | Resolve scope and call add through the TypeScript client |
 | `GET /api/memory/v1/memories` | Resolve scope and call list through the TypeScript client |
 | `POST /api/memory/v1/memories/search` | Resolve scope and call search through the TypeScript client |
+| `GET /api/memory/v1/memories/semantic-index/coverage` | Read database-backed coverage for the session scope |
+| `POST /api/memory/v1/memories/semantic-index/coverage` | Read coverage for a selected group with session and CSRF checks |
 | `GET /api/memory/v1/memories/{id}` | Resolve scope and call get through the TypeScript client |
 | `PATCH /api/memory/v1/memories/{id}` | Resolve scope and call update through the TypeScript client |
 | `DELETE /api/memory/v1/memories/{id}` | Resolve scope and call delete through the TypeScript client |

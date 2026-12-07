@@ -41,6 +41,16 @@ The generated files are release artifacts checked into source after generation e
 | Search cutoff | The optional `created_from` is a UTC instant with three fractional digits, applied inclusively to persisted creation time. It composes with the exact source filter. Omission preserves the existing request and response shapes. |
 | Add replay | Identical canonical requests preserve the original `201` receipt under repeat and concurrent submission. The receipt contains only `id` and `created_at`. Changed payload with the same key conflicts. A retry after deletion does not create a replacement or change the old receipt. A different scope cannot observe another scope's replay. |
 | Guarded edits | Match the revision of the inspected record, reject a stale guarded write without changing the record, and keep missing and inaccessible records indistinguishable. |
+| Revision history | Scope-bound reads, an ordered array limited to five snapshots, a revision precondition for opt-in history and consistent validation of conflicting flags in both SDKs. |
+| Revision evidence | Ordered, distinct arrays with bounded opaque IDs. Attach and replace with a current revision guard, inspect from live and retained projections, and verify that create replay includes the submitted array. |
+| Evidence lookup | Exact evidence ID, independent live and retained membership, current revision, bounded scan, and a scope- and ID-bound cursor that can continue an empty page. |
+| Semantic index coverage | Strict scoped query or JSON selector, bounded scan and match counts, and a checked overflow flag. Projection counts use the configured identity and current live revision. |
+| Consolidation discovery | Scoped query, exact live text and JSON metadata, disjoint UUID groups from at most 256 records, and explicit overflow. |
+| Consolidation preview | Distinct case-insensitive UUIDs, server-scoped pair, required typed revisions and optional opaque evidence in the preview response. Decoders reject mismatched IDs. |
+| Retention apply | One to 100 distinct reviewed IDs with current revision guards, atomic scoped purge, a content-free replay marker, and a receipt belonging to the exact approved set. |
+| Retention preview | Inclusive UTC cutoff and strict filters, stable oldest-first order, scope and deletion boundaries, bounded items with required current revisions and an overflow flag. Opt-in continuation binds to the selector and both scope boundaries. |
+| Consolidation decision | Explicit decision and both reviewed revisions, scoped atomic approval or durable rejection, content-free replay and history lineage. |
+| Profile refresh | One to 16 distinct literal keys, ordered typed attributes from live scoped metadata, current revision evidence, and strict binding to the requested sequence in SDK response decoders. |
 | Retry behavior | Simulated transport interruption, cancellation, bounded deadlines, retryable and terminal responses, explicit-key replay and one generated key per add call, and zero automatic update/delete retries by default. |
 | Browser routing | Browser transport targets the same-origin host path, uses the host session and CSRF policy, and supplies zero service key material to the browser bundle or logs. |
 

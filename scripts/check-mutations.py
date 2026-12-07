@@ -26,7 +26,8 @@ TRANSACTION = Path("packages/server/src/database.ts")
 PYTHON_EXECUTABLE = Path("packages/python/.venv/bin/python").absolute()
 CASE = "test_response_correlation_and_read_retryability"
 PY_CASES = {
-    "get-503-unavailable", "search-503-unavailable", "add-503-unavailable", "update-503-unavailable",
+    "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable",
+    "filtered-coverage-503-unavailable", "add-503-unavailable", "update-503-unavailable",
     "read-500-unavailable", "read-503-other-code", "mismatched-error-id", "invalid-error-id", "invalid-success-id",
 }
 OUTCOMES = ("killed", "survived", "uncovered", "equivalent", "timeout", "error")
@@ -100,11 +101,19 @@ TRANSACTION_MUTANTS = (
             '    client.off("error", markConnectionLost);\n    await client.query("COMMIT");',
             COMMIT_DISCARD_FAILURES),
 )
+PY_READ_PATHS = ('self.path in (\n'
+                 '            _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",\n'
+                 '        )')
 PY_MUTANTS = (
     Variant("trust-uncorrelated-header", "request_id if _UUID.fullmatch(request_id) else None", "request_id",
             ("invalid-error-id", "invalid-success-id")),
     Variant("ignore-request-id-mismatch", ' and body.get("request_id") == correlation', "", ("mismatched-error-id",)),
-    Variant("omit-search-retry", ' or spec.path == _ROOT + "/search"', "", ("search-503-unavailable",)),
+    Variant("omit-search-retry", PY_READ_PATHS, PY_READ_PATHS.replace('_ROOT + "/search", ', ""),
+            ("search-503-unavailable",)),
+    Variant("omit-evidence-lookup-retry", PY_READ_PATHS, PY_READ_PATHS.replace('_ROOT + "/evidence/lookup", ', ""),
+            ("evidence-503-unavailable",)),
+    Variant("omit-filtered-coverage-retry", PY_READ_PATHS, PY_READ_PATHS.replace('_ROOT + "/semantic-index/coverage",', ""),
+            ("filtered-coverage-503-unavailable",)),
     Variant("retry-writes", "retryable=read and status", "retryable=status", ("add-503-unavailable", "update-503-unavailable")),
     Variant("ignore-retry-status", 'read and status == 503 and code == "unavailable"',
             'read and code == "unavailable"', ("read-500-unavailable",)),

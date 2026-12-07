@@ -11,7 +11,12 @@ import unicodedata
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
-from .models import Json, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, Receipt, SearchExplanation, SearchResult, Status
+from .models import (
+    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
+    ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch, FilteredSemanticIndexCoverage, Json, JsonObject, Memory,
+    MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
+    SearchExplanation, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
+)
 
 _UUID = re.compile(
     r"(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -19,11 +24,14 @@ _UUID = re.compile(
 )
 _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
 _KEY = re.compile(r"[A-Za-z0-9._~-]{1,128}")
+_PROFILE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.IGNORECASE)
 _ROOT = "/v1/memories"
+_CONSOLIDATION_SCAN = 256
+_SEMANTIC_COVERAGE_SCAN = 4096
 # ECMAScript trim characters are used by the executable HTTP contract.
 _TRIM = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
@@ -44,6 +52,12 @@ class RequestSpec[T]:
     protected: bool = True
     body: JsonObject | None = None
     key: str | None = None
+
+    @property
+    def read_only(self) -> bool:
+        return self.method == "GET" or self.path in (
+            _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",
+        )
 
 
 def _require(condition: bool) -> None:
@@ -139,26 +153,80 @@ def _source_reference(value: object) -> str:
     return value
 
 
+def _evidence_references(value: object, *, allow_empty: bool = False) -> list[str]:
+    _require(isinstance(value, list))
+    assert isinstance(value, list)
+    _require(len(value) <= 8 and (allow_empty or bool(value)))
+    refs = [_source_reference(ref) for ref in value]
+    _require(len(set(refs)) == len(refs))
+    return refs
+
+
+def _source_evidence(data: JsonObject) -> tuple[str | None, list[str] | None]:
+    return (
+        _source_reference(data["source_ref"]) if "source_ref" in data else None,
+        _evidence_references(data["evidence_refs"]) if "evidence_refs" in data else None,
+    )
+
+
+def _consolidation_record(value: object, expected_id: str) -> ConsolidationRecord:
+    data = _object(value)
+    id = _uuid(data.get("id"))
+    _require(id.lower() == expected_id.lower())
+    return ConsolidationRecord(id, _uuid(data.get("revision")), *_source_evidence(data))
+
+
+def _consolidation_preview(value: object, keep_id: str, remove_id: str) -> ConsolidationPreview:
+    data = _object(value)
+    replacement = _object(data.get("replacement"))
+    return ConsolidationPreview(
+        _consolidation_record(data.get("keep"), keep_id), _consolidation_record(data.get("remove"), remove_id),
+        ConsolidationReplacement(
+            _text(replacement.get("text"), 32_768), _metadata(replacement.get("metadata")),
+            *_source_evidence(replacement),
+        ),
+    )
+
+
 def _memory(value: object) -> Memory:
     data = _object(value)
     receipt = _receipt(value)
     return Memory(receipt.id, receipt.created_at, _text(data.get("user_id"), 256, user=True),
                   _text(data.get("text"), 32_768), _metadata(data.get("metadata")), _date(data.get("updated_at")),
                   _source_reference(data["source_ref"]) if "source_ref" in data else None,
-                  _uuid(data["revision"]) if "revision" in data else None)
+                  _uuid(data["revision"]) if "revision" in data else None,
+                  _evidence_references(data["evidence_refs"]) if "evidence_refs" in data else None)
+
+
+def _consolidation_lineage(value: object) -> ConsolidationLineage:
+    data = _object(value)
+    return ConsolidationLineage(_uuid(data.get("id")), _uuid(data.get("revision")))
+
+
+def _version(value: object, *, history: bool = False) -> PreviousVersion:
+    data = _object(value)
+    return PreviousVersion(
+        _uuid(data.get("revision")), _text(data.get("text"), 32_768),
+        _metadata(data.get("metadata")), _date(data.get("updated_at")),
+        _text(data["change_reason"], 512) if history and "change_reason" in data else None,
+        _evidence_references(data["evidence_refs"]) if "evidence_refs" in data else None,
+        _consolidation_lineage(data["consolidated_from"]) if history and "consolidated_from" in data else None,
+    )
 
 
 def _previous(value: object) -> PreviousResult:
     data = _object(value)
     _require("previous" in data)
-    revision = _uuid(data.get("current_revision"))
-    if data["previous"] is None:
-        return PreviousResult(revision, None)
-    snapshot = _object(data["previous"])
-    return PreviousResult(revision, PreviousVersion(
-        _uuid(snapshot.get("revision")), _text(snapshot.get("text"), 32_768),
-        _metadata(snapshot.get("metadata")), _date(snapshot.get("updated_at")),
-    ))
+    previous = data["previous"]
+    return PreviousResult(_uuid(data.get("current_revision")), None if previous is None else _version(previous))
+
+
+def _history(value: object) -> RevisionHistoryResult:
+    data = _object(value)
+    items = data.get("items")
+    _require(isinstance(items, list) and len(items) <= 5)
+    assert isinstance(items, list)
+    return RevisionHistoryResult(_uuid(data.get("current_revision")), [_version(item, history=True) for item in items])
 
 
 def _items(data: JsonObject) -> list[Memory]:
@@ -182,20 +250,21 @@ def _page(value: object) -> Page:
     return Page(_items(data), _cursor(cursor) if cursor is not None else None)
 
 
-def _search(value: object, expected_source_filter: bool | None) -> SearchResult:
+def _search(value: object, expected_source_filter: bool | None, mode: SearchMode) -> SearchResult:
     data = _object(value)
     items = _items(data)
     if expected_source_filter is None:
         _require("explanation" not in data)
         return SearchResult(items)
     explanation = _object(data.get("explanation"))
+    matched_on = "live_embedding" if mode == "semantic" else "live_text"
     _require(
         set(explanation) == {"mode", "matched_on", "source_filter_applied"}
-        and explanation["mode"] == "lexical"
-        and explanation["matched_on"] == "live_text"
+        and explanation["mode"] == mode
+        and explanation["matched_on"] == matched_on
         and explanation["source_filter_applied"] is expected_source_filter
     )
-    return SearchResult(items, SearchExplanation("lexical", "live_text", expected_source_filter))
+    return SearchResult(items, SearchExplanation(mode, matched_on, expected_source_filter))
 
 
 def _get_path(user_id: str, id: str = "", suffix: str = "") -> str:
@@ -218,12 +287,17 @@ def ready() -> RequestSpec[Status]:
     return RequestSpec("GET", "/ready", 200, _status, protected=False)
 
 
-def add(user_id: str, text: str, metadata: JsonObject | Unset, source_ref: str | Unset, key: str | Unset) -> RequestSpec[Receipt]:
+def add(
+    user_id: str, text: str, metadata: JsonObject | Unset, source_ref: str | Unset,
+    evidence_refs: list[str] | Unset, key: str | Unset,
+) -> RequestSpec[Receipt]:
     body: JsonObject = {"user_id": _text(user_id, 256, user=True), "text": _text(text, 32_768)}
     if not isinstance(metadata, Unset):
         body["metadata"] = _metadata(metadata)
     if not isinstance(source_ref, Unset):
         body["source_ref"] = _source_reference(source_ref)
+    if not isinstance(evidence_refs, Unset):
+        body["evidence_refs"] = [*_evidence_references(evidence_refs)]
     key = str(uuid4()) if isinstance(key, Unset) else key
     _require(isinstance(key, str) and bool(_KEY.fullmatch(key)))
     return RequestSpec("POST", _ROOT, 201, _receipt, body=body, key=key)
@@ -236,27 +310,238 @@ def listing(user_id: str, limit: int | Unset, cursor: str | Unset) -> RequestSpe
     return RequestSpec("GET", _ROOT + "?" + urlencode(query), 200, _page)
 
 
-def search(
-    user_id: str, query: str, limit: int | Unset, source_ref: str | Unset, created_from: str | Unset,
-    metadata_equals: MetadataEquals | Unset, explain: bool | Unset,
-) -> RequestSpec[SearchResult]:
-    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "query": _text(query, 1_024), **_optional_page(limit)}
+def _exact_filters(source_ref: str | Unset, metadata_equals: MetadataEquals | Unset) -> JsonObject:
+    body: JsonObject = {}
     if not isinstance(source_ref, Unset):
         body["source_ref"] = _source_reference(source_ref)
-    if not isinstance(created_from, Unset):
-        _date(created_from)
-        body["created_from"] = created_from
     if not isinstance(metadata_equals, Unset):
         _require(isinstance(metadata_equals, dict) and set(metadata_equals) == {"key", "value"})
         key, value = metadata_equals["key"], metadata_equals["value"]
         _require(isinstance(key, str) and 1 <= len(_encoded(key)) <= 128)
         _require(isinstance(value, str) and len(_encoded(value)) <= 256)
         body["metadata_equals"] = {"key": key, "value": value}
+    return body
+
+
+def search(
+    user_id: str, query: str, limit: int | Unset, source_ref: str | Unset, created_from: str | Unset,
+    metadata_equals: MetadataEquals | Unset, explain: bool | Unset, mode: SearchMode | Unset = UNSET,
+) -> RequestSpec[SearchResult]:
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "query": _text(query, 1_024),
+                        **_optional_page(limit), **_exact_filters(source_ref, metadata_equals)}
+    if not isinstance(created_from, Unset):
+        _date(created_from)
+        body["created_from"] = created_from
     _require(isinstance(explain, Unset) or type(explain) is bool)
     if explain is True:
         body["explain"] = True
     expected_source_filter = "source_ref" in body if explain is True else None
-    return RequestSpec("POST", _ROOT + "/search", 200, lambda data: _search(data, expected_source_filter), body=body)
+    expected_mode: SearchMode = "lexical"
+    if not isinstance(mode, Unset):
+        _require(mode in ("lexical", "semantic"))
+        expected_mode = mode
+        body["mode"] = mode
+    return RequestSpec("POST", _ROOT + "/search", 200, lambda data: _search(data, expected_source_filter, expected_mode), body=body)
+
+
+def _retention_candidate(value: object) -> RetentionCandidate:
+    data = _object(value)
+    return RetentionCandidate(_uuid(data.get("id")), _date(data.get("created_at")), _uuid(data.get("revision")))
+
+
+def apply_retention(
+    user_id: str, created_through: str, items: list[RetentionTarget], source_ref: str | Unset,
+    metadata_equals: MetadataEquals | Unset,
+) -> RequestSpec[RetentionApplyReceipt]:
+    _date(created_through)
+    _require(isinstance(items, list) and 1 <= len(items) <= 100)
+    targets: list[Json] = []
+    ids: set[str] = set()
+    for item in items:
+        target = _object(item)
+        _require(target.keys() == {"id", "revision"})
+        id, revision = _uuid(target["id"]), _uuid(target["revision"])
+        ids.add(id.lower())
+        targets.append({"id": id, "revision": revision})
+    _require(len(ids) == len(items))
+    expected = sorted(ids)
+
+    def decode(value: object) -> RetentionApplyReceipt:
+        deleted = _object(value).get("deleted_ids")
+        _require(isinstance(deleted, list) and len(deleted) == len(expected))
+        assert isinstance(deleted, list)
+        decoded = [_uuid(id) for id in deleted]
+        _require([id.lower() for id in decoded] == expected)
+        return RetentionApplyReceipt(decoded)
+
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "created_through": created_through,
+                        "items": targets, **_exact_filters(source_ref, metadata_equals)}
+    return RequestSpec("POST", _ROOT + "/retention/apply", 200, decode, body=body)
+
+
+def refresh_profile(user_id: str, keys: list[str]) -> RequestSpec[DerivedProfile]:
+    _require(isinstance(keys, list) and 1 <= len(keys) <= 16)
+    _require(all(isinstance(key, str) and bool(_PROFILE_KEY.fullmatch(key)) for key in keys))
+    positions = {key: index for index, key in enumerate(keys)}
+    _require(len(positions) == len(keys))
+
+    def decode(value: object) -> DerivedProfile:
+        attributes = _object(value).get("attributes")
+        _require(isinstance(attributes, list) and len(attributes) <= len(positions))
+        assert isinstance(attributes, list)
+        decoded: list[ProfileAttribute] = []
+        last = -1
+        for item in attributes:
+            data = _object(item)
+            key = data.get("key")
+            _require(isinstance(key, str))
+            assert isinstance(key, str)
+            position = positions.get(key, -1)
+            _require(position > last)
+            last = position
+            scalar = data.get("value")
+            _require(isinstance(scalar, (str, bool, int, float)))
+            assert isinstance(scalar, (str, bool, int, float))
+            if isinstance(scalar, str):
+                _require(len(_encoded(scalar)) <= 256)
+            elif not isinstance(scalar, bool):
+                _number(scalar)
+            evidence = _object(data.get("evidence"))
+            decoded.append(ProfileAttribute(key, scalar, ProfileEvidence(
+                _uuid(evidence.get("id")), _uuid(evidence.get("revision")), *_source_evidence(evidence),
+            )))
+        return DerivedProfile(decoded)
+
+    return RequestSpec("POST", _ROOT + "/profile/refresh", 200, decode,
+                       body={"user_id": _text(user_id, 256, user=True), "keys": list(keys)})
+
+
+def lookup_evidence(user_id: str, evidence_ref: str, limit: int | Unset, cursor: str | Unset) -> RequestSpec[EvidenceLookupPage]:
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "evidence_ref": _source_reference(evidence_ref),
+                        **_optional_page(limit)}
+    if not isinstance(cursor, Unset):
+        body["cursor"] = _cursor(cursor)
+
+    def match(value: object) -> EvidenceMatch:
+        data = _object(value)
+        live, retained = data.get("live"), data.get("retained")
+        _require(isinstance(live, bool) and isinstance(retained, bool) and (live or retained))
+        assert isinstance(live, bool) and isinstance(retained, bool)
+        return EvidenceMatch(_uuid(data.get("id")), _uuid(data.get("current_revision")), live, retained)
+
+    def decode(value: object) -> EvidenceLookupPage:
+        data = _object(value)
+        items = data.get("items")
+        _require(isinstance(items, list) and len(items) <= 100 and "next_cursor" in data)
+        assert isinstance(items, list)
+        next_cursor = data["next_cursor"]
+        return EvidenceLookupPage([match(item) for item in items], None if next_cursor is None else _cursor(next_cursor))
+
+    return RequestSpec("POST", _ROOT + "/evidence/lookup", 200, decode, body=body)
+
+
+def preview_retention(
+    user_id: str, created_through: str, limit: int | Unset, source_ref: str | Unset,
+    metadata_equals: MetadataEquals | Unset, cursor: str | None | Unset,
+) -> RequestSpec[RetentionPreview]:
+    _date(created_through)
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "created_through": created_through,
+                        **_optional_page(limit), **_exact_filters(source_ref, metadata_equals)}
+    if not isinstance(cursor, Unset):
+        body["cursor"] = _cursor(cursor) if cursor is not None else None
+
+    def decode(value: object) -> RetentionPreview:
+        data = _object(value)
+        items, has_more = data.get("items"), data.get("has_more")
+        _require(isinstance(items, list) and len(items) <= 100 and isinstance(has_more, bool))
+        assert isinstance(items, list) and isinstance(has_more, bool)
+        raw_cursor = data.get("next_cursor")
+        if "cursor" in body or "next_cursor" in data:
+            _require("next_cursor" in data and has_more == (raw_cursor is not None) and (not has_more or bool(items)))
+        next_cursor = _cursor(raw_cursor) if raw_cursor is not None else None
+        return RetentionPreview([_retention_candidate(item) for item in items], has_more, next_cursor)
+
+    return RequestSpec("POST", _ROOT + "/retention/preview", 200, decode, body=body)
+
+
+def index_memory(user_id: str, id: str, if_revision: str) -> RequestSpec[SemanticIndexReceipt]:
+    id, if_revision = _uuid(id), _uuid(if_revision)
+
+    def decode(value: object) -> SemanticIndexReceipt:
+        data = _object(value)
+        indexed_id, revision = _uuid(data.get("id")), _uuid(data.get("revision"))
+        _require(indexed_id.lower() == id.lower() and revision.lower() == if_revision.lower())
+        return SemanticIndexReceipt(indexed_id, revision)
+
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "if_revision": if_revision}
+    return RequestSpec("POST", _ROOT + "/" + id + "/semantic-index", 200, decode, body=body)
+
+
+def _coverage_counts(data: JsonObject) -> tuple[int, int, bool]:
+    scanned_count, indexed_count, truncated = data.get("scanned_count"), data.get("indexed_count"), data.get("truncated")
+    _require(type(scanned_count) in (int, float) and 0 <= scanned_count <= _SEMANTIC_COVERAGE_SCAN
+             and scanned_count == int(scanned_count))
+    _require(type(indexed_count) in (int, float) and 0 <= indexed_count <= scanned_count
+             and indexed_count == int(indexed_count))
+    _require(isinstance(truncated, bool) and (not truncated or scanned_count == _SEMANTIC_COVERAGE_SCAN))
+    assert isinstance(scanned_count, (int, float)) and isinstance(indexed_count, (int, float)) and isinstance(truncated, bool)
+    return int(scanned_count), int(indexed_count), truncated
+
+
+def semantic_index_coverage(user_id: str) -> RequestSpec[SemanticIndexCoverage]:
+    def decode(value: object) -> SemanticIndexCoverage:
+        return SemanticIndexCoverage(*_coverage_counts(_object(value)))
+
+    return RequestSpec("GET", _get_path(user_id, suffix="/semantic-index/coverage"), 200, decode)
+
+
+def filtered_semantic_index_coverage(
+    user_id: str, source_ref: str | Unset, created_from: str | Unset, metadata_equals: MetadataEquals | Unset,
+) -> RequestSpec[FilteredSemanticIndexCoverage]:
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), **_exact_filters(source_ref, metadata_equals)}
+    if not isinstance(created_from, Unset):
+        _date(created_from)
+        body["created_from"] = created_from
+
+    def decode(value: object) -> FilteredSemanticIndexCoverage:
+        data = _object(value)
+        scanned, indexed, truncated = _coverage_counts(data)
+        matching = data.get("matching_count")
+        _require(type(matching) in (int, float) and indexed <= matching <= scanned and matching == int(matching))
+        assert isinstance(matching, (int, float))
+        return FilteredSemanticIndexCoverage(scanned, indexed, truncated, int(matching))
+
+    return RequestSpec("POST", _ROOT + "/semantic-index/coverage", 200, decode, body=body)
+
+
+def _consolidation_candidates(value: object) -> ConsolidationCandidates:
+    data = _object(value)
+    groups, scanned_count, truncated = data.get("groups"), data.get("scanned_count"), data.get("truncated")
+    _require(isinstance(groups, list) and len(groups) <= _CONSOLIDATION_SCAN // 2)
+    _require(type(scanned_count) in (int, float) and 0 <= scanned_count <= _CONSOLIDATION_SCAN
+             and scanned_count == int(scanned_count))
+    _require(isinstance(truncated, bool) and (not truncated or scanned_count == _CONSOLIDATION_SCAN))
+    assert isinstance(groups, list) and isinstance(scanned_count, (int, float)) and isinstance(truncated, bool)
+    decoded: list[list[str]] = []
+    for group in groups:
+        _require(isinstance(group, list) and 2 <= len(group) <= _CONSOLIDATION_SCAN)
+        assert isinstance(group, list)
+        decoded.append([_uuid(id) for id in group])
+    ids = [id.lower() for group in decoded for id in group]
+    _require(len(ids) <= scanned_count and len(set(ids)) == len(ids))
+    return ConsolidationCandidates(decoded, int(scanned_count), truncated)
+
+
+def discover_consolidation_candidates(user_id: str) -> RequestSpec[ConsolidationCandidates]:
+    return RequestSpec("GET", _get_path(user_id, suffix="/consolidation/candidates"), 200, _consolidation_candidates)
+
+
+def preview_consolidation(user_id: str, keep_id: str, remove_id: str) -> RequestSpec[ConsolidationPreview]:
+    keep_id, remove_id = _uuid(keep_id), _uuid(remove_id)
+    _require(keep_id.lower() != remove_id.lower())
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "keep_id": keep_id, "remove_id": remove_id}
+    return RequestSpec("POST", _ROOT + "/consolidation/preview", 200,
+                       lambda data: _consolidation_preview(data, keep_id, remove_id), body=body)
 
 
 def get(user_id: str, id: str) -> RequestSpec[Memory]:
@@ -267,9 +552,34 @@ def previous(user_id: str, id: str) -> RequestSpec[PreviousResult]:
     return RequestSpec("GET", _get_path(user_id, _uuid(id), "/previous"), 200, _previous)
 
 
+def decide_consolidation(
+    user_id: str, keep_id: str, remove_id: str, keep_revision: str, remove_revision: str,
+    decision: ConsolidationDecision,
+) -> RequestSpec[ConsolidationDecisionReceipt]:
+    keep_id, remove_id = _uuid(keep_id), _uuid(remove_id)
+    keep_revision, remove_revision = _uuid(keep_revision), _uuid(remove_revision)
+    _require(keep_id.lower() != remove_id.lower() and decision in ("approve", "reject"))
+    body = {"user_id": _text(user_id, 256, user=True), "keep_id": keep_id, "remove_id": remove_id,
+            "keep_revision": keep_revision, "remove_revision": remove_revision, "decision": decision}
+
+    def decode(value: object) -> ConsolidationDecisionReceipt:
+        data = _object(value)
+        keep, remove, revision = _uuid(data.get("keep_id")), _uuid(data.get("remove_id")), _uuid(data.get("keep_revision"))
+        _require(keep.lower() == keep_id.lower() and remove.lower() == remove_id.lower()
+                 and data.get("decision") == decision and (revision.lower() == keep_revision.lower()) == (decision == "reject"))
+        return ConsolidationDecisionReceipt(keep, remove, revision, decision)
+
+    return RequestSpec("POST", _ROOT + "/consolidation/decision", 200, decode, body=body)
+
+
+def history(user_id: str, id: str) -> RequestSpec[RevisionHistoryResult]:
+    return RequestSpec("GET", _get_path(user_id, _uuid(id), "/history"), 200, _history)
+
+
 def update(user_id: str, id: str, patch: object) -> RequestSpec[Memory]:
     data = _object(patch)
-    _require(bool(data.keys() & {"text", "metadata"}) and data.keys() <= {"text", "metadata", "if_revision", "retain_previous"})
+    _require(bool(data.keys() & {"text", "metadata", "evidence_refs"}) and
+             data.keys() <= {"text", "metadata", "if_revision", "retain_previous", "retain_history", "change_reason", "evidence_refs"})
     body: JsonObject = {}
     if "text" in data:
         body["text"] = _text(data["text"], 32_768)
@@ -281,6 +591,17 @@ def update(user_id: str, id: str, patch: object) -> RequestSpec[Memory]:
         retain = data["retain_previous"]
         _require(isinstance(retain, bool) and (not retain or "if_revision" in body))
         body["retain_previous"] = retain
+    if "retain_history" in data:
+        retain_history = data["retain_history"]
+        _require(isinstance(retain_history, bool) and
+                 (not retain_history or ("if_revision" in body and body.get("retain_previous") is not False)))
+        body["retain_history"] = retain_history
+    if "evidence_refs" in data:
+        _require("if_revision" in body)
+        body["evidence_refs"] = [*_evidence_references(data["evidence_refs"], allow_empty=True)]
+    if "change_reason" in data:
+        _require(body.get("retain_history") is True)
+        body["change_reason"] = _text(data["change_reason"], 512)
     return RequestSpec("PATCH", _get_path(user_id, _uuid(id)), 200, _memory, body=body)
 
 
@@ -336,6 +657,6 @@ def decode[T](spec: RequestSpec[T], status: int, request_id: str, media: str, ra
         pass
     else:
         assert isinstance(code, str)
-        read = spec.method == "GET" or spec.path == _ROOT + "/search"
+        read = spec.read_only
         raise MemoryApiError("http", **details, code=code, retryable=read and status == 503 and code == "unavailable")
     raise MemoryApiError("response", **details)

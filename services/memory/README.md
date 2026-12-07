@@ -24,3 +24,20 @@ The local default binds to loopback. Wider deployment uses TLS at the ingress an
 Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. Readiness and memory operations require PostgreSQL 16, the expected migration checksum, the required database grants, and writable sessions. Migrations run through an explicit command. On shutdown, readiness drops first, HTTP work drains within a bounded timeout, then the pool closes. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
 
 The standalone service owns Memory data. The [full demo](../../docs/demo.md) uses it over HTTP and keeps application identity and presentation state in its own boundary.
+
+## Optional semantic search
+
+Run Ollama in local-only mode on a loopback address reachable from the native Memory process. Enable `OLLAMA_NO_CLOUD=1` in the Ollama process and use an already installed local embedding model. The default Compose template serves lexical retrieval. Containerized semantic use needs placement that makes the trusted provider available on the Memory container's loopback. [Ollama local configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+
+| Memory setting | Value |
+| --- | --- |
+| `MEMORY_OLLAMA_URL` | Explicit HTTP origin using `127.0.0.1` or `[::1]`, for example `http://127.0.0.1:11434`. |
+| `MEMORY_OLLAMA_MODEL` | Exact name of the installed embedding model. |
+| `MEMORY_OLLAMA_DIMENSIONS` | Expected output width, an integer from 2 to 4096. |
+| `MEMORY_OLLAMA_GENERATION` | Optional identity suffix, default `1`. Change it when model weights or embedding behavior change under the same name. |
+
+For a small CPU test, install `all-minilm:22m` with `ollama pull all-minilm:22m` and set `MEMORY_OLLAMA_MODEL=all-minilm:22m` and `MEMORY_OLLAMA_DIMENSIONS=384`. The model tutorial uses a public download. Embedding requests run locally after installation. [Ollama all-minilm](https://ollama.com/library/all-minilm)
+
+Apply the [required migrations](../../docs/operations.md#upgrade-and-rollback), set the first three variables and start Memory. Leave these variables unset for provider-free search. The URL, model, dimensions and generation determine which persisted vectors are eligible. After changing them, follow the [scoped rebuild procedure](../../docs/operations.md#reindex-after-changing-the-embedding-model). Use the same settings across replicas connected to one database. Each current record stores one vector. Vectors from an earlier configuration are ineligible until the configuration matches again, and reindexing replaces the stored vector. Edit, consolidation and delete purge the superseded projection.
+
+Memory posts one selected current text or one search query to Ollama's `/api/embed` with truncation disabled and an eight-second provider deadline. It sends no Memory bearer, user ID or metadata. Keep the local provider and its logs under the same data handling policy as Memory. Provider failures are visible on explicit semantic requests. Ordinary lexical search, database readiness and [semantic index coverage](../../docs/api.md#inspect-semantic-index-coverage) do not depend on an Ollama request. Use the [runnable example](../../examples/plain/README.md#search-a-paraphrase) to verify an enabled instance. [Ollama embed API](https://docs.ollama.com/api/embed)

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createMemoryClient } from "@lucidllm/memory";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -53,10 +55,33 @@ export async function exerciseInstalledSdks(artifacts, origin, key, pagination) 
   console.log("E01 verified: source references crossed installed TypeScript, Python wheel and Python source distribution.");
   console.log("E02 verified: installed TypeScript and Python performed guarded edits and reported stale attempts.");
   console.log("E03 verified: installed TypeScript and Python retained and read the same scoped predecessor.");
+  console.log("Revision history verified: installed TypeScript and sync and async Python read the same bounded history.");
   console.log("E04 verified: installed TypeScript and both Python distributions filtered lexical results by exact source.");
   console.log("E11 verified: installed TypeScript and both Python distributions applied exact metadata string equality.");
   console.log("E09 verified: installed TypeScript and both Python distributions exercised the exact creation boundary.");
   console.log("E06 verified: installed TypeScript and both Python distributions decoded scoped lexical explanations.");
+
+  const fixtureClient = createMemoryClient({ baseUrl: origin, apiKey: key });
+  const previewOwner = "fixture-sdk-preview";
+  const fixtureInput = { userId: previewOwner, text: "Synthetic reviewed duplicate" };
+  const keep = await fixtureClient.add({ ...fixtureInput, evidenceRefs: ["Fixture.Keep", "Fixture.Shared"] });
+  const remove = await fixtureClient.add({ ...fixtureInput, sourceRef: "Fixture.Import", evidenceRefs: ["Fixture.Remove", "Fixture.Shared"] });
+  try {
+    const input = { userId: previewOwner, keepId: keep.id, removeId: remove.id };
+    const expected = { keep: keep.id, remove: remove.id, revisions: [keep.id, remove.id] };
+    assert.deepEqual(await invoke("TypeScript", "preview-consolidation", plain, input), expected);
+    assert.deepEqual(await invoke("Python wheel", "preview-consolidation", wheel, input), expected);
+    assert.deepEqual(await invoke("Python sdist", "preview-consolidation-async", sdist, input), expected);
+    const approval = { ...input, keepRevision: keep.id, removeRevision: remove.id, decision: "approve" };
+    const receipt = await invoke("Python wheel", "decide-consolidation", wheel, approval);
+    assert.notEqual(receipt.keepRevision, keep.id);
+    assert.deepEqual(await invoke("TypeScript", "decide-consolidation", plain, approval), receipt);
+    assert.deepEqual(await invoke("Python sdist", "decide-consolidation-async", sdist, approval), receipt);
+  } finally {
+    await fixtureClient.delete({ userId: previewOwner, id: keep.id });
+    await fixtureClient.delete({ userId: previewOwner, id: remove.id });
+  }
+  console.log("Consolidation discovery, preview and decision replay verified through installed TypeScript and sync and async Python consumers.");
 
   const { userId, positions } = pagination;
   const first = await invoke("TypeScript", "page", plain, { userId, limit: 1 });
@@ -75,4 +100,111 @@ export async function exerciseInstalledSdks(artifacts, origin, key, pagination) 
     "Both installed readers end a full terminal page with null");
   console.log("Pagination verified: installed TypeScript, Python wheel and Python source distribution exchanged opaque cursors and agreed on the ordered terminal page.");
   return [first.next_cursor, middle.next_cursor];
+}
+
+async function invokeInstalledSemantic(command, args, cwd, input, env, timeout = 20_000) {
+  try {
+    const process = run(command, args, { cwd, env, timeout, maxBuffer: 16_384 });
+    process.child.stdin.on("error", () => {});
+    process.child.stdin.end(input);
+    const result = await process;
+    assert.equal(result.stderr, "");
+    return JSON.parse(result.stdout);
+  } catch {
+    throw new Error("An installed semantic retrieval exercise failed: " + (args[0] === "--input-type=module" ?
+      "documented Node example" : args.at(-1)));
+  }
+}
+
+export async function verifyInstalledSemanticSearch({ artifacts, baseUrl, apiKey, input, expectedIds, coverage }) {
+  const plain = join(artifacts, "npm-plain-consumer");
+  const wheel = join(artifacts, "python-consumer");
+  const source = join(artifacts, "python-sdist-consumer");
+  const env = { PATH: process.env.PATH, LANG: "C.UTF-8", SDK_BASE_URL: baseUrl, SDK_API_KEY: apiKey };
+  const payload = JSON.stringify(input);
+  const expected = { ids: expectedIds, coverage };
+  assert.deepEqual(await invokeInstalledSemantic(
+    process.execPath, ["sdk-live.mjs", "semantic-search"], plain, payload, env), expected);
+  assert.deepEqual(await invokeInstalledSemantic(
+    join(wheel, "bin/python"), ["-IB", "sdk-live.py", "semantic-search"], wheel, payload, env), expected);
+  assert.deepEqual(await invokeInstalledSemantic(
+    join(source, "bin/python"), ["-IB", "sdk-live.py", "semantic-search-async"], source, payload, env), expected);
+}
+
+export async function exerciseInstalledSemantic({ artifacts, baseUrl, apiKey, evaluation }) {
+  const client = createMemoryClient({ baseUrl, apiKey });
+  const userId = "fixture-installed-semantic";
+  const sourceRef = "Fixture.InstalledCoverage";
+  const metadataEquals = { key: "Fixture.Cohort", value: "" };
+  const { id, createdAt } = await client.add({
+    userId, text: evaluation.target.text, sourceRef, metadata: { [metadataEquals.key]: metadataEquals.value },
+  });
+  const plain = join(artifacts, "npm-plain-consumer");
+  try {
+    await verifyInstalledSemanticSearch({
+      artifacts, baseUrl, apiKey,
+      input: { id, user_id: userId, if_revision: id, query: evaluation.query },
+      expectedIds: [id], coverage: { scanned_count: 1, indexed_count: 1, truncated: false },
+    });
+    console.log("Semantic retrieval verified: installed Node, Python wheel and async Python source consumer returned the same synthetic match.");
+
+    const selector = JSON.stringify({
+      user_id: userId, source_ref: sourceRef, created_from: createdAt, metadata_equals: metadataEquals,
+    });
+    const env = { PATH: process.env.PATH, LANG: "C.UTF-8", SDK_BASE_URL: baseUrl, SDK_API_KEY: apiKey };
+    const expected = { scanned_count: 1, matching_count: 1, indexed_count: 1, truncated: false };
+    assert.deepEqual(await invokeInstalledSemantic(
+      process.execPath, ["sdk-live.mjs", "filtered-semantic-coverage"], plain, selector, env), expected);
+    for (const [distribution, step] of [
+      ["python-consumer", "filtered-semantic-coverage"],
+      ["python-sdist-consumer", "filtered-semantic-coverage-async"],
+    ]) {
+      const dir = join(artifacts, distribution);
+      assert.deepEqual(await invokeInstalledSemantic(join(dir, "bin/python"), ["-IB", "sdk-live.py", step],
+        dir, selector, env), expected);
+    }
+    console.log("Filtered coverage verified: installed Node and both Python modes counted the same exact selector.");
+
+    const docs = await readFile("examples/plain/README.md", "utf8");
+    const section = docs.split("## Search a paraphrase\n", 2)[1]?.split("\n## ", 1)[0];
+    const snippet = section?.split("node --input-type=module <<'JS'\n", 2)[1]?.split("\nJS\n", 1)[0];
+    assert.ok(snippet);
+    const exampleOwner = "fixture-documentation-semantic";
+    const example = await invokeInstalledSemantic(process.execPath, ["--input-type=module"], plain, snippet, {
+      PATH: process.env.PATH, LANG: "C.UTF-8", MEMORY_BASE_URL: baseUrl, MEMORY_API_KEY: apiKey, MEMORY_USER_ID: exampleOwner,
+    });
+    assert.deepEqual(example, { lexicalFound: false, semanticFound: true,
+      coverage: { scannedCount: 2, indexedCount: 2, truncated: false },
+    });
+    assert.deepEqual((await client.list({ userId: exampleOwner })).items, []);
+    console.log("Semantic retrieval verified: the exact documented Node example found the synthetic paraphrase and removed its fixture.");
+
+    const recovery = docs.split("## Restore semantic recall after consolidation\n", 2)[1]?.split("\n## ", 1)[0]
+      .split("node --input-type=module <<'JS'\n", 2)[1]?.split("\nJS\n", 1)[0];
+    assert.ok(recovery);
+    const recoveryOwner = "fixture-documentation-consolidation-reindex";
+    assert.deepEqual(await invokeInstalledSemantic(process.execPath, ["--input-type=module"], plain, recovery, {
+      PATH: process.env.PATH, LANG: "C.UTF-8", MEMORY_BASE_URL: baseUrl, MEMORY_API_KEY: apiKey, MEMORY_USER_ID: recoveryOwner,
+    }), { recovered: true, correctedSurvivorIndexed: true, replayPreservedRecall: true });
+    assert.deepEqual((await client.list({ userId: recoveryOwner })).items, []);
+    console.log("Semantic retrieval verified: the exact documented Node recovery restored both survivors and removed its fixtures.");
+
+    const audit = docs.split("## Diagnose empty filtered semantic search\n", 2)[1]?.split("\n## ", 1)[0]
+      .split("node --input-type=module <<'JS'\n", 2)[1]?.split("\nJS\n", 1)[0];
+    assert.ok(audit);
+    const auditOwner = "fixture-documentation-filtered-coverage";
+    const auditResult = await invokeInstalledSemantic(process.execPath, ["--input-type=module"], plain, audit, {
+      PATH: process.env.PATH, LANG: "C.UTF-8", MEMORY_BASE_URL: baseUrl, MEMORY_API_KEY: apiKey, MEMORY_USER_ID: auditOwner,
+    }, 45_000);
+    assert.deepEqual(auditResult, {
+      coverage: { scannedCount: 260, indexedCount: 257, truncated: false },
+      selectedCoverage: { scannedCount: 260, matchingCount: 2, indexedCount: 0, truncated: false },
+      emptyCoverage: { scannedCount: 260, matchingCount: 0, indexedCount: 0, truncated: false },
+      partialResults: 1, rebuiltResults: 2,
+    });
+    assert.deepEqual((await client.list({ userId: auditOwner })).items, []);
+    console.log("Filtered coverage verified: the exact documented Node rebuild audit diagnosed both selectors and removed its fixtures.");
+  } finally {
+    await client.delete({ userId, id });
+  }
 }
