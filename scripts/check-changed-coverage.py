@@ -157,6 +157,25 @@ def new_typescript_diagnostic(scope, syntax, reports):
               f"lines {line_hits}/{line_total}, branches {branch_hits}/{branch_total}.")
 
 
+def reviews_for_sources(scope, legacy, revisions):
+    reviewed = dict(legacy)
+    for name, record in scope.items():
+        versions = revisions.get(name, {})
+        if not isinstance(versions, dict) or any(not re.fullmatch(r"[0-9a-f]{64}", sha) for sha in versions):
+            raise EvidenceError(f"Malformed TypeScript branch review revisions for {name}.")
+        source_digest = record["sha256"]
+        if source_digest not in versions:
+            continue
+        entry = versions[source_digest]
+        if not isinstance(entry, dict) or entry.keys() != {"reviews"}:
+            raise EvidenceError(f"Malformed TypeScript branch review revision for {name}:{source_digest}.")
+        previous = legacy.get(name)
+        if isinstance(previous, dict) and previous.get("sha256") == source_digest:
+            raise EvidenceError(f"Duplicate TypeScript branch review revision for {name}:{source_digest}.")
+        reviewed[name] = {"sha256": source_digest, "reviews": entry["reviews"]}
+    return reviewed
+
+
 def select_branch_review(name, source_digest, owners, entry):
     unresolved = f"Unresolved TypeScript branch ownership for {name}:{owners}."
     if not isinstance(entry, dict) or entry.get("sha256") != source_digest:
@@ -368,7 +387,11 @@ def measure(args):
     verify_compensating_evidence(manifest)
     if typescript:
         syntax = PACKAGE_CHECK["read_json"](args.typescript_syntax)
-        reviewed = PACKAGE_CHECK["read_json"](Path("tests/fixtures/changed-coverage-branches.json"))
+        reviewed = reviews_for_sources(
+            typescript,
+            PACKAGE_CHECK["read_json"](Path("tests/fixtures/changed-coverage-branches.json")),
+            PACKAGE_CHECK["read_json"](Path("tests/fixtures/changed-coverage-branch-revisions.json")),
+        )
         reports = read_lcov(args.node_lcov)
         new_typescript_diagnostic(typescript, syntax, reports)
         supplemental = demo_cli_supplement(typescript, syntax, reports, reviewed, args.manifest, args.node_tests)

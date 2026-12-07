@@ -1,0 +1,248 @@
+{
+  "demo/server/src/app.ts": {
+    "77c1f6141b03d77811af41115688b6f34eb2dd720df862483915d5faedaad46c": {
+      "reviews": [
+        {
+          "owners": [
+            280,
+            285,
+            403,
+            414
+          ],
+          "anchors": {
+            "280": 1,
+            "286": 1,
+            "403": 1,
+            "414": 1
+          },
+          "checks": [
+            "BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK",
+            "BFF distinguishes upstream readiness from liveness and recovers on the same session",
+            "demo evidence withdrawal binds preview and approval to the authenticated session"
+          ]
+        }
+      ]
+    }
+  },
+  "examples/plain/src/withdraw-evidence.ts": {
+    "890ce6fa64845c81ecfe1613209fea879654d7cf9e8a29f0fd296d99e2fc47b4": {
+      "reviews": [
+        {
+          "owners": [
+            12,
+            24,
+            61,
+            89
+          ],
+          "anchors": {
+            "12": 1,
+            "42": 1,
+            "62": 1,
+            "90": 1
+          },
+          "checks": [
+            "withdrawal example requires configuration before calling Memory",
+            "Evidence withdrawal example verified: printed its impact before accepting cancellation or approval."
+          ]
+        }
+      ]
+    }
+  },
+  "packages/client/src/client.ts": {
+    "589f50c77a6f0e0148d89d4ad1f493ce95fb4556905d6c169d7f7d568f54172d": {
+      "reviews": [
+        {
+          "owners": [
+            177,
+            194
+          ],
+          "anchors": {
+            "177": 2,
+            "194": 3,
+            "196": 1
+          },
+          "checks": [
+            "evidence withdrawal validates review and receipt bindings through the browser client",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        }
+      ]
+    }
+  },
+  "packages/client/src/transport.ts": {
+    "45c0ee367c57f74c41285e0a08a790cb97c16d02ac0d08a5e1acfcc80acf0d09": {
+      "reviews": [
+        {
+          "owners": [
+            47
+          ],
+          "anchors": {
+            "47": 3,
+            "48": 1
+          },
+          "checks": [
+            "SDK transport classifies loss before headers and cleans up the request",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        }
+      ]
+    }
+  },
+  "packages/contracts/src/schema.ts": {
+    "f5d0ad4956ae8d85bbc9abbd58c6c6bf37b3826ea157dfd553bde57b27b12326": {
+      "reviews": [
+        {
+          "owners": [
+            106,
+            107,
+            262
+          ],
+          "anchors": {
+            "106": 2,
+            "107": 2,
+            "262": 1
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "evidence withdrawal receipt bounds the combined set of IDs"
+          ]
+        }
+      ]
+    }
+  },
+  "packages/server/src/app.ts": {
+    "3e5e5327f9ee0a2f7b420c1e2cc869d00c76d47549539cc52da3b640fae02841": {
+      "reviews": [
+        {
+          "owners": [
+            206,
+            225,
+            234,
+            356,
+            364,
+            421
+          ],
+          "anchors": {
+            "206": 1,
+            "352": 1,
+            "234": 2,
+            "356": 2,
+            "364": 2,
+            "421": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment."
+          ]
+        }
+      ]
+    }
+  },
+  "packages/server/src/database.ts": {
+    "723fe1dcff107a2d6aab1308aa70e5d664a51121c7509ff404473a49bd110485": {
+      "reviews": [
+        {
+          "owners": [
+            80
+          ],
+          "anchors": {
+            "104": 2
+          },
+          "checks": [
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart."
+          ]
+        }
+      ]
+    }
+  },
+  "packages/server/src/storage.ts": {
+    "880e6f85b54512743fdc5f8567bfdcad8fff8bd5abf02f84a5df9418bc81594f": {
+      "reviews": [
+        {
+          "owners": [
+            89,
+            92,
+            93,
+            94,
+            98,
+            101,
+            111,
+            112,
+            117,
+            141,
+            147,
+            163,
+            169,
+            184,
+            243,
+            297,
+            375,
+            377,
+            383,
+            406,
+            408,
+            411,
+            416,
+            417,
+            423,
+            426,
+            427,
+            436,
+            453,
+            454,
+            455,
+            456,
+            457,
+            617,
+            618
+          ],
+          "anchors": {
+            "89": 2,
+            "92": 2,
+            "93": 2,
+            "94": 1,
+            "98": 1,
+            "101": 2,
+            "111": 1,
+            "112": 1,
+            "117": 1,
+            "141": 2,
+            "147": 3,
+            "163": 2,
+            "169": 2,
+            "184": 3,
+            "243": 1,
+            "297": 1,
+            "375": 2,
+            "377": 3,
+            "383": 2,
+            "406": 1,
+            "408": 2,
+            "411": 1,
+            "416": 2,
+            "417": 3,
+            "423": 1,
+            "426": 1,
+            "427": 2,
+            "436": 2,
+            "453": 2,
+            "454": 6,
+            "455": 5,
+            "456": 6,
+            "457": 1,
+            "617": 2,
+            "618": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment.",
+            "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart."
+          ]
+        }
+      ]
+    }
+  }
+}
