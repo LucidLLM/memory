@@ -41,7 +41,8 @@ export async function withdrawEvidence(env: NodeJS.ProcessEnv) {
     assert.equal(preview.items.length, 2);
     const removedItem = preview.items.find(({ id }) => id === removed.id);
     const keptItem = preview.items.find(({ id }) => id === kept.id);
-    assert.equal(removedItem?.action, "delete");
+    assert.ok(removedItem);
+    assert.equal(removedItem.action, "delete");
     assert.ok(keptItem);
     assert.equal(keptItem.action, "keep");
     assert.deepEqual(keptItem.remainingEvidenceRefs, [independentRef]);

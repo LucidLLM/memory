@@ -46,6 +46,14 @@ test("withdrawal example requires configuration before calling Memory", async (t
   await assert.rejects(withdrawEvidence({ MEMORY_API_KEY: apiKey }), missingSettings);
   await assert.rejects(withdrawEvidence({ MEMORY_BASE_URL: "http://127.0.0.1:8787" }), missingSettings);
   assert.equal(fetch.mock.callCount(), 0);
+  const launcher = fileURLToPath(new URL("../examples/plain/dist/withdraw-evidence.js", import.meta.url));
+  const env = process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {};
+  await assert.rejects(run(process.execPath, [launcher], { env, timeout: 5_000 }), (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, "");
+    assert.match(JSON.parse(error.stderr).error, missingSettings);
+    return true;
+  });
 });
 
 function assertJsonLine(text, expected, description) {

@@ -95,7 +95,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     });
     const historyOnly = await add("An earlier unsupported note", [evidenceRef]);
     const historyOnlyBefore = await edit(historyOnly.id, {
-      text: "An independently supported note", evidenceRefs: [independent], retainHistory: true,
+      text: "A newer note with no evidence IDs", evidenceRefs: [], retainHistory: true,
     });
     const neighbor = await owner.add({ ...otherScope, text: withdrawnInput.text, evidenceRefs: [evidenceRef] });
     const foreignNeighbor = await foreign.add({ ...withdrawnInput });
@@ -110,7 +110,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
         retainedRemoved: 0, retainedUpdated: 0 },
       { id: kept.id, revision: current.revision, action: "keep", remainingEvidenceRefs: [independent],
         retainedRemoved: 1, retainedUpdated: 1 },
-      { id: historyOnly.id, revision: historyOnlyBefore.revision, action: "keep", remainingEvidenceRefs: [independent],
+      { id: historyOnly.id, revision: historyOnlyBefore.revision, action: "keep", remainingEvidenceRefs: [],
         retainedRemoved: 1, retainedUpdated: 0 },
     ].sort((left, right) => left.id.localeCompare(right.id));
     assert.deepEqual(firstPreview.items, expected);
@@ -239,6 +239,21 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     assert.notEqual(intendedReview.reviewToken, differentReview.reviewToken);
     await assert.rejects(owner.applyEvidenceWithdrawal({ ...intendedApproval, evidenceRef: different.evidenceRef }), conflict);
     assert.deepEqual((await read(sharedTarget.id)).evidenceRefs, [intended.evidenceRef, different.evidenceRef]);
+
+    const lineageTarget = { ...scope, evidenceRef: "Fixture.WithdrawnAfterConsolidation" };
+    const lineageKeep = await add("An independently verified schedule", [lineageTarget.evidenceRef, independent]);
+    const lineageRemove = await add("An independently verified schedule", [independent]);
+    const pair = await owner.previewConsolidation({ ...scope, keepId: lineageKeep.id, removeId: lineageRemove.id });
+    await owner.decideConsolidation({ ...scope, keepId: pair.keep.id, removeId: pair.remove.id,
+      keepRevision: pair.keep.revision, removeRevision: pair.remove.revision, decision: "approve" });
+    const lineageBefore = await history(lineageKeep.id);
+    assert.deepEqual(lineageBefore.items[0].consolidatedFrom, { id: pair.remove.id, revision: pair.remove.revision });
+    const lineageReview = await owner.previewEvidenceWithdrawal(lineageTarget);
+    assert.deepEqual(await owner.applyEvidenceWithdrawal(approvalOf(lineageTarget, lineageReview)),
+      { deletedIds: [], keptIds: [lineageKeep.id] });
+    const lineageAfter = await history(lineageKeep.id);
+    assert.deepEqual(lineageAfter.items, lineageBefore.items.map((item) => ({ ...item, evidenceRefs: [independent] })));
+    assert.deepEqual((await read(lineageKeep.id)).evidenceRefs, [independent]);
 
     const crowdedScope = { userId: `${userId}-crowded` };
     const crowded = { ...crowdedScope, evidenceRef };
