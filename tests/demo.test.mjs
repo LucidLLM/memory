@@ -1368,9 +1368,15 @@ test("demo evidence withdrawal binds preview and approval to the authenticated s
     const missingCsrf = await call(path, { ...auth, csrf: undefined, body });
     assert.equal(missingCsrf.status, 403);
     assert.equal(missingCsrf.data.error.code, "csrf_rejected");
+    const foreignOrigin = await call(path, { ...auth, from: "https://unapproved.test", body });
+    assert.equal(foreignOrigin.status, 403);
+    assert.equal(foreignOrigin.data.error.code, "origin_rejected");
     const forgedScope = await call(path, { ...auth, body: { ...body, user_id: "demo-riley" } });
     assert.equal(forgedScope.status, 403);
     assert.equal(forgedScope.data.error.code, "scope_mismatch");
+    const queryScope = await call(path + "?user_id=demo-riley", { ...auth, body });
+    assert.equal(queryScope.status, 400);
+    assert.equal(queryScope.data.error.code, "validation_error");
   }
   const missingToken = await call(applyPath, { ...auth, body: { ...previewBody, items } });
   assert.equal(missingToken.status, 400);
@@ -1391,6 +1397,14 @@ test("demo evidence withdrawal binds preview and approval to the authenticated s
     ["preview", { userId: actor, evidenceRef }],
     ["apply", { userId: actor, evidenceRef, items, reviewToken }],
   ]);
+
+  client.previewEvidenceWithdrawal = undefined;
+  client.applyEvidenceWithdrawal = undefined;
+  for (const [path, body] of [[previewPath, previewBody], [applyPath, applyBody]]) {
+    const unavailable = await call(path, { ...auth, body });
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.data.error.code, "unavailable");
+  }
 });
 
 test("demo retention apply uses the same scope and CSRF checks as preview", async (t) => {

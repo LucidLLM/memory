@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createMemoryClient } from "@lucidllm/memory";
 import { createMemoryApp } from "@lucidllm/memory-server";
 import { closeServer, listen } from "./service-fixture.mjs";
@@ -10,6 +13,35 @@ const ids = ({ items }) => items.map(({ id }) => id);
 const approvalOf = (target, preview) => ({
   ...target, reviewToken: preview.reviewToken, items: preview.items.map(({ id, revision }) => ({ id, revision })),
 });
+const run = promisify(execFile);
+const example = fileURLToPath(new URL("../../examples/plain/dist/withdraw-evidence.js", import.meta.url));
+
+async function exerciseWithdrawalExample(baseUrl, apiKey) {
+  const env = { LANG: "C.UTF-8", MEMORY_BASE_URL: baseUrl, MEMORY_API_KEY: apiKey };
+  if (process.env.NODE_V8_COVERAGE) env.NODE_V8_COVERAGE = process.env.NODE_V8_COVERAGE;
+  for (const answer of ["", "WITHDRAW"]) {
+    const result = run(process.execPath, [example], { env, timeout: 12_000 });
+    let beforeApproval = "";
+    result.child.stdout.on("data", (chunk) => {
+      if (result.child.stdin.writableEnded) return;
+      beforeApproval += chunk;
+      if (beforeApproval.includes("Type WITHDRAW")) result.child.stdin.end(answer + "\n");
+    });
+    const { stdout, stderr } = await result;
+    assert.equal(stderr, "");
+    assert.match(beforeApproval, /Route invoices to the temporary red queue[^\n]+Delete[^\n]+None/);
+    assert.match(beforeApproval, /Customer updates require a one-page summary[^\n]+Keep[^\n]+Synthetic\.Approved-Policy/);
+    assert.doesNotMatch(beforeApproval, /Verified|cancelled/);
+    if (answer === "WITHDRAW") {
+      assert.match(stdout, /Verified withdrawn-only fact is absent from recall and profile/);
+      assert.match(stdout, /Verified independently supported fact is still recalled with its remaining evidence/);
+    } else {
+      assert.match(stdout, /Withdrawal cancelled/);
+      assert.doesNotMatch(stdout, /Verified/);
+    }
+  }
+  console.log("Evidence withdrawal example verified: printed its impact before accepting cancellation or approval.");
+}
 
 export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, workspaceBKey, cursorSecret }) {
   const userId = "fixture-evidence-withdrawal";
@@ -29,6 +61,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
 
   try {
     const baseUrl = `http://127.0.0.1:${await listen(server)}`;
+    await exerciseWithdrawalExample(baseUrl, apiKey);
     const owner = createMemoryClient({ baseUrl, apiKey });
     const foreign = createMemoryClient({ baseUrl, apiKey: workspaceBKey });
     const add = (text, evidenceRefs, metadata) => owner.add({ ...scope, text, evidenceRefs, metadata });
