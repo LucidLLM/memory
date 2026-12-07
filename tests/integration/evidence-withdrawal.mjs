@@ -143,12 +143,12 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     assert.deepEqual(profileBefore.attributes.map(({ key, value }) => [key, value]),
       [["queue", "crimson"], ["obsoleteFlag", true], ["checklist", true]]);
 
-    // Simulate a write failure after every memory change and before the durable receipt.
+    // Suppress insertion without an SQL error to verify the receipt must exist before commit.
     await database.query(`
       CREATE FUNCTION lucid_memory.reject_fixture_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         IF NEW.user_id = 'fixture-evidence-withdrawal' THEN
-          RAISE EXCEPTION 'Synthetic withdrawal receipt failure' USING ERRCODE = '23514';
+          RETURN NULL;
         END IF;
         RETURN NEW;
       END;

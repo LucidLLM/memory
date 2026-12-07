@@ -428,11 +428,12 @@ export class MemoryStore {
         await this.keepAfterWithdrawal(client, scope, item, history);
         keptIds.push(item.id);
       }
-      await client.query(`
+      const applied = await client.query(`
         INSERT INTO lucid_memory.evidence_withdrawals
           (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids)
         VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[])
       `, [...key, reviewHash, deletedIds, keptIds]);
+      if (applied.rowCount !== 1) throw new Error("The evidence withdrawal receipt could not be stored.");
       return { deleted_ids: deletedIds, kept_ids: keptIds };
     });
   }

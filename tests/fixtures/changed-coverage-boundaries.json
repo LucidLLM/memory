@@ -87,6 +87,6 @@
     "sha256": "fe0c8d588e20bce5666ac4d5516865278ec9e55b52583e735e753ba2d5bb36df",
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Schema 10 memory state, embeddings and retention receipts survive upgrade. A scope-bound withdrawal receipt replays after restart.",
-    "fault": "Reject the withdrawal receipt insertion after curation and verify that PostgreSQL rolls back the entire change."
+    "fault": "Suppress receipt insertion after curation and verify that PostgreSQL rolls back the entire withdrawal."
   }
 }
