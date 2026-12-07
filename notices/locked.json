@@ -2,9 +2,9 @@
   "format": 1,
   "tool": "scripts/dependency-notices.py (Python 3.12)",
   "inputs": {
-    "package-lock.json": "0ee3d2ccae0148a439e68ee73ac37607d5b884ca34756c7a2e0758188c3b5ed6",
-    "packages/python/uv.lock": "affb7c61ada7cbee385c984c33108607407b769750635cf3a01ec5cc9039c014",
-    "packages/python/pyproject.toml": "c9088f5e8ee5a2bee5206fa665d760994e5d59bc2186b48fbf6fff144ddcf2b4"
+    "package-lock.json": "d10b621f9106d4947bd5f5c3cac95dd7b35c1e44ed4ce456bda1c9a4bf25a868",
+    "packages/python/uv.lock": "56f1303db30cee7e129729a9f39a05ad61aca768861236062f9b203fce1fe6c7",
+    "packages/python/pyproject.toml": "d60bb0b5472c746e89562c21c351bbf6286e97f62a41250cce9f8f7a691597ce"
   },
   "packages": [
     {

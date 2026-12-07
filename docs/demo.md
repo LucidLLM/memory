@@ -68,6 +68,8 @@ Run `npm ci --include=dev --ignore-scripts --no-audit --no-fund` and `npm run bu
 
 The synthetic aliases are for a private loopback demo. The host issues a 30-minute opaque HttpOnly cookie scoped to `/api` with SameSite Strict. It rotates state and CSRF on identity changes, sets Secure when the configured origin uses HTTPS, and keeps sessions in memory. Non-GET Memory calls require the exact Origin and the active session's CSRF token. An anonymous selection requires the exact Origin and JSON. The service derives workspace authority from the BFF credential, and the BFF derives user scope from the session.
 
+The demo host also serves the [exact-duplicate preview route](api.md#preview-exact-duplicate-consolidation) for browser SDK consumers. A preview uses the active session and the standard same-origin and CSRF checks for JSON requests. The [TypeScript example](../examples/plain/README.md#preview-exact-duplicates) demonstrates the read-only workflow.
+
 ## Walkthrough
 
 Use the optional **Source reference** field to associate a saved fact with an application identifier such as `Notebook.Page-12`. The detail view shows it as plain text under **Source reference at creation**. Edits preserve it. Switching to another identity and deleting the original record remove it from the visible detail. Use the [context preview](#assemble-an-agent-context-preview) to inspect the selected text and IDs.

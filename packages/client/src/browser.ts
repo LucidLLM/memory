@@ -1,7 +1,7 @@
 import { contractState } from "@lucidllm/memory-contracts";
 import { memoryMethods } from "./client.js";
 import { requester, safePrefix } from "./transport.js";
-import { MemoryApiError, type MemoryClient, type MemoryHistoryClient } from "./types.js";
+import { MemoryApiError, type MemoryClient, type MemoryFilteredSemanticCoverageClient, type SearchMode } from "./types.js";
 
 export const browserClientState = contractState;
 export { MemoryApiError } from "./types.js";
@@ -13,9 +13,9 @@ export type HostMemoryClientOptions = {
   timeoutMs?: number;
   csrfToken?: () => string | undefined;
 };
-export type HostMemoryClient = MemoryClient;
+export type HostMemoryClient<Mode extends SearchMode = "lexical"> = MemoryClient<Mode>;
 
-export function createHostMemoryClient(options: HostMemoryClientOptions): MemoryHistoryClient {
+export function createHostMemoryClient(options: HostMemoryClientOptions): MemoryFilteredSemanticCoverageClient {
   const base = typeof options.basePath === "string" && safePrefix(options.basePath);
   if (!base) throw new MemoryApiError("validation");
   return memoryMethods(requester({

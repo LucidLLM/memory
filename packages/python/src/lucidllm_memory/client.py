@@ -1,13 +1,17 @@
 """Asynchronous transport and synchronous facade over an owned event loop."""
 
 import asyncio
+import builtins
 from collections.abc import Callable, Coroutine
 from typing import Any, Self
 
 import httpx
 
 from . import wire
-from .models import JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult, Receipt, SearchResult, Status
+from .models import (
+    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage, FilteredSemanticIndexCoverage, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
+    Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
+)
 from .wire import UNSET, RequestSpec, Unset
 
 
@@ -51,7 +55,7 @@ class AsyncMemoryClient:
     async def _send[T](self, spec: RequestSpec[T], budget: float) -> T:
         loop = asyncio.get_running_loop()
         expires = loop.time() + budget
-        read = spec.method == "GET" or spec.path == "/v1/memories/search"
+        read = spec.read_only
         error: MemoryApiError
         try:
             async with asyncio.timeout_at(expires):
@@ -99,9 +103,10 @@ class AsyncMemoryClient:
 
     async def add(
         self, *, user_id: str, text: str, metadata: JsonObject | Unset = UNSET, source_ref: str | Unset = UNSET,
+        evidence_refs: list[str] | Unset = UNSET,
         idempotency_key: str | Unset = UNSET, timeout: float | None = None,
     ) -> Receipt:
-        return await self._request(wire.add, user_id, text, metadata, source_ref, idempotency_key, timeout=timeout)
+        return await self._request(wire.add, user_id, text, metadata, source_ref, evidence_refs, idempotency_key, timeout=timeout)
 
     async def list(
         self, *, user_id: str, limit: int | Unset = UNSET, cursor: str | Unset = UNSET, timeout: float | None = None,
@@ -111,15 +116,74 @@ class AsyncMemoryClient:
     async def search(
         self, *, user_id: str, query: str, limit: int | Unset = UNSET,
         source_ref: str | Unset = UNSET, created_from: str | Unset = UNSET,
-        metadata_equals: MetadataEquals | Unset = UNSET, explain: bool | Unset = UNSET, timeout: float | None = None,
+        metadata_equals: MetadataEquals | Unset = UNSET, explain: bool | Unset = UNSET,
+        mode: SearchMode | Unset = UNSET, timeout: float | None = None,
     ) -> SearchResult:
-        return await self._request(wire.search, user_id, query, limit, source_ref, created_from, metadata_equals, explain, timeout=timeout)
+        return await self._request(wire.search, user_id, query, limit, source_ref, created_from, metadata_equals, explain, mode, timeout=timeout)
+
+    async def semantic_index_coverage(self, *, user_id: str, timeout: float | None = None) -> SemanticIndexCoverage:
+        return await self._request(wire.semantic_index_coverage, user_id, timeout=timeout)
+
+    async def filtered_semantic_index_coverage(
+        self, *, user_id: str, source_ref: str | Unset = UNSET, created_from: str | Unset = UNSET,
+        metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
+    ) -> FilteredSemanticIndexCoverage:
+        return await self._request(wire.filtered_semantic_index_coverage, user_id, source_ref, created_from,
+                                   metadata_equals, timeout=timeout)
+
+    async def index_memory(
+        self, *, user_id: str, id: str, if_revision: str, timeout: float | None = None,
+    ) -> SemanticIndexReceipt:
+        return await self._request(wire.index_memory, user_id, id, if_revision, timeout=timeout)
+
+    async def apply_retention(
+        self, *, user_id: str, created_through: str, items: builtins.list[RetentionTarget],
+        source_ref: str | Unset = UNSET, metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
+    ) -> RetentionApplyReceipt:
+        return await self._request(wire.apply_retention, user_id, created_through, items, source_ref,
+                                   metadata_equals, timeout=timeout)
+
+    async def refresh_profile(
+        self, *, user_id: str, keys: builtins.list[str], timeout: float | None = None,
+    ) -> DerivedProfile:
+        return await self._request(wire.refresh_profile, user_id, keys, timeout=timeout)
+
+    async def lookup_evidence(
+        self, *, user_id: str, evidence_ref: str, limit: int | Unset = UNSET, cursor: str | Unset = UNSET,
+        timeout: float | None = None,
+    ) -> EvidenceLookupPage:
+        return await self._request(wire.lookup_evidence, user_id, evidence_ref, limit, cursor, timeout=timeout)
+
+    async def preview_retention(
+        self, *, user_id: str, created_through: str, limit: int | Unset = UNSET, cursor: str | None | Unset = UNSET,
+        source_ref: str | Unset = UNSET, metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
+    ) -> RetentionPreview:
+        return await self._request(wire.preview_retention, user_id, created_through, limit, source_ref,
+                                   metadata_equals, cursor, timeout=timeout)
+
+    async def discover_consolidation_candidates(self, *, user_id: str, timeout: float | None = None) -> ConsolidationCandidates:
+        return await self._request(wire.discover_consolidation_candidates, user_id, timeout=timeout)
+
+    async def preview_consolidation(
+        self, *, user_id: str, keep_id: str, remove_id: str, timeout: float | None = None,
+    ) -> ConsolidationPreview:
+        return await self._request(wire.preview_consolidation, user_id, keep_id, remove_id, timeout=timeout)
+
+    async def decide_consolidation(
+        self, *, user_id: str, keep_id: str, remove_id: str, keep_revision: str, remove_revision: str,
+        decision: ConsolidationDecision, timeout: float | None = None,
+    ) -> ConsolidationDecisionReceipt:
+        return await self._request(wire.decide_consolidation, user_id, keep_id, remove_id,
+                                   keep_revision, remove_revision, decision, timeout=timeout)
 
     async def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
         return await self._request(wire.get, user_id, id, timeout=timeout)
 
     async def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
         return await self._request(wire.previous, user_id, id, timeout=timeout)
+
+    async def history(self, *, user_id: str, id: str, timeout: float | None = None) -> RevisionHistoryResult:
+        return await self._request(wire.history, user_id, id, timeout=timeout)
 
     async def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return await self._request(wire.update, user_id, id, patch, timeout=timeout)
@@ -178,10 +242,11 @@ class MemoryClient:
 
     def add(
         self, *, user_id: str, text: str, metadata: JsonObject | Unset = UNSET, source_ref: str | Unset = UNSET,
+        evidence_refs: list[str] | Unset = UNSET,
         idempotency_key: str | Unset = UNSET, timeout: float | None = None,
     ) -> Receipt:
         return self._run(self._async.add, user_id=user_id, text=text, metadata=metadata, source_ref=source_ref,
-                         idempotency_key=idempotency_key, timeout=timeout)
+                         evidence_refs=evidence_refs, idempotency_key=idempotency_key, timeout=timeout)
 
     def list(self, *, user_id: str, limit: int | Unset = UNSET, cursor: str | Unset = UNSET, timeout: float | None = None) -> Page:
         return self._run(self._async.list, user_id=user_id, limit=limit, cursor=cursor, timeout=timeout)
@@ -189,16 +254,76 @@ class MemoryClient:
     def search(
         self, *, user_id: str, query: str, limit: int | Unset = UNSET,
         source_ref: str | Unset = UNSET, created_from: str | Unset = UNSET,
-        metadata_equals: MetadataEquals | Unset = UNSET, explain: bool | Unset = UNSET, timeout: float | None = None,
+        metadata_equals: MetadataEquals | Unset = UNSET, explain: bool | Unset = UNSET,
+        mode: SearchMode | Unset = UNSET, timeout: float | None = None,
     ) -> SearchResult:
         return self._run(self._async.search, user_id=user_id, query=query, limit=limit, source_ref=source_ref,
-                         created_from=created_from, metadata_equals=metadata_equals, explain=explain, timeout=timeout)
+                         created_from=created_from, metadata_equals=metadata_equals, explain=explain, mode=mode, timeout=timeout)
+
+    def semantic_index_coverage(self, *, user_id: str, timeout: float | None = None) -> SemanticIndexCoverage:
+        return self._run(self._async.semantic_index_coverage, user_id=user_id, timeout=timeout)
+
+    def filtered_semantic_index_coverage(
+        self, *, user_id: str, source_ref: str | Unset = UNSET, created_from: str | Unset = UNSET,
+        metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
+    ) -> FilteredSemanticIndexCoverage:
+        return self._run(self._async.filtered_semantic_index_coverage, user_id=user_id, source_ref=source_ref,
+                         created_from=created_from, metadata_equals=metadata_equals, timeout=timeout)
+
+    def index_memory(
+        self, *, user_id: str, id: str, if_revision: str, timeout: float | None = None,
+    ) -> SemanticIndexReceipt:
+        return self._run(self._async.index_memory, user_id=user_id, id=id, if_revision=if_revision, timeout=timeout)
+
+    def apply_retention(
+        self, *, user_id: str, created_through: str, items: builtins.list[RetentionTarget],
+        source_ref: str | Unset = UNSET, metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
+    ) -> RetentionApplyReceipt:
+        return self._run(self._async.apply_retention, user_id=user_id, created_through=created_through, items=items,
+                         source_ref=source_ref, metadata_equals=metadata_equals, timeout=timeout)
+
+    def refresh_profile(
+        self, *, user_id: str, keys: builtins.list[str], timeout: float | None = None,
+    ) -> DerivedProfile:
+        return self._run(self._async.refresh_profile, user_id=user_id, keys=keys, timeout=timeout)
+
+    def lookup_evidence(
+        self, *, user_id: str, evidence_ref: str, limit: int | Unset = UNSET, cursor: str | Unset = UNSET,
+        timeout: float | None = None,
+    ) -> EvidenceLookupPage:
+        return self._run(self._async.lookup_evidence, user_id=user_id, evidence_ref=evidence_ref, limit=limit,
+                         cursor=cursor, timeout=timeout)
+
+    def preview_retention(
+        self, *, user_id: str, created_through: str, limit: int | Unset = UNSET, cursor: str | None | Unset = UNSET,
+        source_ref: str | Unset = UNSET, metadata_equals: MetadataEquals | Unset = UNSET, timeout: float | None = None,
+    ) -> RetentionPreview:
+        return self._run(self._async.preview_retention, user_id=user_id, created_through=created_through, limit=limit,
+                         cursor=cursor, source_ref=source_ref, metadata_equals=metadata_equals, timeout=timeout)
+
+    def discover_consolidation_candidates(self, *, user_id: str, timeout: float | None = None) -> ConsolidationCandidates:
+        return self._run(self._async.discover_consolidation_candidates, user_id=user_id, timeout=timeout)
+
+    def preview_consolidation(
+        self, *, user_id: str, keep_id: str, remove_id: str, timeout: float | None = None,
+    ) -> ConsolidationPreview:
+        return self._run(self._async.preview_consolidation, user_id=user_id, keep_id=keep_id, remove_id=remove_id, timeout=timeout)
+
+    def decide_consolidation(
+        self, *, user_id: str, keep_id: str, remove_id: str, keep_revision: str, remove_revision: str,
+        decision: ConsolidationDecision, timeout: float | None = None,
+    ) -> ConsolidationDecisionReceipt:
+        return self._run(self._async.decide_consolidation, user_id=user_id, keep_id=keep_id, remove_id=remove_id,
+                         keep_revision=keep_revision, remove_revision=remove_revision, decision=decision, timeout=timeout)
 
     def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
         return self._run(self._async.get, user_id=user_id, id=id, timeout=timeout)
 
     def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
         return self._run(self._async.previous, user_id=user_id, id=id, timeout=timeout)
+
+    def history(self, *, user_id: str, id: str, timeout: float | None = None) -> RevisionHistoryResult:
+        return self._run(self._async.history, user_id=user_id, id=id, timeout=timeout)
 
     def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return self._run(self._async.update, user_id=user_id, id=id, patch=patch, timeout=timeout)

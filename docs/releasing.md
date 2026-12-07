@@ -28,11 +28,11 @@ Use coordinated npm versions and exact internal dependencies for the five packag
 
 Run `bash scripts/autodev-verify 1D` at the repository root. Run `bash scripts/autodev-verify E12` for cumulative verification, including the guarded previous-text draft flow. It reruns the workspace, PostgreSQL, installed SDK, example and browser gates before starting isolated Compose install and restore checks. It stages exactly five npm tarballs, one Python wheel and one Python sdist under ignored `dist/autodev-release/`. It prints SHA-256 checksums and leaves the checksum manifest for GitHub's separate upload staging. Before a new run it moves a recognized earlier archive set to `dist/autodev-previous-*/`. Unexpected files or changed checksums require inspection before retrying.
 
-The service uses PostgreSQL 16 and requires schema revision 4 for readiness. Use explicit migrations for earlier compatible schemas. Build from the exact checkout and review the prepared packages before distribution.
+The verification workflow retests marked pushes to `main` or the subscription campaign branch. The default-branch publisher checks the exact run and the archive hashes before creating a commit-specific private GitHub prerelease. This source uses PostgreSQL 16 and requires schema revision 10 for readiness. Use the [explicit upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
 
 ## Current local candidate
 
-The coordinated npm packages use `0.1.0-dev.14` and the Python wheel and source distribution use `0.1.0.dev14`. They use HTTP v1 and PostgreSQL schema revision 4. Stage each candidate in its own verified output directory and record its source and archive hashes. The updated dependency notices changed the distribution bytes, so this candidate has distinct versioned filenames from the earlier dev13 package set.
+The LucidLLM dev16 private preview uses npm `0.1.0-dev.16`, Python `0.1.0.dev16`, HTTP v1 and PostgreSQL schema 10. It incorporates the dev15 feature source and preserves this snapshot's project NOTICE in the distribution archives. Record the source commit and archive hashes for each candidate. [Snapshot provenance](source-audit.md#schema-10-source-snapshot).
 
 Check packed and installed identity, dependency metadata, license and notice bytes. The npm check ties the clean-consumer lockfile integrity to each packed archive. The Python check compares the wheel and source distribution headers against the project metadata. Select and verify any public repository, issue tracker or support links before adding them to release metadata.
 

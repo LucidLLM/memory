@@ -14,65 +14,118 @@ Use JSON for JSON requests, reject unknown request fields and validate responses
 | --- | --- | --- |
 | `GET /health` | None | `200`, liveness status |
 | `GET /ready` | None | `200`, readiness status |
-| `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
+| `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?,evidence_refs?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
 | `GET /v1/memories` | Query `user_id`, optional `limit` and `cursor` | `200`, `{items,next_cursor}`. Cursor is a string or `null`. |
-| `POST /v1/memories/search` | Body `{user_id,query,limit?,source_ref?,created_from?,metadata_equals?,explain?}` | `200`, `{items}` with `explanation` when requested |
+| `POST /v1/memories/search` | Body `{user_id,query,limit?,source_ref?,created_from?,metadata_equals?,explain?,mode?}` | `200`, `{items}` with `explanation` when requested |
+| `POST /v1/memories/{id}/semantic-index` | Body `{user_id,if_revision}` | `200`, `{id,revision}` indexing receipt |
+| `GET /v1/memories/semantic-index/coverage` | Query `user_id` | `200`, `{scanned_count,indexed_count,truncated}` |
+| `POST /v1/memories/semantic-index/coverage` | `user_id` and optional `source_ref`, `created_from`, `metadata_equals` | `200`, `{scanned_count,matching_count,indexed_count,truncated}` |
+| `GET /v1/memories/consolidation/candidates` | Query `user_id` | `200`, `{groups,scanned_count,truncated}` |
+| `POST /v1/memories/consolidation/preview` | Body `{user_id,keep_id,remove_id}` | `200`, reviewed records and proposed replacement |
+| `POST /v1/memories/consolidation/decision` | Body `{user_id,keep_id,remove_id,keep_revision,remove_revision,decision}` | `200`, content-free decision receipt |
+| `POST /v1/memories/retention/preview` | Body `{user_id,created_through,limit?,source_ref?,metadata_equals?,cursor?}` | `200`, `{items,has_more,next_cursor?}` with current candidate revisions |
+| `POST /v1/memories/retention/apply` | Body `{user_id,created_through,items,source_ref?,metadata_equals?}` | `200`, `{deleted_ids}` for the reviewed batch |
+| `POST /v1/memories/evidence/lookup` | Body `{user_id,evidence_ref,limit?,cursor?}` | `200`, `{items,next_cursor}` with current revisions and evidence membership |
+| `POST /v1/memories/profile/refresh` | Body `{user_id,keys}` | `200`, `{attributes}` with typed values and current revision evidence |
 | `GET /v1/memories/{id}` | Query `user_id` | `200`, Memory record |
 | `GET /v1/memories/{id}/previous` | Query `user_id` | `200`, `{current_revision,previous}` for a scoped live record |
-| `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?}` with text or metadata | `200`, updated Memory record |
+| `GET /v1/memories/{id}/history` | Query `user_id` | `200`, `{current_revision,items}` with up to five retained predecessors |
+| `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?,retain_history?,change_reason?,evidence_refs?}` with text, metadata or evidence | `200`, updated Memory record |
 | `DELETE /v1/memories/{id}` | Query `user_id` | `204`, empty response |
 
 Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
 
-A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when the caller provided a reference at creation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
+A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when supplied at creation or inherited through an approved consolidation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
 
 ## Validation and ordering
 
 - Treat `user_id` as an opaque, case-sensitive caller identifier. Require a nonempty value that is within 256 UTF-8 bytes, excluding control characters and leading and trailing whitespace. Keep the exact accepted value.
 - Treat memory text as UTF-8 data. Require at least one non-whitespace character and allow up to 32 KiB on create or update. Preserve accepted text, including whitespace. Reject characters the storage driver cannot represent, including U+0000 and unpaired surrogates. These constraints apply to string fields before persistence.
 - Metadata is a JSON object with string keys and JSON values. Default to `{}` when omitted on create. Bound canonical metadata to 16 KiB and depth 16. Keep reserved plumbing outside caller metadata. Reject unsafe ambiguity such as non-finite numbers and an integer outside the interoperable IEEE 754 safe range. Do not merge caller objects into trusted configuration.
-- PATCH preserves omitted fields and replaces supplied fields, with full replacement of metadata. Reject `null` and an empty patch. Apply the change atomically to the scoped row. Concurrent valid writes have last committed update semantics. Supply `if_revision` to guard the edit against later changes. Use `retain_previous: true` on a guarded edit to retain the previous version.
+- PATCH preserves omitted text and metadata and replaces supplied values in full. Every edit assigns evidence to its new revision using the [evidence reference rules](#revision-evidence). Reject `null` and an empty patch. Apply the change atomically to the scoped row. Concurrent valid writes have last committed update semantics. Supply `if_revision` to guard the edit against later changes. Use `retain_previous: true` on a guarded edit to retain the previous version.
 - The body size ceiling is 64 KiB for UTF-8 JSON. Return a stable error if it is exceeded. Use a default list and search limit of 20 and allow integers from 1 to 100. Reject duplicate query parameters or values that fail parsing.
-- Require a nonblank query of up to 1,024 UTF-8 bytes. Phase 1 uses PostgreSQL `plainto_tsquery` with `simple` tokenization on memory text and orders by `ts_rank_cd DESC, created_at DESC, id DESC`. A tokenless accepted query returns an empty collection. Search returns one bounded page and does not expose internal relevance scores.
+- Require a nonblank query of up to 1,024 UTF-8 bytes. Lexical search uses PostgreSQL `plainto_tsquery` with `simple` tokenization on memory text and orders by `ts_rank_cd DESC, created_at DESC, id DESC`. A tokenless accepted query returns an empty collection. Search returns one bounded page and does not expose internal relevance scores.
 - List sorts by `created_at DESC, id DESC`. Its opaque, versioned HMAC-signed cursor contains the exact position, scope binding and enough information to reject reuse under another list scope. The cursor encodes the minimal position and a keyed scope digest. Treat it as opaque and keep it out of logs. Cursor strings must contain 1 to 1,024 Unicode code points and exclude U+0000 and unpaired surrogates. Tie the cursor to path and scope, excluding limit so the page size can change. Keep the cursor-signing secret stable across restarts. Rotating only the API bearer for the same workspace preserves a cursor in its original user scope. Rotating the cursor-signing secret invalidates earlier continuations. Writes between pages can change what a traversal sees.
 
 ## Source reference
 
 An explicit add may include one case-sensitive `source_ref` of 1 to 128 ASCII letters, digits, periods, underscores, tildes or hyphens, for example `Notebook.Page-12`. Omit it when the application has no reference. Empty values, `null`, whitespace and other characters fail validation. The reference is an application-supplied identifier. The service stores it with the scoped memory and returns it through get, list, search results and successful patches. It applies the same workspace and user predicates as it does for text and metadata.
 
-The reference records what the caller supplied at creation and can stay with edited text. The application owns the reference namespace, any source content or access policy and any lookup it chooses to perform. The service treats the value as opaque text. It performs no lookup. Only memory text contributes lexical matches and relevance. PATCH rejects `source_ref`. Delete clears the stored reference along with memory content. Pre-E01 records and adds without a reference keep their existing wire shape and omit it.
+The reference can stay with edited text. Approved consolidation can transfer a single legacy source from a duplicate to a survivor that has none. The application owns the reference namespace, any source content or access policy and any lookup it chooses to perform. The service treats the value as opaque text. It performs no lookup. Only memory text contributes lexical matches and relevance. PATCH rejects `source_ref`. Delete clears the stored reference along with memory content. Pre-E01 records and adds without a reference keep their existing wire shape and omit it.
 
-Use `source_ref` in a search body to keep only live records with the exact, case-sensitive reference and matching text in the authorized scope. The filter is applied before ranking and the limit. The text query remains required. Omit the filter for ordinary keyword search, including records with no reference. Empty and null values return `400 validation_error`. Search returns one bounded page. List still uses its existing separate cursor and has no source filter.
+Use `source_ref` in a search body to keep only live records with the exact, case-sensitive reference in the authorized scope. The filter is applied before ranking and the limit. The text query remains required. Omit the filter to search across all sources, including records with no reference. Empty and null values return `400 validation_error`. Search returns one bounded page. List still uses its existing separate cursor and has no source filter.
 
 Filtered calls require E04 or later. Earlier services reject the added field with `400 validation_error`. The SDKs surface the error and send one request.
 
+## Revision evidence
+
+Use optional `evidence_refs` on create to associate one to eight application-owned IDs with the initial revision. Each ID contains 1–128 characters from `[A-Za-z0-9._~-]`. The array preserves input order and comparison is case-sensitive. Duplicate IDs, empty create arrays and `null` return `400 validation_error`. The caller supplies and resolves these references under its own access policy. They represent evidence the caller associated with the revision. The service stores the IDs without opening the source.
+
+Get, list and search include `evidence_refs` on live results that have evidence. Evidence IDs have no effect on lexical matches, ranking or the exact `source_ref` filter. Each edit creates a new revision. Send the complete evidence array with the current `if_revision` to attach it to that new revision. An omitted array or `[]` gives the new revision no evidence. A guarded patch can supply only the evidence array to attach, replace or clear it without rewriting text or metadata.
+
+With `retain_previous: true` or `retain_history: true`, references on the replaced revision remain available through the retained snapshot. To clear evidence from both live and retained revisions of a record, submit a guarded `{"evidence_refs":[],"if_revision":"…"}` with both retention flags omitted. Delete clears current and retained evidence atomically. Each projection uses the record's workspace and user scope. Use opaque IDs and apply the referenced system's own lookup and deletion rules there.
+
+Responses omit `evidence_refs` when a revision has no evidence, including those migrated from schema 6. A client can omit the field when calling an older service. Starting with schema 7, create, patch, previous and history support the field.
+
+### Find records that reference a revoked evidence ID
+
+Call `POST /v1/memories/evidence/lookup` with the explicit `user_id` and one exact, case-sensitive `evidence_ref`. The bearer supplies workspace authority. Each match includes only `id`, `current_revision`, `live` and `retained`. The two flags indicate where the reference appears and can both be true. Retained matches include the immediate predecessor and older retained snapshots. Tombstones and references in the legacy `source_ref` field are excluded. This read uses schema 10 and requires no provider.
+
+Omit `cursor` for the first page. `limit` sets the number of live records inspected per page, from 1 to 100 with a default of 20, and the service checks for one additional live row. Pages scan in descending creation-time and UUID order. Continue with every non-null `next_cursor`, including after an empty `items` page. A null response cursor ends the scan. Use the same workspace, user and exact evidence ID on each request. Page size may change. A malformed or mismatched signed token returns `400 invalid_cursor`. Invalid request fields, including a null request cursor, return `400 validation_error`. You can retry a read with its original cursor. Each request observes current committed data.
+
+For services that predate lookup, traverse the scoped list and read history for each listed ID. Match the exact ID in live and retained evidence arrays. Compare the listed revision to history's `current_revision` and reread on a mismatch. Treat a scoped 404 as a missing record and keep interrupted scans partial. The exact legacy-source filter takes a lexical query and covers the legacy field separately.
+
+Review the affected record and decide whether to correct its content, keep it with other evidence, or delete it. To preserve unaffected live evidence, send the full remaining evidence array with the reviewed live revision as the guard. Omit both retention flags to clear all retained snapshots on that record, including unrelated snapshots. Deleting a record also clears its snapshots. A stale guard leaves all revisions intact. Fetch the current record and history before reviewing another edit. Any edit invalidates the current semantic index entry.
+
+Each lookup page reads a single database snapshot. A traversal can miss a record created ahead of its cursor or a reference attached to a record already inspected. An approved consolidation can move the only matching reference from an unscanned duplicate to a survivor already passed by the cursor. The duplicate becomes a tombstone, so the continuation can reach the end with zero matches even though the survivor carries the ID.
+
+Before the final sweep, stop and drain application writes that could attach or transfer the revoked ID in this scope, including queued consolidation approvals and restores from retained versions. Start that sweep with no cursor. Follow every continuation, review any matches against the current content and history, and repeat from the first page after remediation to verify that the scoped lookup is empty. Keep the revoked ID excluded from subsequent writes. A scan establishes stored references within the inspected scope. Copies in memory text, metadata or external systems need separate review. [Runnable Node audit](../examples/plain/README.md#audit-a-revoked-evidence-id), [interleaved consolidation example](../examples/plain/README.md#recheck-revoked-evidence-after-consolidation).
+
 ## Creation-time cutoff
 
-Use the optional `created_from` search body field to keep live lexical matches whose stored `created_at` is at or after the cutoff. Supply a UTC RFC 3339 string with exactly three fractional digits, such as `2026-04-01T12:00:00.001Z`. Years 0001 through 9999 are supported. Invalid dates, leap seconds, offsets, missing or extra precision and `null` return `400 validation_error`.
+Use the optional `created_from` search body field to keep live search candidates whose stored `created_at` is at or after the cutoff. Supply a UTC RFC 3339 string with exactly three fractional digits, such as `2026-04-01T12:00:00.001Z`. Years 0001 through 9999 are supported. Invalid dates, leap seconds, offsets, missing or extra precision and `null` return `400 validation_error`.
 
-The cutoff combines with the authorized workspace, user, live text and optional exact source before ranking and limiting. An edit leaves a record's original creation time intact. Omit the cutoff for ordinary search. List retains its separate cursor contract. Services before E09 return a validation error for the new field.
+The cutoff combines with the authorized workspace, user, selected search mode and optional exact source before ranking and limiting. An edit leaves a record's original creation time intact. Omit the cutoff for ordinary search. List retains its separate cursor contract. Services before E09 return a validation error for the new field.
 
 ## Exact metadata string filter
 
 Set `metadata_equals` to `{"key":"Ticket.Label","value":"ready"}` in the search body. The closed object takes one nonempty key of up to 128 UTF-8 bytes and a string value of up to 256 UTF-8 bytes. An empty value matches a stored empty string. A dot is a literal character in a top-level key. Both strings preserve case, whitespace and Unicode representation. NUL and unpaired surrogates return `400 validation_error`, as do missing or extra fields and nonstring values.
 
-A record is eligible when the literal property exists and its live JSON value is the exact string. A number, boolean, null, array or object cannot satisfy it. The condition combines with the authorized scope, live lexical query, exact source and creation cutoff before rank and limit. Retained previous metadata does not participate. Omit the object for searches across all metadata. Earlier services return a validation error for the new field. List retains its existing cursor contract.
+A record is eligible when the literal property exists and its live JSON value is the exact string. A number, boolean, null, array or object cannot satisfy it. The condition combines with the authorized scope, selected search mode, exact source and creation cutoff before rank and limit. Retained previous metadata does not participate. Omit the object for searches across all metadata. Earlier services return a validation error for the new field. List retains its existing cursor contract.
 
 ## Search explanations
 
-Set `explain: true` in a search body to get one `explanation` object alongside the same ordered `items`. The descriptor covers live lexical matching and exact source filtering. The creation cutoff and metadata filter are carried in the caller's submitted criteria.
+Set `explain: true` in a search body to get one `explanation` object alongside the same ordered `items`. The descriptor identifies the selected search mode and whether an exact source filter was applied. The creation cutoff and metadata filter are carried in the caller's submitted criteria.
 
 ```json
 {"mode":"lexical","matched_on":"live_text","source_filter_applied":true}
 ```
 
-Every returned item satisfied the lexical match on current text in the authorized scope. A true `source_filter_applied` means the request also applied its exact source filter. The explanation describes the criteria used even when `items` is empty. It contains no query terms, source values, excerpts, scores or reasons for relative rank. An omitted or false `explain` returns the ordinary `{items}` shape. Invalid flag types return `400 validation_error`.
+Lexical results matched current text. Semantic results used the current indexed revision and return `matched_on: "live_embedding"`. A true `source_filter_applied` means the request also applied its exact source filter. The explanation describes the criteria used even when `items` is empty. It contains no query terms, source values, excerpts, scores or reasons for relative rank. An omitted or false `explain` returns the ordinary `{items}` shape. Invalid flag types return `400 validation_error`.
 
 Explained calls require E06 or later. Earlier services reject the unknown request field. The SDKs omit the flag for ordinary and explicit-false calls and surface errors on requests with it enabled.
 
+## Optional semantic search
+
+Enable the [loopback embedding provider](../services/memory/README.md#optional-semantic-search) on the migrated service. First get the scoped memory and send its current `revision` as `if_revision` to `POST /v1/memories/{id}/semantic-index` with the explicit `user_id`. The service embeds the current text and stores the vector only if that revision is still live in the authorized workspace and user. A successful write returns `{id,revision}` without text, provider data or scores. It preserves the memory's edit token and timestamps. A stale live record returns `409 revision_conflict`. A missing, deleted or inaccessible record returns `404 not_found`.
+
+Choose `mode: "semantic"` in a search body to embed the query and rank matching records by exact cosine similarity. It searches current live revisions indexed with the configured model identity. The source, creation cutoff and metadata filters narrow the candidate set before ranking. Score ties use `created_at DESC, id DESC`. More than 256 eligible candidates returns `409 semantic_scope_too_large` even when the requested limit is smaller. Apply a filter to narrow the set. A successful search with no eligible records returns an empty list. Results have no score floor. A disabled, unreachable, malformed, timed-out or incompatible provider returns `503 semantic_unavailable`.
+
+Omit `mode` for provider-free lexical search or select `"lexical"` explicitly. Saves have no embedding side effects. Every edit and approved consolidation clears superseded embeddings in the corresponding database write. Delete clears the vector and its identity and revision. An index request can be repeated for the same live revision. After an uncertain result, repeat the same request or read the live revision before indexing a newer one. Changing model identity requires explicit reindexing for each selected current record. An empty or short result does not establish index coverage. See the [rebuild procedure](operations.md#reindex-after-changing-the-embedding-model). Older services reject the optional mode field and do not implement the indexing route.
+
+## Inspect semantic index coverage
+
+Call `GET /v1/memories/semantic-index/coverage?user_id=…` with the same authorized workspace and user as search. One read examines the newest 4,096 live records in `created_at DESC, id DESC` order. `scanned_count` reports how many it examined. `indexed_count` counts records whose stored embedding matches the configured identity and current revision. `truncated` is true when the scope contains older live records outside the window. Deleted records are excluded. This read returns counts and an overflow flag.
+
+An empty scope returns `{"scanned_count":0,"indexed_count":0,"truncated":false}`. A nonempty scope with fewer compatible projections than examined records has incomplete indexing in the window. Coverage uses the local database and succeeds during an embedding provider outage if semantic search is configured. The service returns `503 semantic_unavailable` when semantic search is disabled. Standard readiness, authentication and query validation still apply.
+
+To inspect a selected group, send a JSON POST to the same path. The optional selectors combine with AND and use the same semantics as search. `source_ref` is case-sensitive, `created_from` is inclusive with UTC millisecond precision, and `metadata_equals` matches a literal top-level key against an exact string, including an empty string. The server applies the selectors within the same scoped window. `matching_count` counts live matches and `indexed_count` counts current compatible projections among those matches. With no selectors, `matching_count` equals `scanned_count`. The JSON body keeps selectors out of the URL. This read can be repeated without changing stored state.
+
+With `truncated: false`, zero matches means the selector had no live records at the read snapshot. With `truncated: true`, older records may still match. Search applies its separate 256-candidate ranking limit to the selected set. Provider health, embedding quality and retrieval results require their own checks. Both reads use HTTP v1 and schema revision 10. The POST requires a service build that includes filtered coverage. See the [rebuild procedure](operations.md#reindex-after-changing-the-embedding-model) and [filtered-search diagnosis](operations.md#diagnose-empty-filtered-semantic-results).
+
 ## Conditional edits
 
-Use the `revision` from the live record you are editing as `if_revision` in PATCH. Include at least one of `text` and `metadata`. An invalid token or a token without an edit returns `400 validation_error`. A successful PATCH rotates the revision even when the supplied values match the previous ones. The existing unconditional PATCH stays available by omitting `if_revision`.
+Use the `revision` from the live record you are editing as `if_revision` in PATCH. Include at least one of `text`, `metadata` and `evidence_refs`. An invalid token or a token without an edit returns `400 validation_error`. A successful PATCH rotates the revision even when the supplied values match the previous ones. The existing unconditional PATCH stays available by omitting `if_revision`.
 
 A scoped live record with a different revision returns `409 revision_conflict` without writing data. Get the record again and let the user review the latest values before submitting another edit. The error does not return either revision or record content. Missing, deleted and out-of-scope records share the existing `404 not_found` behavior. Add receipts stay unchanged. Treat the revision token as an opaque precondition for the inspected record. The bearer credential and user scope continue to govern authorization.
 
@@ -80,23 +133,163 @@ New SDKs accept older record responses with no revision. Older services reject a
 
 ## One previous version
 
-PATCH can retain one immediate predecessor with `retain_previous: true`. Supply `if_revision` and at least one of `text` and `metadata`. A successful opted-in edit replaces any older predecessor with the prior live text, metadata, revision and last-update time. An accepted edit with the flag absent or false clears the predecessor. A rejected edit leaves both the live record and the predecessor intact.
+PATCH can retain the immediate predecessor with `retain_previous: true` or `retain_history: true`. Supply `if_revision` and at least one mutable field. A patch that sets only `retain_previous: true` replaces the previous version with the prior live text, metadata, revision and last-update time, and clears any older retained versions. An accepted edit without an enabled retention flag clears every predecessor. A rejected edit leaves the live record and its history intact.
 
 If PostgreSQL reaches its lock timeout during a guarded edit, the service returns `503 unavailable` and leaves the edit unapplied. After the lock clears, retry with the original `if_revision`. If another caller edited the record, the precondition still returns `409 revision_conflict`.
 
-Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or a previous object with `revision`, `text`, `metadata` and `updated_at`. Missing, deleted and out-of-scope records return the existing 404 response. Ordinary record reads, lists, search and creation receipts contain only their existing fields. Search indexes live text.
+Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or a previous object with `revision`, `text`, `metadata`, `updated_at` and optional `evidence_refs`. Missing, deleted and out-of-scope records return the existing 404 response. The retained snapshot is available only from the history routes. Search indexes live text.
 
-The retained snapshot stays readable to the same authorized scope until the next accepted edit or deletion. An older service rejects a PATCH containing the new flag and does not serve the history route. This contract covers read-only inspection.
+A pre-E03 service rejects `retain_previous` and does not serve the `/previous` route.
+
+## Bounded revision history
+
+Set `retain_history: true` in a guarded PATCH with text or metadata. Use `retain_previous: true` alongside it or omit `retain_previous`. The explicit combination `retain_history: true` and `retain_previous: false` returns `400 validation_error`. Each successful extended edit retains the prior live record and preserves up to four existing predecessors. The service drops the oldest predecessor at the cap. The history records successful opted-in edits in commit order even when timestamps tie.
+
+Read the scoped live record's history with `GET /v1/memories/{id}/history?user_id=...`. The response includes `current_revision` and an `items` array of up to five snapshots, newest first. Each snapshot contains `revision`, `text`, `metadata` and `updated_at`. An empty history has `items: []`. This endpoint reads the live revision and its retained snapshots together. Compare the returned revision with the displayed record before using a snapshot as the basis of an edit.
+
+Supply an optional `change_reason` with `retain_history: true`, a current `if_revision` and at least one mutable field. It is nonblank UTF-8 text of up to 512 bytes. The service preserves the supplied text and returns `change_reason` on the history item for the version the accepted edit replaced, including after later edits. Reasons are caller-supplied context and follow each snapshot's retention, access and deletion rules. Ordinary memory results and `/previous` omit change context. An [approved consolidation](#approve-or-reject-a-consolidation) adds the optional `consolidated_from` IDs to its predecessor in `/history`. A stale edit leaves the stored reason and snapshots intact.
+
+Retained versions have scope and deletion rules identical to the immediate predecessor. The server responds `404 not_found` after deletion and for records outside the authorized scope. Delete clears every snapshot. Snapshots from schema revisions 4 and 5 remain available after upgrading to schema revision 6 and omit `change_reason`. Earlier services reject the new PATCH field. Clients should omit the reason when sending edits to one of those services.
+
+### Recover retained values
+
+Read the live record and its history in the same authorized scope. Check that the history's `current_revision` matches the live revision you reviewed, then select the snapshot by its own `revision`. Submit the snapshot's `text`, complete `metadata` and `evidence_refs` in a new PATCH. Use an empty evidence list when the snapshot has no references. Set `if_revision` to the reviewed live revision and enable `retain_history`. An optional `change_reason` appears on the version this recovery replaces.
+
+Recovery creates a new live revision of the same memory ID. It keeps the live `source_ref`. Refresh a derived profile to see the current winning evidence after recovery. An explicitly indexed memory needs [reindexing](#optional-semantic-search) after the write. Recovery applies to values retained on a live record. Deletion also purges the snapshots of any duplicate removed during consolidation.
+
+An outdated live guard returns `409 revision_conflict` without changing history. Read the current record and history again for a fresh review. A deleted memory returns `404 not_found` on both history and recovery attempts. For a transport failure, follow the reconciliation procedure below before preparing another edit.
+
+### Reconcile an interrupted guarded edit
+
+Keep the original `if_revision` and patch when the connection fails before you receive a response. An exact retry with the original guard can apply only while that revision is still live. On `409 revision_conflict`, a different revision is live. The first request may have committed, or another writer may have won the guard. A matching live value can also come from an equivalent edit by another writer.
+
+An app that controls its write path can include a unique, non-sensitive correlation value in the `change_reason` of an opted-in history edit. Save the value with the original guard and reuse it only for an exact retry. Read history in the original authorized scope. Look for the snapshot with both the original guarded revision and the matching reason. That snapshot describes the state before the correlated correction. If it is the first item, `current_revision` identifies the resulting revision at the time of the read. Otherwise, the immediately newer snapshot identifies the resulting revision. Compare the latest live revision and content separately before proposing another edit.
+
+The reason is caller-supplied, so correlation assumes trusted writers reserve each value for one reviewed operation. With consecutive history-retaining edits, the correlation remains through four later edits. The fifth later edit evicts the predecessor with the reason, even though the resulting revision remains as the oldest snapshot. A history-clearing edit can remove the correlation earlier. After deletion the history route returns `404 not_found`, which also covers missing and out-of-scope records.
+
+If the app first checks after the correlation is gone, keep the outcome unresolved, preserve the draft for review and refresh the live state before presenting any new guarded edit. If the app previously confirmed the outcome and needs it later, it can keep the workspace and user scope, memory ID, opaque operation ID and resulting revision in authorized app storage. Apply the app's expiry and deletion rules to that record. [Runnable Node example](../examples/plain/README.md#verify-a-correction-after-a-lost-response).
+
+## Discover exact duplicate candidates
+
+Send `GET /v1/memories/consolidation/candidates?user_id=…` to group identical live text and JSON metadata within one authorized workspace and user. The service examines the newest 256 live records in one PostgreSQL statement, ordered by creation time descending and UUID descending. Text compares exactly, including case, whitespace and Unicode normalization. JSON object key order has no effect and array order matters.
+
+- `groups` contains arrays of at least two IDs, with each ID appearing at most once. IDs ascend within a group, and groups ascend by their first ID. Source references and evidence are evaluated separately in pair preview.
+- `scanned_count` counts all examined live records, including singletons. An empty scope returns `{"groups":[],"scanned_count":0,"truncated":false}`.
+- `truncated` is true when an older live record falls outside the window. A repeated read uses a fresh window. An empty result with `truncated: true` only describes that window.
+
+Discovery returns IDs without record content and performs no writes. Run [pair preview](#preview-exact-duplicate-consolidation) next to get current revisions, check compatible sources and evidence, and choose the survivor. The route is additive on the campaign branch's schema revision 10. [Runnable Node example](../examples/plain/README.md#discover-and-preview-exact-duplicates).
+
+### Audit older records with list
+
+Use the scoped list cursor to find older candidates. The Node client calls this `nextCursor` and Python calls it `next_cursor`. Continue until the cursor is null or your application reaches its page budget. Mark a budget-limited traversal as partial if a cursor remains. For one selected memory, compare its exact text and JSON metadata against each page, skipping its own ID. For an audit across the whole collection, carry candidate groups across page boundaries. List returns full records, so use a page budget that fits the application's data handling and request limits.
+
+Lexical search can shortlist candidates. It matches tokens and returns one page of at most 100 results, which can omit exact duplicates. List pages represent separate reads. A cursor moves toward older creation times, so a new record that sorts above its boundary can be missed during that traversal. A later page can reflect an edit to an older record. Run an audit during a quiet period when you need a stable set. Preview each chosen pair to confirm that the records are still live and compatible and to inspect its current revisions and evidence. Use those reviewed revisions when submitting the decision. [Runnable Node example](../examples/plain/README.md#find-exact-duplicates-across-pages). [Audit with interleaved writes](../examples/plain/README.md#audit-duplicates-beyond-the-discovery-window).
+
+## Preview exact duplicate consolidation
+
+Send an explicit `user_id` and two distinct memory UUIDs to `POST /v1/memories/consolidation/preview`. The caller chooses `keep_id` as the proposed survivor and `remove_id` as the proposed removal. The service reads both live records in one database statement under the authorized workspace and the supplied user. An absent, deleted or out-of-scope record returns the same `404 not_found`, including when the other ID is accessible. Two spellings of the same UUID are rejected as `400 validation_error`.
+
+A successful result has these fields.
+
+| Field | Contents |
+| --- | --- |
+| `keep` | Survivor's `id`, current `revision`, and `source_ref` and `evidence_refs` when present |
+| `remove` | Removal candidate's `id`, current `revision`, and `source_ref` and `evidence_refs` when present |
+| `replacement` | Proposed text and metadata, the single legacy source if present, and the union of current evidence IDs if present |
+
+Text must match exactly, including case, whitespace and Unicode normalization. Compare metadata as JSON with key order ignored and array order preserved. Preserve the legacy source if either record has it and the other has the same reference or none. Build the distinct, case-sensitive evidence union in survivor order followed by the new IDs from the removal candidate. Different text, metadata, nonempty source references, or a combined evidence set above eight distinct IDs return `409 consolidation_conflict`.
+
+A preview returns the revisions observed during that call. A later preview reflects subsequent edits or deletions. The request performs no writes. Preview was introduced at schema revision 7.
+
+## Approve or reject a consolidation
+
+After review, send `POST /v1/memories/consolidation/decision` with the preview’s two IDs, both reviewed revisions, the same `user_id`, and `decision` set to `"approve"` or `"reject"`. For a new decision, the service locks both records in ID order, checks they are live and scoped, matches both revisions, and repeats the preview comparison in the same transaction.
+
+Approval keeps `keep_id` and writes a new survivor revision with the previewed replacement. Text and metadata match the reviewed records. The survivor inherits the sole legacy source and the ordered evidence union. The removal candidate becomes a content-free tombstone. Its previous revisions, source and evidence are cleared along with its live content. Its original create receipt still replays without restoring it. The survivor’s history records the transition on its replaced revision as `consolidated_from: {id,revision}`, using the removed ID and reviewed revision. It retains up to five snapshots under the existing history rules. A normal history reset clears this lineage, as does deleting the survivor. Evidence copied onto the survivor belongs to that revision and follows the survivor’s retention rules.
+
+Rejection leaves both memories and their history intact. A decision is terminal for this ordered pair of IDs and reviewed revisions, within the bearer’s workspace and explicit user. Reversing which record survives defines a separate proposal. A decision receipt contains only `{decision,keep_id,remove_id,keep_revision}`. The `keep_revision` is the new revision on approval and the reviewed revision on rejection.
+
+Retry an ambiguous decision with the identical pair, revisions, scope and decision. Its durable receipt replays after an intervening edit, delete or restart. The service uses the reviewed tuple as the replay key. Sending the opposite decision for that tuple returns `409 consolidation_conflict`. A new decision returns `404 not_found` if either candidate is missing, deleted or outside scope, `409 revision_conflict` if either live revision changed, and `409 consolidation_conflict` if the exact-duplicate comparison fails. Re-review the pair before attempting a decision against newer revisions.
+
+Decisions and lineage require HTTP v1 with schema revision 8. Older builds omit lineage and return `404 not_found` for the decision route.
+
+An approval clears both input embeddings. Replaying the decision preserves any projection written since the original approval. A receipt's `keep_revision` can become stale if the survivor is edited. Use a guarded [index request](#optional-semantic-search) and reconcile a stale guard against a fresh scoped read. [Semantic recall recovery](operations.md#restore-semantic-recall-after-consolidation).
+
+### Review a group that exceeds the evidence limit
+
+Discovery groups matching text and metadata. Three memories can qualify as individual pairs while their combined evidence exceeds eight distinct IDs. Before selecting a survivor for a larger group, inspect each candidate's current evidence and legacy source. Count the distinct evidence IDs across the intended inputs to see whether a single survivor can carry all of them. Those reads can observe different revisions.
+
+Approve one reviewed pair at a time and preview the next pair against the updated survivor. A decision from before the first approval returns `409 revision_conflict` if both candidates are still live. A fresh preview whose union exceeds eight returns `409 consolidation_conflict`. Keep that candidate live with its evidence and show the reviewer why it was excluded. Each pair commits independently, so later conflicts do not reverse earlier approvals. If an approval response is interrupted, replay its exact saved request before preparing the next decision. [Runnable Node example](../examples/plain/README.md#review-duplicates-that-exceed-the-evidence-limit).
+
+### Trace evidence across consolidation
+
+Use the preview's `keep` and `remove` fields to attribute each evidence ID and the legacy source to the reviewed input revisions. An evidence ID can appear on both inputs. It appears once in the replacement. The approval checks exactly the revisions shown in the preview.
+
+After approval, scoped memory reads and profile refresh show the survivor revision and its combined evidence. History pairs the previous survivor's own evidence with `consolidated_from`, which identifies the removed revision by ID and token. While both survivor revisions are available, an evidence ID added to the union can be attributed to the removed input. For IDs already present on the survivor, the union cannot tell whether the removed input also cited them. History snapshots omit the legacy `source_ref`, and the removal candidate's scoped record and history are purged. The decision replay still identifies the completed operation and carries no source data.
+
+A guarded correction with history retention records the merged evidence on the replaced revision and establishes its own live evidence set. The legacy `source_ref` persists through corrections. History eviction, reset or survivor deletion can remove the stored service lineage. Deleting the survivor also removes its live evidence and future profile refresh stops using it.
+
+#### Retain reviewed attribution in your app
+
+If your app needs the exact contributions after approval purges the duplicate, save the input IDs, reviewed revision tokens and required source references from preview before sending the decision. Use a record keyed by the trusted workspace binding, authorized user and ordered pair with both revisions. Keep the exact decision request with that pending record. Store only the attribution you need, with access and expiry appropriate for those references.
+
+On an ambiguous outcome, replay the saved request in the same scope. Use the receipt to confirm the pending record and associate it with the new survivor revision. A stale revision requires a fresh review. Keep the saved attribution tied to the original decision even when a later correction changes the live evidence.
+
+Service deletion only handles Memory's records. If your app supports erasing a subject or source, apply that policy to its pending and confirmed reviews and any copies it manages. For interrupted cleanup, resume the outstanding delete and suppress writes from older pending reviews so retries cannot recreate a purged attribution. A service receipt can still replay after deletion, but carries no evidence or source references. [Runnable Node walkthrough](../examples/plain/README.md#preview-exact-duplicates).
+
+## Preview scoped retention
+
+Send `POST /v1/memories/retention/preview` with an authorized `user_id` and required `created_through`. The service uses the workspace from the Bearer credential. The cutoff is an inclusive upper bound on the original `created_at`, even for a record edited after the cutoff. Send a UTC timestamp with exactly three fractional digits and a year from 0001 to 9999. The optional `source_ref` and `metadata_equals` use the exact [source](#source-reference) and [metadata](#exact-metadata-string-filter) rules and combine with the cutoff.
+
+The service reads one snapshot of live records and returns `{items,has_more}`. Each item contains only `id`, `revision` and `created_at`. The original creation time sorts oldest first, with ascending UUID order for ties. The default limit is 20 and the maximum is 100. `has_more` is true when eligible records extend beyond the returned batch. Omit `cursor` to request a single batch. A scope with zero eligible records returns `{ "items": [], "has_more": false }`.
+
+### Continue a retention review
+
+Send `"cursor":null` to opt in and read the first page. Each paged response also includes `next_cursor`. Send that string on the next request with the same user, workspace, original cutoff and exact filters. You may change the page size. Stop when the returned cursor is null. The cursor advances past the last returned creation time and ID, even when a reviewer defers or deletes that record. A malformed cursor field gives `400 validation_error`. A token that cannot be authenticated for this selector gives `400 invalid_cursor`.
+
+Each page observes current live records and revisions in a separate read. A concurrent edit can make an older row newly eligible behind the cursor. Start a later sweep from the first page to review such changes. Unavailable storage gives `503 unavailable`. Single-batch preview first shipped on schema revision 9. Paged preview is additive in HTTP v1 on this campaign service and uses the existing schema 10. Older service builds reject the explicit cursor as an unknown request field. Existing callers that omit it receive their original response shape.
+
+### Apply reviewed retention
+
+To approve a reviewed batch, send `POST /v1/memories/retention/apply` with the same `user_id`, `created_through`, and any `source_ref` or `metadata_equals` filters. Set `items` to one through 100 reviewed `{id, revision}` objects. Each ID must be distinct, ignoring UUID case. You may approve a subset of the preview or review matching records through the [scoped list](operations.md#review-beyond-a-full-deferred-batch). The preview's `limit`, `has_more` and item timestamps are unnecessary for applying the batch.
+
+The service locks the supplied IDs in a stable order within the bearer workspace and requested user. It checks their current live revisions and their eligibility under the submitted cutoff and filters. A missing, deleted or inaccessible record produces `404 not_found`. A changed live revision produces `409 revision_conflict`. A reviewed live record outside the cutoff or filters produces `409 retention_conflict`. Any failure leaves the whole batch intact. Review again before submitting a changed batch.
+
+Success returns `200` and `{deleted_ids: [...]}` in ascending UUID order. The same transaction clears live content, retained versions, source evidence and semantic embeddings and keeps the ordinary minimal tombstones and create receipts. Existing backups follow the operator's backup lifecycle. The service stores a digest of the sorted, case-normalized reviewed ID and revision pairs within the caller's scope. Repeating the same reviewed set returns the same receipt after deletion or restart and performs no further writes. Order, UUID letter case and selector changes cannot alter the result after a successful apply. After an ambiguous outcome, send the same reviewed batch with the same selector. A different reviewed set requires all its records to be live and eligible.
+
+Start each sweep with the oldest currently eligible live record. Follow [preview continuation](#continue-a-retention-review) to review later candidates during that sweep. See the [recurring review procedure](operations.md#resume-recurring-retention-reviews) for handling deferred records and checkpointing ambiguous approvals.
+
+Apply is additive in HTTP v1 and requires schema revision 10. Older service builds return `404 not_found` for the route.
+
+## Refresh a derived profile
+
+Save attributes explicitly inside a memory's `metadata.profile` object through a normal add or update. Send `POST /v1/memories/profile/refresh` with an authorized `user_id` and 1 through 16 distinct, case-sensitive `keys`. Each key is a literal name of up to 64 ASCII letters, digits, underscores or hyphens. For example, `{"user_id":"fixture-riley","keys":["meeting_format","send_digest"]}` reads those two fields. The bearer selects the workspace.
+
+Refresh reads one PostgreSQL snapshot of current live records. Each field takes the supported value from the record with the latest `updated_at`. On a tie, the lower memory UUID wins. A supported value is a boolean, a valid JSON metadata number or a string of at most 256 UTF-8 bytes, including the empty string. Nulls, arrays, objects and oversized strings are skipped, so an older live record with a supported value can supply the field. If no live record supplies it, the service omits the field. `attributes` follows the requested key order and can be empty.
+
+Each item contains `{key,value,evidence}`. The evidence object supplies the winning memory's `id` and current `revision`, plus `source_ref` and `evidence_refs` when present. To inspect it, read the memory with the same `user_id` and compare its revision. A different revision or a scoped `404 not_found` means the displayed evidence is stale. Refresh again to get current values. A matching revision confirms that source at the time of the lookup. A newer competing record can supersede it without changing that revision. Profile refresh and the subsequent memory read use separate snapshots. Retained historical values are eligible for history inspection only.
+
+Call refresh again at session start or after a correction, consolidation or deletion. Replace the session's previous projection for the requested keys with the full result, including an empty array. Drop requested fields omitted from the new result. The service derives values from the current rows on every call. It stores no additional profile copy, invokes no model, and sends `Cache-Control: no-store`. Deleting a winning record can reveal the next eligible record or remove the field. To remove a field from the whole profile, remove it from every contributing live record. The read scans live records in the scope and evaluates only records that may contain a requested key. Cost depends on the size of the live scope, the number of requested keys, and how many records contribute competing values.
+
+Malformed selections return `400 validation_error`. Unavailable storage returns `503 unavailable`. This route is additive in HTTP v1 and uses the same schema revision 10. Older service builds return `404 not_found` for the route. See the [runnable Node example](../examples/plain/README.md#refresh-a-derived-profile).
+
+### Withdraw a profile field
+
+To stop using a field in personalization, record the withdrawal for the authorized workspace and user in the trusted application. Omit the withdrawn key from refresh requests and replace any cached profile or assembled session context that contained it. If no keys remain, use an empty projection locally. Apply the same rule to each application path that reads the profile. Direct SDK callers can still request the field, and other retrieval paths can still return supporting memories.
+
+If you also want to remove the key from live metadata, use [scoped list](#routes) and review each record with that key. Send a guarded update based on its current revision. The supplied metadata replaces the entire object, so copy the fields and profile keys you want to keep and carry forward any current evidence references you still need. On a revision conflict, read and review again before applying. Start the verification sweep from its first page and refresh the profile again. Each list page and refresh is a separate snapshot. Writes between pages or after the last read can introduce eligible values again. A null on one record leaves older supported contributors eligible.
+
+Profile withdrawal controls what the application includes in its projection. Source text, retained revisions and other copies follow their own lifecycles. See the [runnable Node example](../examples/plain/README.md#withdraw-one-field-from-personalization).
 
 ## Add replay
 
-The key is a case-sensitive opaque string, limited to 128 characters from `[A-Za-z0-9._~-]`. Generate it with a cryptographically strong source if the caller omitted the SDK option. Scope uniqueness to workspace and user. Request identity is the validated user ID, text, metadata with defaults applied and the source reference when supplied. Canonical serialization sorts object keys by UTF-16 code units, preserves array order and uses ECMAScript JSON primitive encoding. The fingerprint is SHA-256 over a domain prefix, one NUL byte and the UTF-8 canonical JSON bytes. Requests without a source reference retain `lucid-memory:add:v1` and its original bytes. Requests with a reference include `source_ref` in the canonical object and use `lucid-memory:add:v2`. Adding, removing or changing the source reference under the original key yields a conflict. Stable fixtures verify the format. Treat fingerprints as sensitive internal records. Keep numeric representations within the serializer's portable domain. Tests compare omission with explicit empty metadata, reordered keys and changed nested arrays.
+The key is a case-sensitive opaque string, limited to 128 characters from `[A-Za-z0-9._~-]`. Generate it with a cryptographically strong source if the caller omitted the SDK option. Scope uniqueness to workspace and user. Request identity is the validated user ID, text, metadata with defaults applied, and the source and evidence references when supplied. Canonical serialization sorts object keys by UTF-16 code units, preserves array order and uses ECMAScript JSON primitive encoding. The fingerprint is SHA-256 over a domain prefix, one NUL byte and the UTF-8 canonical JSON bytes. Requests without either kind of reference retain `lucid-memory:add:v1` and its original bytes. Requests with only a source reference include `source_ref` in the canonical object and use `lucid-memory:add:v2`. Requests with evidence include `evidence_refs` in the canonical object and use `lucid-memory:add:v3`. Adding, removing or changing either kind of reference under the original key yields a conflict. Changing the order of evidence IDs also yields a conflict. Stable fixtures verify the format. Treat fingerprints as sensitive internal records. Keep numeric representations within the serializer's portable domain. Tests compare omission with explicit empty metadata, reordered keys and changed nested arrays.
 
 - Same key and canonical input return the original `201` and `{id,created_at}`, including after the memory was updated or deleted.
 - Same key and changed canonical input return `409 idempotency_conflict`.
 - Concurrent matching submissions write one memory.
 - A timed-out caller may replay the original request using the same key. SDK defaults send one request. A new SDK invocation without a caller key is a new submission.
-- A scoped delete returns `204` and clears active content, the source reference and any retained predecessor. Repeating delete on its existing scoped tombstone returns `204`. Get and patch on a tombstone return `404`. A replay of the original add receipt leaves the tombstone intact.
+- A scoped delete returns `204` and clears active content, source and evidence references, retained predecessors and the semantic embedding. Repeating delete on its existing scoped tombstone returns `204`. Get and patch on a tombstone return `404`. A replay of the original add receipt leaves the tombstone intact.
 
 ## Errors and request correlation
 
@@ -112,10 +305,14 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | `401` | `unauthenticated` | Missing or invalid Memory bearer |
 | `404` | `not_found` | Unknown route or inaccessible record |
 | `409` | `idempotency_conflict` | Previously accepted key with changed input |
-| `409` | `revision_conflict` | A scoped live record changed since the supplied edit revision |
+| `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |
+| `409` | `retention_conflict` | A reviewed live record falls outside the submitted retention selector |
+| `409` | `consolidation_conflict` | Two scoped records fail the comparison, or the reviewed pair already has the opposite decision |
+| `409` | `semantic_scope_too_large` | More than 256 matching indexed records after filters |
 | `413` | `payload_too_large` | Request body passed its size ceiling |
 | `415` | `unsupported_media_type` | JSON media type required |
 | `500` | `internal_error` | Unexpected service failure with safe response |
 | `503` | `unavailable` | Dependency or readiness failure |
+| `503` | `semantic_unavailable` | Semantic provider unavailable or incompatible |
 
 Add versioned contract and parity cases when new statuses are introduced. Enforce deadlines and cancellation at transport boundaries. Any optional GET retry stays inside the original deadline. Update, deletion and default add use one attempt. See the [TypeScript SDK](sdk-typescript.md) and [Python SDK](sdk-python.md) for caller behavior.

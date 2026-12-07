@@ -6,39 +6,130 @@ export type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
 export type AddOptions = RequestOptions & { idempotencyKey?: string };
 export type Status = { status: "ok" };
 export type Receipt = { id: string; createdAt: string };
-export type Memory = Receipt & { userId: string; text: string; metadata: JsonObject; updatedAt: string; sourceRef?: string; revision?: string };
+export type Memory = Receipt & {
+  userId: string; text: string; metadata: JsonObject; updatedAt: string;
+  sourceRef?: string; revision?: string; evidenceRefs?: string[];
+};
 export type Page = { items: Memory[]; nextCursor: string | null };
-export type SearchExplanation = { mode: "lexical"; matchedOn: "live_text"; sourceFilterApplied: boolean };
-export type SearchResult = { items: Memory[]; explanation?: SearchExplanation };
+export type SearchMode = "lexical" | "semantic";
+export type SearchExplanation<Mode extends SearchMode = "lexical"> = {
+  mode: Mode;
+  matchedOn: Mode extends "semantic" ? "live_embedding" : "live_text";
+  sourceFilterApplied: boolean;
+};
+export type SemanticIndexReceipt = { id: string; revision: string };
+export type SemanticIndexCoverage = { scannedCount: number; indexedCount: number; truncated: boolean };
+export type FilteredSemanticIndexCoverage = SemanticIndexCoverage & { matchingCount: number };
+export type SearchResult<Mode extends SearchMode = "lexical"> = { items: Memory[]; explanation?: SearchExplanation<Mode> };
 export type UserScope = { userId: string };
 export type MemoryId = UserScope & { id: string };
-export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string };
+export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string; evidenceRefs?: string[] };
 export type ListInput = UserScope & { limit?: number; cursor?: string };
-export type SearchInput = UserScope & {
+export type SearchInput<Mode extends SearchMode = "lexical"> = UserScope & {
   query: string;
   limit?: number;
   sourceRef?: string;
   createdFrom?: string;
   metadataEquals?: MetadataEquals;
   explain?: boolean;
+  mode?: Mode;
 };
-export type Patch = { text?: string; metadata?: JsonObject; ifRevision?: string; retainPrevious?: boolean };
-export type PreviousVersion = { revision: string; text: string; metadata: JsonObject; updatedAt: string };
+export type FilteredSemanticIndexCoverageInput = Pick<SearchInput, "userId" | "sourceRef" | "createdFrom" | "metadataEquals">;
+export type SemanticSearchInput = SearchInput<"semantic"> & { mode: "semantic" };
+export type RetentionPreviewInput = UserScope & {
+  createdThrough: string; limit?: number; cursor?: string | null; sourceRef?: string; metadataEquals?: MetadataEquals;
+};
+export type RetentionApplyInput = Omit<RetentionPreviewInput, "limit" | "cursor"> & {
+  items: { id: string; revision: string }[];
+};
+export type EvidenceLookupInput = UserScope & { evidenceRef: string; limit?: number; cursor?: string };
+export type EvidenceMatch = { id: string; currentRevision: string; live: boolean; retained: boolean };
+export type EvidenceLookupPage = { items: EvidenceMatch[]; nextCursor: string | null };
+export type RefreshProfileInput = UserScope & { keys: readonly string[] };
+export type ProfileAttribute = {
+  key: string;
+  value: string | number | boolean;
+  evidence: RevisionEvidence;
+};
+export type DerivedProfile = { attributes: ProfileAttribute[] };
+export type RetentionApplyReceipt = { deletedIds: string[] };
+export type RetentionCandidate = Receipt & { revision: string };
+export type RetentionPreview = { items: RetentionCandidate[]; hasMore: boolean; nextCursor?: string | null };
+export type ConsolidationCandidates = { groups: string[][]; scannedCount: number; truncated: boolean };
+export type ConsolidationPreviewInput = UserScope & { keepId: string; removeId: string };
+type SourceEvidence = { sourceRef?: string; evidenceRefs?: string[] };
+export type RevisionEvidence = { id: string; revision: string } & SourceEvidence;
+export type ConsolidationRecord = RevisionEvidence;
+export type ConsolidationPreview = {
+  keep: ConsolidationRecord;
+  remove: ConsolidationRecord;
+  replacement: { text: string; metadata: JsonObject } & SourceEvidence;
+};
+export type ConsolidationDecision = "approve" | "reject";
+export type ConsolidationDecisionInput = ConsolidationPreviewInput & {
+  keepRevision: string; removeRevision: string; decision: ConsolidationDecision;
+};
+export type ConsolidationDecisionReceipt = {
+  keepId: string; removeId: string; keepRevision: string; decision: ConsolidationDecision;
+};
+export type ConsolidationLineage = { id: string; revision: string };
+export type Patch = {
+  text?: string; metadata?: JsonObject; ifRevision?: string;
+  retainPrevious?: boolean; retainHistory?: boolean; changeReason?: string; evidenceRefs?: string[];
+};
+export type PreviousVersion = { revision: string; text: string; metadata: JsonObject; updatedAt: string; evidenceRefs?: string[] };
 export type PreviousResult = { currentRevision: string; previous: PreviousVersion | null };
+export type RevisionHistoryResult = { currentRevision: string; items: (PreviousVersion & { changeReason?: string; consolidatedFrom?: ConsolidationLineage })[] };
 
-export interface MemoryClient {
+export interface MemoryClient<Mode extends SearchMode = "lexical"> {
   health(options?: RequestOptions): Promise<Status>;
   ready(options?: RequestOptions): Promise<Status>;
   add(input: AddInput, options?: AddOptions): Promise<Receipt>;
   list(input: ListInput, options?: RequestOptions): Promise<Page>;
-  search(input: SearchInput, options?: RequestOptions): Promise<SearchResult>;
+  search(input: SearchInput<Mode>, options?: RequestOptions): Promise<SearchResult<Mode>>;
+  semanticIndexCoverage?(input: UserScope, options?: RequestOptions): Promise<SemanticIndexCoverage>;
+  filteredSemanticIndexCoverage?(input: FilteredSemanticIndexCoverageInput, options?: RequestOptions): Promise<FilteredSemanticIndexCoverage>;
+  indexMemory?(input: MemoryId & { ifRevision: string }, options?: RequestOptions): Promise<SemanticIndexReceipt>;
+  applyRetention?(input: RetentionApplyInput, options?: RequestOptions): Promise<RetentionApplyReceipt>;
+  lookupEvidence?(input: EvidenceLookupInput, options?: RequestOptions): Promise<EvidenceLookupPage>;
+  refreshProfile?(input: RefreshProfileInput, options?: RequestOptions): Promise<DerivedProfile>;
+  previewRetention?(input: RetentionPreviewInput, options?: RequestOptions): Promise<RetentionPreview>;
+  discoverConsolidationCandidates?(input: UserScope, options?: RequestOptions): Promise<ConsolidationCandidates>;
+  previewConsolidation?(input: ConsolidationPreviewInput, options?: RequestOptions): Promise<ConsolidationPreview>;
+  decideConsolidation?(input: ConsolidationDecisionInput, options?: RequestOptions): Promise<ConsolidationDecisionReceipt>;
   get(input: MemoryId, options?: RequestOptions): Promise<Memory>;
   previous?(input: MemoryId, options?: RequestOptions): Promise<PreviousResult>;
+  history?(input: MemoryId, options?: RequestOptions): Promise<RevisionHistoryResult>;
   update(input: MemoryId & { patch: Patch }, options?: RequestOptions): Promise<Memory>;
   delete(input: MemoryId, options?: RequestOptions): Promise<void>;
 }
 
 export type MemoryHistoryClient = MemoryClient & Required<Pick<MemoryClient, "previous">>;
+export type MemoryRevisionClient = MemoryHistoryClient & Required<Pick<MemoryClient, "history">>;
+
+export type MemoryConsolidationClient = MemoryRevisionClient & Required<Pick<MemoryClient, "previewConsolidation">>;
+
+export type MemoryConsolidationDecisionClient = MemoryConsolidationClient & Required<Pick<MemoryClient, "decideConsolidation">>;
+
+export type MemorySemanticClient = Omit<MemoryConsolidationDecisionClient, "search"> &
+  Required<Pick<MemoryClient, "indexMemory">> & {
+    search(input: SearchInput, options?: RequestOptions): Promise<SearchResult>;
+    search(input: SemanticSearchInput, options?: RequestOptions): Promise<SearchResult<"semantic">>;
+    search(input: SearchInput<SearchMode>, options?: RequestOptions): Promise<SearchResult<SearchMode>>;
+  };
+
+export type MemoryRetentionClient = MemorySemanticClient & Required<Pick<MemoryClient, "previewRetention" | "applyRetention">>;
+
+export type MemoryProfileClient = MemoryRetentionClient & Required<Pick<MemoryClient, "refreshProfile">>;
+
+export type MemoryDiscoveryClient = MemoryProfileClient & Required<Pick<MemoryClient, "discoverConsolidationCandidates">>;
+
+export type MemorySemanticCoverageClient = MemoryDiscoveryClient & Required<Pick<MemoryClient, "semanticIndexCoverage">>;
+
+export type MemoryEvidenceClient = MemorySemanticCoverageClient & Required<Pick<MemoryClient, "lookupEvidence">>;
+
+export type MemoryFilteredSemanticCoverageClient = MemoryEvidenceClient &
+  Required<Pick<MemoryClient, "filteredSemanticIndexCoverage">>;
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {

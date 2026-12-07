@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
-import type { Add, JsonObject, Memory, MetadataEquals, Patch, PreviousResult, Receipt } from "@lucidllm/memory-contracts";
-import { addFingerprint, canonicalJson } from "@lucidllm/memory-core";
+import { createHash, randomUUID } from "node:crypto";
+import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
+  type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage } from "@lucidllm/memory-contracts";
+import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
 
@@ -13,26 +14,57 @@ type MemoryRow = {
   text: string;
   metadata: JsonObject;
   source_ref: string | null;
+  evidence_refs: string[] | null;
   revision: string;
   created_at: Date;
   updated_at: Date;
 };
-type PreviousRow = { current_revision: string } & (
+type PreviousRow = { current_revision: string; evidence_refs: string[] | null } & (
   | { revision: null; text: null; metadata: null; updated_at: null }
   | { revision: string; text: string; metadata: JsonObject; updated_at: Date }
 );
+type ExactFilters = { source_ref?: string | undefined; metadata_equals?: MetadataEquals | undefined };
+type SearchFilters = ExactFilters & { created_from?: string | undefined };
+type IndexedMemoryRow = MemoryRow & { embedding: number[] };
 type ReceiptRow = { memory_id: string; created_at: Date; fingerprint: string };
 
-const projection = "id, user_id, text, metadata, source_ref, coalesce(edit_revision, id) AS revision, created_at, updated_at";
-const scopedId = "workspace_id = $1 AND user_id = $2 AND id = $3";
+type Approval = { revision: string; sourceRef?: string; consolidatedFrom: ConsolidationLineage };
+type DecisionConflict = "revision_conflict" | "consolidation_conflict";
 
-function memory({ source_ref, created_at, updated_at, ...row }: MemoryRow): Memory {
+const scopedPair = "workspace_id = $1 AND user_id = $2 AND id IN ($3, $4)";
+const decisionKey = "workspace_id = $1 AND user_id = $2 AND keep_id = $3 AND remove_id = $4 AND reviewed_keep_revision = $5 AND reviewed_remove_revision = $6";
+const projection = "id, user_id, text, metadata, source_ref, evidence_refs, coalesce(edit_revision, id) AS revision, created_at, updated_at";
+const scopedId = "workspace_id = $1 AND user_id = $2 AND id = $3";
+const scopedIds = "workspace_id = $1 AND user_id = $2 AND id = ANY($3::uuid[])";
+const scopedLive = "workspace_id = $1 AND user_id = $2 AND deleted_at IS NULL";
+const exactFilters = `
+  AND ($5::text IS NULL OR source_ref COLLATE "C" = $5::text)
+  AND ($6::text IS NULL OR (
+    jsonb_typeof(metadata -> $6::text) = 'string' AND (metadata ->> $6::text) COLLATE "C" = $7::text
+  ))`;
+const searchFilters = `AND ($8::timestamptz IS NULL OR created_at >= $8::timestamptz) ${exactFilters}`;
+const maxSemanticCandidates = 256;
+const indexedForModel = "embedding_identity = $3 AND embedding_revision = coalesce(edit_revision, id)";
+
+function filterValues({ source_ref, metadata_equals }: ExactFilters) {
+  return [source_ref ?? null, metadata_equals?.key ?? null, metadata_equals?.value ?? null];
+}
+
+const previousProjection = `coalesce(edit_revision, id) AS current_revision, previous_revision AS revision,
+  previous_text AS text, previous_metadata AS metadata, previous_updated_at AS updated_at, previous_evidence_refs AS evidence_refs`;
+
+function memory({ source_ref, evidence_refs, created_at, updated_at, ...row }: MemoryRow): Memory {
   return { ...row, created_at: created_at.toISOString(), updated_at: updated_at.toISOString(),
-    ...(source_ref === null ? {} : { source_ref }) };
+    ...(source_ref === null ? {} : { source_ref }), ...(evidence_refs === null ? {} : { evidence_refs }) };
 }
 
 function receipt(row: ReceiptRow): Receipt {
   return { id: row.memory_id, created_at: row.created_at.toISOString() };
+}
+
+function snapshot(row: PreviousRow): PreviousVersion | null {
+  return row.revision === null ? null : { revision: row.revision, text: row.text, metadata: row.metadata, updated_at: row.updated_at.toISOString(),
+    ...(row.evidence_refs === null ? {} : { evidence_refs: row.evidence_refs }) };
 }
 
 export class MemoryStore {
@@ -51,9 +83,10 @@ export class MemoryStore {
       const inserted = rows[0];
       if (inserted) {
         await client.query(`
-          INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
-        `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}), input.source_ref ?? null, inserted.created_at]);
+          INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
+        `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
+          input.source_ref ?? null, inserted.created_at, input.evidence_refs ?? null]);
         return receipt(inserted);
       }
 
@@ -75,18 +108,122 @@ export class MemoryStore {
     return rows[0] && memory(rows[0]);
   }
 
+  async discoverConsolidationCandidates(scope: Scope): Promise<ConsolidationCandidates> {
+    const { rows: [result] } = await this.pool.query<ConsolidationCandidates>(`
+      WITH live_window AS MATERIALIZED (
+        SELECT id, created_at, text, metadata FROM lucid_memory.memories
+        WHERE ${scopedLive}
+        ORDER BY created_at DESC, id DESC LIMIT ($3::integer + 1)
+      ), sample AS (
+        SELECT id, text, metadata FROM live_window
+        ORDER BY created_at DESC, id DESC LIMIT $3
+      ), candidate_groups AS (
+        SELECT array_agg(id ORDER BY id) AS ids
+        FROM sample GROUP BY text COLLATE "C", metadata HAVING count(*) > 1
+      )
+      SELECT least(count(*)::integer, $3) AS scanned_count, count(*) > $3 AS truncated,
+        coalesce((SELECT jsonb_agg(ids ORDER BY ids[1]) FROM candidate_groups), '[]'::jsonb) AS groups
+      FROM live_window
+    `, [scope.workspace, scope.user, limits.consolidationScan]);
+    return result!;
+  }
+
+  async previewConsolidation(scope: Scope, keepId: string, removeId: string): Promise<ConsolidationPreview | "conflict" | undefined> {
+    const proposal = await this.reviewConsolidation(this.pool, scope, keepId, removeId);
+    return proposal && (proposal.preview ?? "conflict");
+  }
+
+  private async reviewConsolidation(connection: Pool | PoolClient, scope: Scope, keepId: string, removeId: string) {
+    const { rows } = await connection.query<Pick<MemoryRow, "id" | "revision" | "text" | "metadata" | "source_ref" | "evidence_refs">>(`
+      SELECT id, coalesce(edit_revision, id) AS revision, text, metadata, source_ref, evidence_refs
+      FROM lucid_memory.memories
+      WHERE ${scopedPair} AND deleted_at IS NULL
+    `, [scope.workspace, scope.user, keepId, removeId]);
+    const keep = rows.find(({ id }) => id === keepId.toLowerCase());
+    const remove = rows.find(({ id }) => id === removeId.toLowerCase());
+    if (!keep || !remove) return undefined;
+    return { keep, remove, preview: planConsolidation(keep, remove) };
+  }
+
+  async decideConsolidation(scope: Scope, input: ConsolidationDecisionInput):
+      Promise<ConsolidationDecisionReceipt | DecisionConflict | undefined> {
+    const keepId = input.keep_id.toLowerCase();
+    const removeId = input.remove_id.toLowerCase();
+    const keepRevision = input.keep_revision.toLowerCase();
+    const removeRevision = input.remove_revision.toLowerCase();
+    const pair = [scope.workspace, scope.user, keepId, removeId];
+    const key = [...pair, keepRevision, removeRevision];
+    return transaction(this.pool, async (client) => {
+      // Tombstones keep the lock order and replay stable even after either memory is deleted.
+      const locked = await client.query(`
+        SELECT id FROM lucid_memory.memories WHERE ${scopedPair} ORDER BY id FOR NO KEY UPDATE
+      `, pair);
+      if (locked.rowCount !== 2) return undefined;
+
+      const { rows: [existing] } = await client.query<ConsolidationDecisionReceipt>(`
+        SELECT keep_id, remove_id, decision, keep_revision FROM lucid_memory.consolidation_decisions WHERE ${decisionKey}
+      `, key);
+      if (existing) return existing.decision === input.decision ? existing : "consolidation_conflict";
+
+      const proposal = await this.reviewConsolidation(client, scope, keepId, removeId);
+      if (proposal === undefined) return undefined;
+      // Check reviewed revisions even if the changed records are no longer eligible.
+      if (proposal.keep.revision !== keepRevision || proposal.remove.revision !== removeRevision) return "revision_conflict";
+      const replacement = proposal.preview?.replacement;
+      if (!replacement) return "consolidation_conflict";
+
+      const revision = input.decision === "approve" ? randomUUID() : keepRevision;
+      if (input.decision === "approve") {
+        const survivor = await this.applyPatch(client, scope, keepId, {
+          retain_history: true, ...(replacement.evidence_refs === undefined ? {} : { evidence_refs: replacement.evidence_refs }),
+        }, {
+          revision, ...(replacement.source_ref === undefined ? {} : { sourceRef: replacement.source_ref }),
+          consolidatedFrom: { id: removeId, revision: removeRevision },
+        });
+        if (!survivor || (await this.deleteMemories(client, scope, [removeId])) !== 1) {
+          throw new Error("The locked consolidation records could not be updated.");
+        }
+      }
+      const { rows: [receipt] } = await client.query<ConsolidationDecisionReceipt>(`
+        INSERT INTO lucid_memory.consolidation_decisions
+          (workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision, reviewed_remove_revision, decision, keep_revision)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING keep_id, remove_id, decision, keep_revision
+      `, [...key, input.decision, revision]);
+      return receipt;
+    });
+  }
+
   async previous(scope: Scope, id: string): Promise<PreviousResult | undefined> {
     const { rows: [row] } = await this.pool.query<PreviousRow>(`
-      SELECT coalesce(edit_revision, id) AS current_revision, previous_revision AS revision,
-        previous_text AS text, previous_metadata AS metadata, previous_updated_at AS updated_at
+      SELECT ${previousProjection}
+      FROM lucid_memory.memories WHERE ${scopedId} AND deleted_at IS NULL
+    `, [scope.workspace, scope.user, id]);
+    return row && { current_revision: row.current_revision, previous: snapshot(row) };
+  }
+
+  async history(scope: Scope, id: string): Promise<RevisionHistoryResult | undefined> {
+    const { rows: [row] } = await this.pool.query<PreviousRow & {
+      older_versions: HistoryVersion[] | null;
+      previous_change_reason: string | null;
+      consolidated_from: ConsolidationLineage | null;
+    }>(`
+      SELECT ${previousProjection}, older_versions, previous_change_reason,
+        CASE WHEN previous_consolidated_id IS NOT NULL THEN
+          jsonb_build_object('id', previous_consolidated_id, 'revision', previous_consolidated_revision)
+        END AS consolidated_from
       FROM lucid_memory.memories WHERE ${scopedId} AND deleted_at IS NULL
     `, [scope.workspace, scope.user, id]);
     if (!row) return undefined;
+    const previous = snapshot(row);
+    if (!previous) return { current_revision: row.current_revision, items: [] };
+    const reason = row.previous_change_reason;
     return {
       current_revision: row.current_revision,
-      previous: row.revision === null ? null : {
-        revision: row.revision, text: row.text, metadata: row.metadata, updated_at: row.updated_at.toISOString(),
-      },
+      items: [{
+        ...previous, ...(reason === null ? {} : { change_reason: reason }),
+        ...(row.consolidated_from === null ? {} : { consolidated_from: row.consolidated_from }),
+      }, ...(row.older_versions ?? [])],
     };
   }
 
@@ -100,57 +237,241 @@ export class MemoryStore {
     return rows.map(memory);
   }
 
-  async search(
-    scope: Scope, query: string, limit: number, sourceRef?: string, createdFrom?: string, metadataEquals?: MetadataEquals,
-  ): Promise<Memory[]> {
+  async refreshProfile(scope: Scope, keys: string[]): Promise<DerivedProfile> {
+    type Row = Pick<ProfileAttribute, "key" | "value"> &
+      Pick<MemoryRow, "id" | "revision" | "source_ref" | "evidence_refs">;
+    // Reuse the scoped scan across fields and let a single field read it directly.
+    const candidatePlan = keys.length === 1 ? "NOT MATERIALIZED" : "MATERIALIZED";
+    const { rows } = await this.pool.query<Row>(
+      `WITH candidates AS ${candidatePlan} (
+        SELECT id, edit_revision, updated_at, source_ref, evidence_refs, metadata -> 'profile' AS profile
+        FROM lucid_memory.memories
+        WHERE ${scopedLive} AND (metadata -> 'profile') ?| $3::text[]
+      )
+      SELECT requested.key, winner.value, winner.id, winner.revision, winner.source_ref, winner.evidence_refs
+      FROM unnest($3::text[]) WITH ORDINALITY AS requested(key, position)
+      CROSS JOIN LATERAL (
+        SELECT candidate.value, id, coalesce(edit_revision, id) AS revision, source_ref, evidence_refs
+        FROM candidates
+        CROSS JOIN LATERAL (SELECT profile -> requested.key AS value) AS candidate
+        WHERE jsonb_typeof(candidate.value) IN ('number', 'boolean') OR
+          (jsonb_typeof(candidate.value) = 'string' AND octet_length(candidate.value #>> '{}') <= $4)
+        ORDER BY updated_at DESC, id ASC LIMIT 1
+      ) AS winner
+      ORDER BY requested.position`,
+      [scope.workspace, scope.user, keys, limits.profileString],
+    );
+    return {
+      attributes: rows.map(({ key, value, id, revision, source_ref, evidence_refs }) => ({
+        key, value, evidence: {
+          id, revision,
+          ...(source_ref === null ? {} : { source_ref }),
+          ...(evidence_refs === null ? {} : { evidence_refs }),
+        },
+      })),
+    };
+  }
+
+  async lookupEvidence(scope: Scope, evidenceRef: string, limit: number, after?: Position):
+      Promise<{ items: EvidenceMatch[]; next?: Position }> {
+    const { rows } = await this.pool.query<EvidenceMatch & { created_at: Date }>(`
+      WITH scan_window AS MATERIALIZED (
+        SELECT id, created_at, edit_revision, evidence_refs, previous_evidence_refs, older_versions
+        FROM lucid_memory.memories
+        WHERE ${scopedLive}
+          AND ($4::timestamptz IS NULL OR (created_at, id) < ($4::timestamptz, $5::uuid))
+        ORDER BY created_at DESC, id DESC LIMIT $6
+      )
+      SELECT id, created_at, coalesce(edit_revision, id) AS current_revision,
+        coalesce($3::text COLLATE "C" = ANY(evidence_refs), false) AS live,
+        (coalesce($3::text COLLATE "C" = ANY(previous_evidence_refs), false) OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(older_versions) AS snapshot
+          WHERE (snapshot -> 'evidence_refs') ? $3::text
+        )) AS retained
+      FROM scan_window ORDER BY created_at DESC, id DESC
+    `, [scope.workspace, scope.user, evidenceRef, after?.created_at ?? null, after?.id ?? null, limit + 1]);
+    const window = rows.slice(0, limit);
+    const items = window.filter(({ live, retained }) => live || retained)
+      .map(({ id, current_revision, live, retained }) => ({ id, current_revision, live, retained }));
+    // Continue from the last inspected record, even when it did not match.
+    const last = window.at(-1);
+    return {
+      items,
+      ...(rows.length > limit && last ? { next: { id: last.id, created_at: last.created_at.toISOString() } } : {}),
+    };
+  }
+
+  async previewRetention(scope: Scope, input: RetentionPreviewInput, after?: Position): Promise<RetentionPreview> {
+    const limit = input.limit ?? limits.defaultPage;
+    const { rows } = await this.pool.query<Pick<MemoryRow, "id" | "revision" | "created_at">>(`
+      SELECT id, coalesce(edit_revision, id) AS revision, created_at FROM lucid_memory.memories
+      WHERE ${scopedLive} AND created_at <= $4::timestamptz ${exactFilters}
+        AND ($8::timestamptz IS NULL OR (created_at, id) > ($8::timestamptz, $9::uuid))
+      ORDER BY created_at ASC, id ASC LIMIT $3
+    `, [scope.workspace, scope.user, limit + 1, input.created_through, ...filterValues(input),
+      after?.created_at ?? null, after?.id ?? null]);
+    return {
+      items: rows.slice(0, limit).map(({ id, revision, created_at }) => ({ id, revision, created_at: created_at.toISOString() })),
+      has_more: rows.length > limit,
+    };
+  }
+
+  async applyRetention(scope: Scope, input: RetentionApplyInput):
+      Promise<RetentionApplyReceipt | "revision_conflict" | "retention_conflict" | undefined> {
+    const revisions = new Map(input.items.map(({ id, revision }) => [id.toLowerCase(), revision.toLowerCase()]));
+    const deletedIds = [...revisions.keys()].sort();
+    // The reviewed set identifies a completed deletion. The eligibility selector is never stored.
+    const batch = createHash("sha256").update(JSON.stringify(deletedIds.map((id) => [id, revisions.get(id)]))).digest("hex");
+    return transaction(this.pool, async (client) => {
+      const { rows } = await client.query<{ id: string; revision: string; live: boolean; eligible: boolean | null }>(`
+        SELECT id, coalesce(edit_revision, id) AS revision, deleted_at IS NULL AS live,
+          (created_at <= $4::timestamptz ${exactFilters}) AS eligible
+        FROM lucid_memory.memories WHERE ${scopedIds} ORDER BY id FOR NO KEY UPDATE
+      `, [scope.workspace, scope.user, deletedIds, input.created_through, ...filterValues(input)]);
+      if (rows.length !== deletedIds.length) return undefined;
+
+      const receiptKey = [scope.workspace, scope.user, batch];
+      const existing = await client.query(`
+        SELECT 1 FROM lucid_memory.retention_batches WHERE workspace_id = $1 AND user_id = $2 AND batch = $3
+      `, receiptKey);
+      if (existing.rowCount === 1) return { deleted_ids: deletedIds };
+      if (rows.some(({ live }) => !live)) return undefined;
+      if (rows.some(({ id, revision }) => revisions.get(id) !== revision)) return "revision_conflict";
+      if (rows.some(({ eligible }) => eligible !== true)) return "retention_conflict";
+
+      if (await this.deleteMemories(client, scope, deletedIds) !== deletedIds.length) {
+        throw new Error("The locked retention records could not be deleted.");
+      }
+      const applied = await client.query(`
+        INSERT INTO lucid_memory.retention_batches (workspace_id, user_id, batch) VALUES ($1, $2, $3)
+      `, receiptKey);
+      if (applied.rowCount !== 1) throw new Error("The retention receipt could not be stored.");
+      return { deleted_ids: deletedIds };
+    });
+  }
+
+  async search(scope: Scope, query: string, limit: number, filters: SearchFilters): Promise<Memory[]> {
     const { rows } = await this.pool.query<MemoryRow>(`
       SELECT ${projection} FROM lucid_memory.memories
       CROSS JOIN plainto_tsquery('simple'::regconfig, $3) AS terms
-      WHERE workspace_id = $1 AND user_id = $2 AND deleted_at IS NULL AND search_vector @@ terms
-        AND ($5::text IS NULL OR source_ref COLLATE "C" = $5::text)
-        AND ($6::timestamptz IS NULL OR created_at >= $6::timestamptz)
-        AND ($7::text IS NULL OR (
-          jsonb_typeof(metadata -> $7::text) = 'string' AND (metadata ->> $7::text) COLLATE "C" = $8::text
-        ))
+      WHERE ${scopedLive} AND search_vector @@ terms ${searchFilters}
       ORDER BY ts_rank_cd(search_vector, terms) DESC, created_at DESC, id DESC LIMIT $4
-    `, [scope.workspace, scope.user, query, limit, sourceRef ?? null, createdFrom ?? null, metadataEquals?.key ?? null, metadataEquals?.value ?? null]);
+    `, [scope.workspace, scope.user, query, limit, ...filterValues(filters), filters.created_from ?? null]);
     return rows.map(memory);
+  }
+
+  async semanticSearch(scope: Scope, identity: string, query: number[], limit: number, filters: SearchFilters) {
+    const { rows } = await this.pool.query<IndexedMemoryRow>(`
+      SELECT ${projection}, embedding FROM lucid_memory.memories
+      WHERE ${scopedLive} AND ${indexedForModel}
+        ${searchFilters}
+      ORDER BY created_at DESC, id DESC LIMIT $4
+    `, [scope.workspace, scope.user, identity, maxSemanticCandidates + 1, ...filterValues(filters), filters.created_from ?? null]);
+    if (rows.length > maxSemanticCandidates) return "capacity";
+    if (rows.some(({ embedding }) => embedding.length !== query.length)) return "dimensions";
+    // Vectors are normalized at ingestion. Stable sorting preserves the SQL order for score ties.
+    const ranked = rows.map(({ embedding, ...row }) => ({
+      row, score: embeddingSimilarity(query, embedding),
+    }));
+    ranked.sort((left, right) => right.score - left.score);
+    return ranked.slice(0, limit).map(({ row }) => memory(row));
+  }
+
+  async semanticIndexCoverage(scope: Scope, identity: string): Promise<SemanticIndexCoverage> {
+    const { scanned_count, indexed_count, truncated } = await this.filteredSemanticIndexCoverage(scope, identity, {});
+    return { scanned_count, indexed_count, truncated };
+  }
+
+  async filteredSemanticIndexCoverage(scope: Scope, identity: string, filters: SearchFilters): Promise<FilteredSemanticIndexCoverage> {
+    const { rows: [coverage] } = await this.pool.query<FilteredSemanticIndexCoverage>(`
+      SELECT count(*) FILTER (WHERE position <= $4)::integer AS scanned_count,
+        count(*) FILTER (WHERE position <= $4 AND matches)::integer AS matching_count,
+        count(*) FILTER (WHERE position <= $4 AND matches AND indexed)::integer AS indexed_count,
+        count(*) > $4 AS truncated
+      FROM (
+        SELECT row_number() OVER (ORDER BY created_at DESC, id DESC) AS position, ${indexedForModel} AS indexed,
+          (TRUE ${searchFilters}) AS matches
+        FROM lucid_memory.memories
+        WHERE ${scopedLive}
+        ORDER BY created_at DESC, id DESC LIMIT ($4::integer + 1)
+      ) AS live_window
+    `, [scope.workspace, scope.user, identity, limits.semanticCoverageScan, ...filterValues(filters), filters.created_from ?? null]);
+    return coverage!;
+  }
+
+  async indexMemory(scope: Scope, id: string, revision: string, identity: string, embedding: number[]) {
+    const { rows: [indexed] } = await this.pool.query<{ id: string; revision: string }>(`
+      UPDATE lucid_memory.memories
+      SET embedding_revision = $4::uuid, embedding_identity = $5, embedding = $6::double precision[]
+      WHERE ${scopedId} AND deleted_at IS NULL AND coalesce(edit_revision, id) = $4::uuid
+      RETURNING id, embedding_revision AS revision
+    `, [scope.workspace, scope.user, id, revision, identity, embedding]);
+    if (indexed) return indexed;
+    return await this.get(scope, id) ? "conflict" : undefined;
+  }
+
+  private async applyPatch(connection: Pool | PoolClient, scope: Scope, id: string, patch: Patch, approval?: Approval) {
+    const { rows } = await connection.query<MemoryRow>(`
+      UPDATE lucid_memory.memories SET
+        older_versions = CASE WHEN $7::boolean AND previous_revision IS NOT NULL THEN
+          (jsonb_build_array(jsonb_build_object(
+            'revision', previous_revision, 'text', previous_text, 'metadata', previous_metadata,
+            'updated_at', to_char(previous_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ) || CASE WHEN previous_change_reason IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('change_reason', previous_change_reason) END
+            || CASE WHEN previous_evidence_refs IS NULL THEN '{}'::jsonb
+                   ELSE jsonb_build_object('evidence_refs', previous_evidence_refs) END
+            || CASE WHEN previous_consolidated_id IS NULL THEN '{}'::jsonb
+                   ELSE jsonb_build_object('consolidated_from', jsonb_build_object(
+                     'id', previous_consolidated_id, 'revision', previous_consolidated_revision)) END)
+            || coalesce(older_versions, '[]'::jsonb)) - ${limits.maxHistory - 1}
+        END,
+        previous_revision = CASE WHEN $6::boolean THEN coalesce(edit_revision, id) END,
+        previous_text = CASE WHEN $6::boolean THEN text END,
+        previous_metadata = CASE WHEN $6::boolean THEN metadata END,
+        previous_updated_at = CASE WHEN $6::boolean THEN updated_at END,
+        previous_evidence_refs = CASE WHEN $6::boolean THEN evidence_refs END,
+        evidence_refs = nullif($9::text[], '{}'::text[]),
+        previous_change_reason = $8::text,
+        previous_consolidated_id = $12::uuid,
+        previous_consolidated_revision = $13::uuid,
+        source_ref = coalesce($11::text, source_ref),
+        text = coalesce($4::text, text),
+        metadata = coalesce($5::jsonb, metadata), edit_revision = coalesce($10::uuid, pg_catalog.gen_random_uuid()),
+        embedding_revision = NULL, embedding_identity = NULL, embedding = NULL,
+        updated_at = greatest(clock_timestamp()::timestamptz(3), updated_at)
+      WHERE ${scopedId} AND deleted_at IS NULL RETURNING ${projection}
+    `, [scope.workspace, scope.user, id, patch.text ?? null, patch.metadata === undefined ? null : canonicalJson(patch.metadata),
+      patch.retain_previous === true || patch.retain_history === true, patch.retain_history === true,
+      patch.change_reason ?? null, patch.evidence_refs ?? null, approval?.revision ?? null, approval?.sourceRef ?? null,
+      approval?.consolidatedFrom.id ?? null, approval?.consolidatedFrom.revision ?? null]);
+    return rows[0] && memory(rows[0]);
   }
 
   async patch(scope: Scope, id: string, patch: Patch): Promise<Memory | "conflict" | undefined> {
     const target = [scope.workspace, scope.user, id];
-    const apply = async (connection: Pool | PoolClient) => {
-      const { rows } = await connection.query<MemoryRow>(`
-        UPDATE lucid_memory.memories SET
-          previous_revision = CASE WHEN $6::boolean THEN coalesce(edit_revision, id) END,
-          previous_text = CASE WHEN $6::boolean THEN text END,
-          previous_metadata = CASE WHEN $6::boolean THEN metadata END,
-          previous_updated_at = CASE WHEN $6::boolean THEN updated_at END,
-          text = coalesce($4::text, text),
-          metadata = coalesce($5::jsonb, metadata), edit_revision = pg_catalog.gen_random_uuid(),
-          updated_at = greatest(clock_timestamp()::timestamptz(3), updated_at)
-        WHERE ${scopedId} AND deleted_at IS NULL RETURNING ${projection}
-      `, [...target, patch.text ?? null, patch.metadata === undefined ? null : canonicalJson(patch.metadata), patch.retain_previous === true]);
-      return rows[0] && memory(rows[0]);
-    };
-    if (patch.if_revision === undefined) return apply(this.pool);
+    if (patch.if_revision === undefined) return this.applyPatch(this.pool, scope, id, patch);
     return transaction(this.pool, async (client) => {
       const { rows: [match] } = await client.query<{ matches: boolean }>(`
         SELECT coalesce(edit_revision, id) = $4::uuid AS matches FROM lucid_memory.memories
         WHERE ${scopedId} AND deleted_at IS NULL FOR UPDATE
       `, [...target, patch.if_revision]);
       if (!match) return undefined;
-      return match.matches ? apply(client) : "conflict";
+      return match.matches ? this.applyPatch(client, scope, id, patch) : "conflict";
     });
   }
 
   async delete(scope: Scope, id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(`
+    return (await this.deleteMemories(this.pool, scope, [id])) === 1;
+  }
+
+  private async deleteMemories(connection: Pool | PoolClient, scope: Scope, ids: string[]): Promise<number | null> {
+    const { rowCount } = await connection.query(`
       WITH locked_memory AS MATERIALIZED (
         SELECT workspace_id, user_id, id, deleted_at, updated_at
         FROM lucid_memory.memories
-        WHERE ${scopedId}
-        FOR NO KEY UPDATE
+        WHERE ${scopedIds}
+        ORDER BY id FOR NO KEY UPDATE
       ),
       deletion_time AS MATERIALIZED (
         SELECT workspace_id, user_id, id,
@@ -158,12 +479,15 @@ export class MemoryStore {
         FROM locked_memory
       )
       UPDATE lucid_memory.memories AS target SET text = NULL, metadata = NULL, source_ref = NULL, edit_revision = NULL,
-        previous_revision = NULL, previous_text = NULL, previous_metadata = NULL, previous_updated_at = NULL,
+        previous_revision = NULL, previous_text = NULL, previous_metadata = NULL, previous_updated_at = NULL, older_versions = NULL,
+        previous_change_reason = NULL, evidence_refs = NULL, previous_evidence_refs = NULL,
+        previous_consolidated_id = NULL, previous_consolidated_revision = NULL,
+        embedding_revision = NULL, embedding_identity = NULL, embedding = NULL,
         deleted_at = deletion_time.stamp, updated_at = deletion_time.stamp
       FROM deletion_time
       WHERE target.workspace_id = deletion_time.workspace_id AND target.user_id = deletion_time.user_id
         AND target.id = deletion_time.id
-    `, [scope.workspace, scope.user, id]);
-    return rowCount === 1;
+    `, [scope.workspace, scope.user, ids]);
+    return rowCount;
   }
 }

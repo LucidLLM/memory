@@ -19,15 +19,128 @@ const receipt = { id: sampleId, created_at: "2026-01-02T03:04:05.678Z" };
 
 function publicArgs(call, args) {
   if (call === "health" || call === "ready") return [];
-  const { user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, created_from: createdFrom, metadata_equals: metadataEquals, ...rest } = args;
-  if (call === "update" && rest.patch.if_revision !== undefined) {
-    const { if_revision: ifRevision, retain_previous: retainPrevious, ...patch } = rest.patch;
-    rest.patch = { ...patch, ifRevision, ...(retainPrevious === undefined ? {} : { retainPrevious }) };
+  const { user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, evidence_refs: evidenceRefs, created_from: createdFrom, created_through: createdThrough, metadata_equals: metadataEquals, ...rest } = args;
+  if (call === "lookup_evidence") {
+    const { evidence_ref: evidenceRef, ...input } = rest;
+    return [{ userId, evidenceRef, ...input }];
+  }
+  if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
+  if (call === "preview_consolidation") return [{ userId, keepId: rest.keep_id, removeId: rest.remove_id }];
+  if (call === "decide_consolidation") return [{
+    userId, keepId: rest.keep_id, removeId: rest.remove_id, keepRevision: rest.keep_revision,
+    removeRevision: rest.remove_revision, decision: rest.decision,
+  }];
+  if (call === "update") {
+    const { if_revision: ifRevision, retain_previous: retainPrevious, retain_history: retainHistory, change_reason: changeReason, evidence_refs: patchEvidenceRefs, ...patch } = rest.patch;
+    rest.patch = { ...patch,
+      ...(ifRevision === undefined ? {} : { ifRevision }),
+      ...(retainPrevious === undefined ? {} : { retainPrevious }),
+      ...(retainHistory === undefined ? {} : { retainHistory }),
+      ...(changeReason === undefined ? {} : { changeReason }),
+      ...(patchEvidenceRefs === undefined ? {} : { evidenceRefs: patchEvidenceRefs }),
+    };
   }
   return [{ userId, ...rest, ...(sourceRef === undefined ? {} : { sourceRef }),
     ...(createdFrom === undefined ? {} : { createdFrom }),
+    ...(createdThrough === undefined ? {} : { createdThrough }),
+    ...(evidenceRefs === undefined ? {} : { evidenceRefs }),
     ...(metadataEquals === undefined ? {} : { metadataEquals }) }, ...(idempotencyKey ? [{ idempotencyKey }] : [])];
 }
+
+test("evidence lookup validates requests and browser responses without leaking the selector into the URL", async () => {
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  let payload;
+  let sent = 0;
+  const sdk = createHostMemoryClient({
+    basePath: "/memory-host", csrfToken: () => "fixture-csrf",
+    fetch: async (url, init) => {
+      assert.equal(url, "/memory-host/v1/memories/evidence/lookup");
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers.get("authorization"), null);
+      assert.equal(init.headers.get("x-memory-csrf"), "fixture-csrf");
+      assert.deepEqual(JSON.parse(init.body), { user_id: user, evidence_ref: "Fixture.Revoked" });
+      sent++;
+      return response(200, payload);
+    },
+  });
+  for (const { input, valid } of schemas.filter(({ schema }) => schema === "EvidenceLookupInput")) {
+    if (!valid) await assert.rejects(sdk.lookupEvidence(...publicArgs("lookup_evidence", input)), { kind: "validation" });
+  }
+  assert.equal(sent, 0);
+  for (const { input, valid } of schemas.filter(({ schema }) => schema === "EvidenceLookupPage")) {
+    payload = input;
+    const pending = sdk.lookupEvidence({ userId: user, evidenceRef: "Fixture.Revoked" });
+    if (valid) assert.equal((await pending).nextCursor, input.next_cursor);
+    else await assert.rejects(pending, { kind: "response", requestId: sampleId });
+  }
+});
+
+test("browser filtered semantic coverage validates selectors and bounded counts", async () => {
+  const { args, request } = fixture.vectors.find(({ call }) => call === "filtered_semantic_index_coverage");
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  let payload;
+  let sent = 0;
+  const sdk = createHostMemoryClient({
+    basePath: "/memory-host", csrfToken: () => "fixture-csrf",
+    async fetch(url, init) {
+      assert.equal(url, "/memory-host" + request.path);
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers.get("authorization"), null);
+      assert.equal(init.headers.get("x-memory-csrf"), "fixture-csrf");
+      assert.deepEqual(JSON.parse(init.body), request.body);
+      sent++;
+      return response(200, payload);
+    },
+  });
+  for (const { input, valid } of schemas.filter(({ schema }) => schema === "FilteredSemanticIndexCoverageInput")) {
+    if (!valid) await assert.rejects(sdk.filteredSemanticIndexCoverage(...publicArgs("filtered_semantic_index_coverage", input)),
+      { kind: "validation" });
+  }
+  assert.equal(sent, 0);
+  for (const { input, valid } of schemas.filter(({ schema }) => schema === "FilteredSemanticIndexCoverage")) {
+    payload = input;
+    const pending = sdk.filteredSemanticIndexCoverage(...publicArgs("filtered_semantic_index_coverage", args));
+    if (valid) assert.deepEqual(await pending, {
+      scannedCount: input.scanned_count, matchingCount: input.matching_count,
+      indexedCount: input.indexed_count, truncated: input.truncated,
+    });
+    else await assert.rejects(pending, { kind: "response", requestId: sampleId });
+  }
+});
+
+test("browser semantic coverage binds the scoped query and validates counts", async () => {
+  const { request } = fixture.vectors.find(({ call }) => call === "semantic_index_coverage");
+  const contracts = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  let payload;
+  let sent = 0;
+  const sdk = createHostMemoryClient({
+    basePath: "/memory-host",
+    csrfToken: () => { throw new Error("A read needs no CSRF token."); },
+    async fetch(url, init) {
+      const target = new URL(url, "https://example.test");
+      assert.equal(target.pathname, "/memory-host" + request.path);
+      assert.deepEqual(Object.fromEntries(target.searchParams), request.query);
+      assert.equal(init.method, "GET");
+      assert.equal(init.headers.get("authorization"), null);
+      sent++;
+      return response(200, payload);
+    },
+  });
+  await assert.rejects(sdk.semanticIndexCoverage({ userId: "" }), { kind: "validation" });
+  await assert.rejects(sdk.semanticIndexCoverage({ userId: user, workspaceId: key }), { kind: "validation" });
+  assert.equal(sent, 0);
+  for (const { input, valid } of contracts.schemas.filter(({ schema }) => schema === "SemanticIndexCoverage")) {
+    payload = input;
+    const pending = sdk.semanticIndexCoverage({ userId: user });
+    if (valid) {
+      assert.deepEqual(await pending, {
+        scannedCount: input.scanned_count, indexedCount: input.indexed_count, truncated: input.truncated,
+      });
+    } else {
+      await assert.rejects(pending, { kind: "response", requestId: sampleId });
+    }
+  }
+});
 
 test("TypeScript executes shared routes, status and cross-language mapping vectors", async () => {
   for (const vector of fixture.vectors) {
@@ -48,15 +161,67 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       assert.deepEqual(init.body === undefined ? null : JSON.parse(init.body), request.body);
       return response(incoming.status, incoming.body);
     } });
-    const result = await sdk[vector.call](...publicArgs(vector.call, vector.args));
+    const methods = { lookup_evidence: "lookupEvidence", refresh_profile: "refreshProfile", apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory", semantic_index_coverage: "semanticIndexCoverage", filtered_semantic_index_coverage: "filteredSemanticIndexCoverage", discover_consolidation_candidates: "discoverConsolidationCandidates", preview_consolidation: "previewConsolidation", decide_consolidation: "decideConsolidation" };
+    const method = methods[vector.call] ?? vector.call;
+    const result = await sdk[method](...publicArgs(vector.call, vector.args));
     assert.equal(sent, 1);
+    if (vector.call === "refresh_profile") assert.deepEqual(result, {
+      attributes: incoming.body.attributes.map(({ key, value, evidence: { id, revision, source_ref, evidence_refs } }) => ({
+        key, value, evidence: { id, revision, ...(source_ref === undefined ? {} : { sourceRef: source_ref }),
+          ...(evidence_refs === undefined ? {} : { evidenceRefs: evidence_refs }) },
+      })),
+    });
+    if (vector.call === "lookup_evidence") assert.deepEqual(result, {
+      items: incoming.body.items.map(({ id, current_revision, live, retained }) => ({ id, currentRevision: current_revision, live, retained })),
+      nextCursor: incoming.body.next_cursor,
+    });
+    if (vector.call === "apply_retention") assert.deepEqual(result, { deletedIds: incoming.body.deleted_ids });
+    if (vector.call === "preview_retention") assert.deepEqual(result, {
+      items: incoming.body.items.map(({ id, revision, created_at }) => ({ id, revision, createdAt: created_at })),
+      hasMore: incoming.body.has_more,
+      ...(Object.hasOwn(incoming.body, "next_cursor") ? { nextCursor: incoming.body.next_cursor } : {}),
+    });
+    if (vector.call === "semantic_index_coverage") assert.deepEqual(result, {
+      scannedCount: incoming.body.scanned_count, indexedCount: incoming.body.indexed_count, truncated: incoming.body.truncated,
+    });
+    if (vector.call === "filtered_semantic_index_coverage") assert.deepEqual(result, {
+      scannedCount: incoming.body.scanned_count, matchingCount: incoming.body.matching_count,
+      indexedCount: incoming.body.indexed_count, truncated: incoming.body.truncated,
+    });
+    if (vector.call === "index_memory") assert.deepEqual(result, incoming.body);
     if (vector.call === "delete") assert.equal(result, undefined);
     if (vector.call === "previous") {
       assert.equal(result.currentRevision, incoming.body.current_revision);
       const previous = incoming.body.previous;
       assert.deepEqual(result.previous, previous && {
         revision: previous.revision, text: previous.text, metadata: previous.metadata, updatedAt: previous.updated_at,
+        ...(previous.evidence_refs === undefined ? {} : { evidenceRefs: previous.evidence_refs }),
       });
+    }
+    if (vector.call === "discover_consolidation_candidates") assert.deepEqual(result, {
+      groups: incoming.body.groups, scannedCount: incoming.body.scanned_count, truncated: incoming.body.truncated,
+    });
+    if (vector.call === "preview_consolidation") {
+      const { keep, remove, replacement } = incoming.body;
+      assert.deepEqual(result, {
+        keep: { id: keep.id, revision: keep.revision, evidenceRefs: keep.evidence_refs },
+        remove: { id: remove.id, revision: remove.revision, sourceRef: remove.source_ref },
+        replacement: { text: replacement.text, metadata: replacement.metadata,
+          sourceRef: replacement.source_ref, evidenceRefs: replacement.evidence_refs },
+      });
+    }
+    if (vector.call === "decide_consolidation") assert.deepEqual(result, {
+      keepId: incoming.body.keep_id, removeId: incoming.body.remove_id,
+      keepRevision: incoming.body.keep_revision, decision: incoming.body.decision,
+    });
+    if (vector.call === "history") {
+      assert.equal(result.currentRevision, incoming.body.current_revision);
+      assert.deepEqual(result.items, incoming.body.items.map(({ revision, text, metadata, updated_at, change_reason, evidence_refs, consolidated_from }) => ({
+        revision, text, metadata, updatedAt: updated_at,
+        ...(change_reason === undefined ? {} : { changeReason: change_reason }),
+        ...(consolidated_from === undefined ? {} : { consolidatedFrom: { id: consolidated_from.id, revision: consolidated_from.revision } }),
+        ...(evidence_refs === undefined ? {} : { evidenceRefs: evidence_refs }),
+      })));
     }
     if (vector.call === "add") assert.deepEqual(result, { id: sampleId, createdAt: receipt.created_at });
     if (vector.call === "search") {
@@ -75,10 +240,127 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       const expected = incoming.body.items?.[0] ?? incoming.body;
       assert.equal(record.sourceRef, expected.source_ref);
       assert.equal(Object.hasOwn(record, "sourceRef"), expected.source_ref !== undefined);
+      assert.deepEqual(record.evidenceRefs, expected.evidence_refs);
       assert.equal(record.revision, expected.revision);
       assert.equal(Object.hasOwn(record, "revision"), expected.revision !== undefined);
     }
   }
+});
+
+test("profile refresh validates field selection and rejects unrequested or misordered results", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const vector = fixture.vectors.find(({ call }) => call === "refresh_profile");
+  const [input] = publicArgs(vector.call, vector.args);
+  const never = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  for (const entry of contract.schemas.filter(({ schema, valid }) => schema === "RefreshProfileInput" && !valid)) {
+    await assert.rejects(never.refreshProfile(...publicArgs(vector.call, entry.input)), { kind: "validation" });
+  }
+  const make = (payload) => createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "synthetic-csrf",
+    fetch: async (path, init) => {
+      assert.equal(path, "/memory-host/v1/memories/profile/refresh");
+      assert.equal(init.headers.get("x-memory-csrf"), "synthetic-csrf");
+      assert.equal(init.headers.has("authorization"), false);
+      assert.deepEqual(JSON.parse(init.body), vector.request.body);
+      return response(200, payload);
+    },
+  });
+  const [first, second] = vector.response.body.attributes;
+  assert.deepEqual(await make({ attributes: [] }).refreshProfile(input), { attributes: [] });
+  for (const payload of [
+    ...contract.schemas.filter(({ schema, valid }) => schema === "DerivedProfile" && !valid).map(({ input }) => input),
+    { attributes: [{ ...first, key: "unsolicited" }] }, { attributes: [second, first] },
+  ]) await assert.rejects(make(payload).refreshProfile(input), { kind: "response" });
+});
+
+test("retention apply validates the reviewed set and rejects receipts for another set", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const vector = fixture.vectors.find(({ call }) => call === "apply_retention");
+  const [input] = publicArgs(vector.call, vector.args);
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  for (const { schema, valid, input: wire } of contract.schemas) {
+    if (schema === "RetentionApplyInput" && !valid) {
+      await assert.rejects(sdk.applyRetention(...publicArgs(vector.call, wire)), { kind: "validation" });
+    }
+  }
+  const { deleted_ids: ids } = vector.response.body;
+  const make = (payload) => createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "synthetic-csrf",
+    fetch: async (path, init) => {
+      assert.equal(path, "/memory-host/v1/memories/retention/apply");
+      assert.equal(init.headers.get("x-memory-csrf"), "synthetic-csrf");
+      assert.equal(init.headers.has("authorization"), false);
+      assert.deepEqual(JSON.parse(init.body), vector.request.body);
+      return response(200, payload);
+    },
+  });
+  assert.deepEqual(await make(vector.response.body).applyRetention(input), { deletedIds: ids });
+  for (const payload of [
+    ...contract.schemas.filter(({ schema, valid }) => schema === "RetentionApplyReceipt" && !valid).map(({ input }) => input),
+    { deleted_ids: [ids[0]] },
+    { deleted_ids: ids.slice().reverse() },
+    { deleted_ids: [ids[0], "00000000-0000-0000-0000-000000000000"] },
+  ]) await assert.rejects(make(payload).applyRetention(input), { kind: "response" });
+});
+
+test("retention preview validates inputs and browser responses", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  const vector = fixture.vectors.find(({ call }) => call === "preview_retention");
+  const [input] = publicArgs(vector.call, vector.args);
+  for (const { schema, valid, input } of contract.schemas) {
+    if (schema === "RetentionPreviewInput" && !valid) {
+      await assert.rejects(sdk.previewRetention(...publicArgs("preview_retention", input)), { kind: "validation" });
+    }
+  }
+  const malformed = contract.schemas.filter(({ schema, valid }) => schema === "RetentionPreview" && !valid);
+  for (const { input: payload } of malformed) {
+    const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "synthetic-csrf",
+      fetch: async (path, init) => {
+        assert.equal(path, "/memory-host/v1/memories/retention/preview");
+        assert.equal(init.credentials, "same-origin");
+        assert.equal(init.headers.get("x-memory-csrf"), "synthetic-csrf");
+        assert.equal(init.headers.has("authorization"), false);
+        assert.deepEqual(JSON.parse(init.body), vector.request.body);
+        return response(200, payload);
+      } });
+    await assert.rejects(browser.previewRetention(input), { kind: "response" });
+  }
+  const legacy = createMemoryClient({ baseUrl: address, apiKey: key,
+    fetch: async () => response(200, { items: [], has_more: false }) });
+  await assert.rejects(legacy.previewRetention({ ...input, cursor: null }), { kind: "response" });
+});
+
+test("Node and browser clients enforce revision history contracts", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  const browser = createHostMemoryClient({ basePath: "/memory-host", fetch: async (path, init) => {
+    assert.equal(path, "/memory-host/v1/memories/" + sampleId + "/history?user_id=fixture");
+    assert.equal(init.headers.has("authorization"), false);
+    return response(200, { current_revision: sampleId, items: [{ revision: sampleId }] });
+  } });
+  for (const { schema, valid, input } of contract.schemas) {
+    if (schema !== "Patch" || valid || !Object.hasOwn(input, "retain_history") && !Object.hasOwn(input, "change_reason")) continue;
+    await assert.rejects(sdk.update(...publicArgs("update", { user_id: user, id: sampleId, patch: input })),
+      (failure) => failure.kind === "validation");
+  }
+  await assert.rejects(browser.history({ userId: "fixture", id: sampleId }), (failure) => failure.kind === "response");
+});
+
+test("TypeScript rejects malformed evidence references at the SDK boundary", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => assert.fail("Unexpected request") });
+  for (const { schema, valid, input } of contract.schemas) {
+    if (valid || !Object.hasOwn(input, "evidence_refs")) continue;
+    if (schema === "Add") await assert.rejects(sdk.add(...publicArgs("add", input)), { kind: "validation" });
+    if (schema === "Patch") {
+      await assert.rejects(sdk.update(...publicArgs("update", { user_id: user, id: sampleId, patch: input })),
+        { kind: "validation" });
+    }
+  }
+  const invalid = contract.schemas.find(({ schema, valid, input }) => schema === "RevisionHistoryResult" && !valid &&
+    input.items.some((item) => Object.hasOwn(item, "evidence_refs")));
+  assert.ok(invalid);
+  const browser = createHostMemoryClient({ basePath: "/memory-host", fetch: async () => response(200, invalid.input) });
+  await assert.rejects(browser.history({ userId: user, id: sampleId }), { kind: "response" });
 });
 
 test("TypeScript rejects malformed search cutoffs before transport", async () => {
@@ -605,6 +887,10 @@ test("SDK transport classifies loss before headers and cleans up the request", a
 
   for (const [label, call, retryable] of [
     ["POST search", () => sdk.search({ userId: user, query: "fixture" }, { signal: external.signal, timeoutMs }), true],
+    ["POST evidence lookup", () => sdk.lookupEvidence({ userId: user, evidenceRef: "Fixture.Revoked" },
+      { signal: external.signal, timeoutMs }), true],
+    ["POST filtered coverage", () => sdk.filteredSemanticIndexCoverage({ userId: user },
+      { signal: external.signal, timeoutMs }), true],
     ["POST create", () => sdk.add({ userId: user, text: "fixture" }, {
       signal: external.signal, timeoutMs, idempotencyKey: "fixture-lost-dispatch",
     }), false],
@@ -624,6 +910,9 @@ test("SDK transport classifies loss before headers and cleans up the request", a
   }
   assert.deepEqual(requests.map(({ listenerCount, signal, ...request }) => request), [
     { url: `${address}/v1/memories/search`, method: "POST", key: null, body: { user_id: user, query: "fixture" } },
+    { url: `${address}/v1/memories/evidence/lookup`, method: "POST", key: null,
+      body: { user_id: user, evidence_ref: "Fixture.Revoked" } },
+    { url: `${address}/v1/memories/semantic-index/coverage`, method: "POST", key: null, body: { user_id: user } },
     { url: `${address}/v1/memories`, method: "POST", key: "fixture-lost-dispatch", body: { user_id: user, text: "fixture" } },
   ]);
 });
@@ -767,4 +1056,135 @@ test("deadline covers a slow-trickled response and caller cancellation reaches f
   assert.equal(received.aborted, true);
   await assert.rejects(client.health({ signal: external.signal }), (failure) => failure.kind === "cancelled");
   await assert.rejects(client.ready({ timeoutMs: 15 }), (failure) => failure.kind === "timeout");
+});
+
+test("browser discovery uses a scoped GET and rejects inconsistent candidate groups", async () => {
+  const contract = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const vectors = contract.schemas.filter(({ schema }) => schema === "ConsolidationCandidates");
+  let output;
+  let calls = 0;
+  const browser = createHostMemoryClient({
+    basePath: "/memory-host", csrfToken() { assert.fail("A read needs no CSRF token."); },
+    fetch: async (path, init) => {
+      calls++;
+      const url = new URL(path, "https://example.test");
+      assert.equal(url.pathname, "/memory-host/v1/memories/consolidation/candidates");
+      assert.equal(url.searchParams.get("user_id"), user);
+      assert.equal(init.method, "GET");
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.headers.has("authorization"), false);
+      return response(200, output);
+    },
+  });
+  await assert.rejects(browser.discoverConsolidationCandidates({ userId: user, workspaceId: key }), { kind: "validation" });
+  await assert.rejects(browser.discoverConsolidationCandidates({ userId: "" }), { kind: "validation" });
+  assert.equal(calls, 0);
+  for (const { input, valid } of vectors) {
+    output = input;
+    const pending = browser.discoverConsolidationCandidates({ userId: user });
+    if (valid) assert.deepEqual(await pending, { groups: input.groups, scannedCount: input.scanned_count, truncated: input.truncated });
+    else await assert.rejects(pending, { kind: "response", requestId: sampleId });
+  }
+});
+
+test("browser consolidation preview rejects ambiguous IDs and unrecognized response roles", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "preview_consolidation");
+  const [input] = publicArgs(vector.call, vector.args);
+  const valid = vector.response.body;
+  let payload = valid;
+  let calls = 0;
+  const browser = createHostMemoryClient({
+    basePath: "/memory-host", csrfToken: () => "fixture-csrf", fetch: async (path, init) => {
+      calls += 1;
+      assert.equal(path, "/memory-host/v1/memories/consolidation/preview");
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers.get("x-memory-csrf"), "fixture-csrf");
+      assert.equal(init.headers.has("authorization"), false);
+      assert.deepEqual(JSON.parse(init.body), vector.request.body);
+      return response(200, payload);
+    },
+  });
+  await assert.rejects(browser.previewConsolidation({ ...input, removeId: input.keepId.toLowerCase() }), { kind: "validation" });
+  assert.equal(calls, 0);
+  assert.equal((await browser.previewConsolidation(input)).remove.id, valid.remove.id);
+  for (payload of [
+    { ...valid, remove: { ...valid.remove, id: valid.keep.id } },
+    { ...valid, keep: { ...valid.keep, id: valid.remove.id } },
+    { ...valid, replacement: { ...valid.replacement, evidence_refs: [] } },
+  ]) {
+    await assert.rejects(browser.previewConsolidation(input), { kind: "response", requestId: sampleId });
+  }
+  assert.equal(calls, 4);
+});
+
+test("browser consolidation decisions use session CSRF and reject inconsistent receipts", async () => {
+  const vector = fixture.vectors.find((row) => row.call === "decide_consolidation");
+  const [input] = publicArgs(vector.call, vector.args);
+  const expected = vector.response.body;
+  let output = expected;
+  let sent = 0;
+  const browser = createHostMemoryClient({
+    basePath: "/memory-host", csrfToken: () => "fixture-csrf",
+    fetch: async (path, init) => {
+      sent++;
+      assert.equal(path, "/memory-host" + vector.request.path);
+      assert.equal(init.headers.get("x-memory-csrf"), "fixture-csrf");
+      assert.equal(init.headers.get("authorization"), null);
+      assert.equal(init.method, "POST");
+      assert.deepEqual(JSON.parse(init.body), vector.request.body);
+      return response(200, output);
+    },
+  });
+  await assert.rejects(browser.decideConsolidation({ ...input, decision: "merge" }), { kind: "validation" });
+  await assert.rejects(browser.decideConsolidation({ ...input, removeRevision: undefined }), { kind: "validation" });
+  await assert.rejects(browser.decideConsolidation({ ...input, removeId: input.keepId.toLowerCase() }), { kind: "validation" });
+  assert.equal(sent, 0);
+  assert.equal((await browser.decideConsolidation(input)).keepRevision, expected.keep_revision);
+  for (const overrides of [
+    { decision: "reject" },
+    { keep_revision: input.keepRevision },
+    { keep_id: input.removeId },
+    { remove_id: input.keepId },
+    { keep_revision: {} },
+  ]) {
+    output = { ...expected, ...overrides };
+    await assert.rejects(browser.decideConsolidation(input), { kind: "response", requestId: sampleId });
+  }
+  assert.equal(sent, 6);
+});
+
+test("same-origin semantic indexing carries CSRF and validates the scoped receipt and search mode", async () => {
+  const { args, request, response: indexed } = fixture.vectors.find(({ call }) => call === "index_memory");
+  const valid = publicArgs("index_memory", args)[0];
+  const search = { userId: valid.userId, query: "icy paths", mode: "semantic", explain: true };
+  let payload = indexed.body;
+  let dispatched = 0;
+  const client = createHostMemoryClient({ basePath: "/host", csrfToken: () => "fixture-csrf", async fetch(url, init) {
+    dispatched += 1;
+    assert.equal(init.headers.get("x-memory-csrf"), "fixture-csrf");
+    assert.equal(init.headers.has("authorization"), false);
+    assert.equal(init.method, "POST");
+    if (String(url).endsWith("/semantic-index")) {
+      assert.equal(url, "/host" + request.path);
+      assert.deepEqual(JSON.parse(init.body), request.body);
+    } else {
+      assert.equal(url, "/host/v1/memories/search");
+      assert.deepEqual(JSON.parse(init.body), { user_id: search.userId, query: search.query, mode: "semantic", explain: true });
+    }
+    return response(200, payload);
+  } });
+  await assert.rejects(client.indexMemory({ ...valid, ifRevision: "invalid" }), { kind: "validation" });
+  await assert.rejects(client.search({ ...search, mode: "hybrid" }), { kind: "validation" });
+  assert.equal(dispatched, 0);
+  assert.deepEqual(await client.indexMemory(valid), indexed.body);
+  for (const malformed of [{ ...indexed.body, id: indexed.body.revision }, { ...indexed.body, revision: indexed.body.id }]) {
+    payload = malformed;
+    await assert.rejects(client.indexMemory(valid), { kind: "response", requestId: sampleId });
+  }
+  payload = { items: [], explanation: { mode: "lexical", matched_on: "live_text", source_filter_applied: false } };
+  await assert.rejects(client.search(search), { kind: "response", requestId: sampleId });
+  payload = { items: [], explanation: { mode: "semantic", matched_on: "live_embedding", source_filter_applied: true } };
+  await assert.rejects(client.search(search), { kind: "response", requestId: sampleId });
+  payload.explanation.source_filter_applied = false;
+  assert.equal((await client.search(search)).explanation.matchedOn, "live_embedding");
 });

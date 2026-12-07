@@ -33,6 +33,7 @@ class Memory(Receipt):
     updated_at: datetime
     source_ref: str | None = None
     revision: str | None = None
+    evidence_refs: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,10 +42,87 @@ class Page:
     next_cursor: str | None
 
 
+SearchMode = Literal["lexical", "semantic"]
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticIndexReceipt:
+    id: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class SemanticIndexCoverage:
+    scanned_count: int
+    indexed_count: int
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class FilteredSemanticIndexCoverage(SemanticIndexCoverage):
+    matching_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileEvidence:
+    id: str
+    revision: str
+    source_ref: str | None = None
+    evidence_refs: list[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileAttribute:
+    key: str
+    value: str | int | float | bool
+    evidence: ProfileEvidence
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedProfile:
+    attributes: list[ProfileAttribute]
+
+
+class RetentionTarget(TypedDict):
+    id: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionApplyReceipt:
+    deleted_ids: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionCandidate(Receipt):
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceMatch:
+    id: str
+    current_revision: str
+    live: bool
+    retained: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceLookupPage:
+    items: list[EvidenceMatch]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionPreview:
+    items: list[RetentionCandidate]
+    has_more: bool
+    next_cursor: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class SearchExplanation:
-    mode: Literal["lexical"]
-    matched_on: Literal["live_text"]
+    mode: SearchMode
+    matched_on: Literal["live_text", "live_embedding"]
     source_filter_applied: bool
 
 
@@ -55,11 +133,27 @@ class SearchResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ConsolidationCandidates:
+    groups: list[list[str]]
+    scanned_count: int
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ConsolidationLineage:
+    id: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
 class PreviousVersion:
     revision: str
     text: str
     metadata: JsonObject
     updated_at: datetime
+    change_reason: str | None = None
+    evidence_refs: list[str] | None = None
+    consolidated_from: ConsolidationLineage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,11 +162,54 @@ class PreviousResult:
     previous: PreviousVersion | None
 
 
+@dataclass(frozen=True, slots=True)
+class RevisionHistoryResult:
+    current_revision: str
+    items: list[PreviousVersion]
+
+
+@dataclass(frozen=True, slots=True)
+class ConsolidationRecord:
+    id: str
+    revision: str
+    source_ref: str | None = None
+    evidence_refs: list[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConsolidationReplacement:
+    text: str
+    metadata: JsonObject
+    source_ref: str | None = None
+    evidence_refs: list[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConsolidationPreview:
+    keep: ConsolidationRecord
+    remove: ConsolidationRecord
+    replacement: ConsolidationReplacement
+
+
+type ConsolidationDecision = Literal["approve", "reject"]
+
+
+@dataclass(frozen=True, slots=True)
+class ConsolidationDecisionReceipt:
+    keep_id: str
+    remove_id: str
+    keep_revision: str
+    decision: ConsolidationDecision
+
+
 class Patch(TypedDict, total=False):
     text: str
     metadata: JsonObject
     if_revision: str
     retain_previous: bool
+    retain_history: bool
+    change_reason: str
+    evidence_refs: list[str]
 
 
 _MESSAGES = {

@@ -1,7 +1,21 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import { errorCodes, limits, operations, schemas } from "@lucidllm/memory-contracts";
-import { MemoryApiError, type Memory, type MemoryClient } from "@lucidllm/memory";
+import { MemoryApiError, type Memory, type MemoryClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
+
+function wireEvidence({ sourceRef, evidenceRefs }: { sourceRef?: string; evidenceRefs?: string[] }) {
+  return {
+    ...(sourceRef === undefined ? {} : { source_ref: sourceRef }),
+    ...(evidenceRefs === undefined ? {} : { evidence_refs: evidenceRefs }),
+  };
+}
+
+function wireVersion(version: PreviousVersion) {
+  return {
+    revision: version.revision, text: version.text, metadata: version.metadata, updated_at: version.updatedAt,
+    ...(version.evidenceRefs === undefined ? {} : { evidence_refs: version.evidenceRefs }),
+  };
+}
 
 const identities = { Mira: "demo-mira", Riley: "demo-riley" } as const;
 type Alias = keyof typeof identities;
@@ -9,7 +23,7 @@ type Session = { alias: Alias; userId: string; csrf: string; generation: string;
 type SessionHit = { token: string; state: Session };
 type Event = { route: string; method: string; status: number; request_id: string; duration_ms: number };
 export type DemoOptions = {
-  client: MemoryClient;
+  client: MemoryClient<SearchMode>;
   origin: string;
   sessionTtlMs?: number;
   now?: () => number;
@@ -28,9 +42,13 @@ const messages: Record<string, string> = {
   csrf_rejected: "Reload the page before trying again.",
   scope_mismatch: "The requested user differs from the current demo session.",
   validation_error: "Check the request fields.",
+  retention_conflict: "A reviewed memory no longer matches the retention selector.",
+  consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
   revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is no longer valid.",
   unavailable: "The Memory service is unavailable.",
+  semantic_unavailable: "Semantic retrieval is unavailable.",
+  semantic_scope_too_large: "Use search filters to narrow the indexed collection.",
   not_found: "This record is unavailable in the current scope.",
   idempotency_conflict: "This create key already identifies a different request.",
   payload_too_large: "The request exceeds the size limit.",
@@ -123,6 +141,7 @@ function wire(item: Memory, userId: string) {
     text: item.text, metadata: item.metadata,
     ...(item.sourceRef === undefined ? {} : { source_ref: item.sourceRef }),
     ...(item.revision === undefined ? {} : { revision: item.revision }),
+    ...(item.evidenceRefs === undefined ? {} : { evidence_refs: item.evidenceRefs }),
   };
 }
 
@@ -277,7 +296,8 @@ export function createDemoApp(options: DemoOptions) {
           const data = validate(schemas.Add, withScope(await readProtectedJson(request, response, session), session));
           const receipt = await options.client.add({ userId, text: data.text,
             ...(data.metadata === undefined ? {} : { metadata: data.metadata }),
-            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }) }, { idempotencyKey });
+            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }),
+            ...(data.evidence_refs === undefined ? {} : { evidenceRefs: data.evidence_refs }) }, { idempotencyKey });
           response.status(201).json({ id: receipt.id, created_at: receipt.createdAt });
           return;
         }
@@ -298,6 +318,7 @@ export function createDemoApp(options: DemoOptions) {
             ...(data.created_from === undefined ? {} : { createdFrom: data.created_from }),
             ...(data.metadata_equals === undefined ? {} : { metadataEquals: data.metadata_equals }),
             ...(data.explain === true ? { explain: true } : {}),
+            ...(data.mode === undefined ? {} : { mode: data.mode }),
           });
           const items = result.items.map((item) => wire(item, userId));
           if (data.explain !== true) {
@@ -309,10 +330,122 @@ export function createDemoApp(options: DemoOptions) {
             matched_on: result.explanation?.matchedOn,
             source_filter_applied: result.explanation?.sourceFilterApplied,
           });
-          if (!explanation.success || explanation.data.source_filter_applied !== (data.source_ref !== undefined)) {
+          if (!explanation.success || explanation.data.mode !== (data.mode ?? "lexical") ||
+              explanation.data.source_filter_applied !== (data.source_ref !== undefined)) {
             throw new MemoryApiError("response");
           }
           response.json({ items, explanation: explanation.data });
+          return;
+        }
+        case "indexMemory": {
+          const { id } = validate(schemas.IdPath, request.params);
+          const data = validate(schemas.SemanticIndexInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.indexMemory) throw new HostError(503, "semantic_unavailable");
+          const result = await options.client.indexMemory({ id, userId, ifRevision: data.if_revision });
+          response.json({ id: result.id, revision: result.revision });
+          return;
+        }
+        case "semanticIndexCoverage": {
+          validate(schemas.UserQuery, withScope(query(request), session));
+          if (!options.client.semanticIndexCoverage) throw new HostError(503, "semantic_unavailable");
+          const { scannedCount, indexedCount, truncated } = await options.client.semanticIndexCoverage({ userId });
+          response.json({ scanned_count: scannedCount, indexed_count: indexedCount, truncated });
+          return;
+        }
+        case "filteredSemanticIndexCoverage": {
+          const data = validate(schemas.FilteredSemanticIndexCoverageInput,
+            withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.filteredSemanticIndexCoverage) throw new HostError(503, "semantic_unavailable");
+          const { scannedCount, matchingCount, indexedCount, truncated } = await options.client.filteredSemanticIndexCoverage({
+            userId,
+            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }),
+            ...(data.created_from === undefined ? {} : { createdFrom: data.created_from }),
+            ...(data.metadata_equals === undefined ? {} : { metadataEquals: data.metadata_equals }),
+          });
+          response.json({ scanned_count: scannedCount, matching_count: matchingCount, indexed_count: indexedCount, truncated });
+          return;
+        }
+        case "discoverConsolidationCandidates": {
+          validate(schemas.UserQuery, withScope(query(request), session));
+          if (!options.client.discoverConsolidationCandidates) throw new HostError(503, "unavailable");
+          const { groups, scannedCount, truncated } = await options.client.discoverConsolidationCandidates({ userId });
+          response.json({ groups, scanned_count: scannedCount, truncated });
+          return;
+        }
+        case "previewConsolidation": {
+          const data = validate(schemas.ConsolidationPreviewInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.previewConsolidation) throw new HostError(503, "unavailable");
+          const { keep, remove, replacement } = await options.client.previewConsolidation({
+            userId, keepId: data.keep_id, removeId: data.remove_id,
+          });
+          response.json({
+            keep: { id: keep.id, revision: keep.revision, ...wireEvidence(keep) },
+            remove: { id: remove.id, revision: remove.revision, ...wireEvidence(remove) },
+            replacement: { text: replacement.text, metadata: replacement.metadata, ...wireEvidence(replacement) },
+          });
+          return;
+        }
+        case "decideConsolidation": {
+          const data = validate(schemas.ConsolidationDecisionInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.decideConsolidation) throw new HostError(503, "unavailable");
+          const result = await options.client.decideConsolidation({
+            userId, keepId: data.keep_id, removeId: data.remove_id, keepRevision: data.keep_revision,
+            removeRevision: data.remove_revision, decision: data.decision,
+          });
+          response.json({
+            keep_id: result.keepId, remove_id: result.removeId, keep_revision: result.keepRevision, decision: result.decision,
+          });
+          return;
+        }
+        case "applyRetention": {
+          const data = validate(schemas.RetentionApplyInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.applyRetention) throw new HostError(503, "unavailable");
+          const result = await options.client.applyRetention({
+            userId, createdThrough: data.created_through, items: data.items,
+            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }),
+            ...(data.metadata_equals === undefined ? {} : { metadataEquals: data.metadata_equals }),
+          });
+          response.json({ deleted_ids: result.deletedIds });
+          return;
+        }
+        case "lookupEvidence": {
+          const data = validate(schemas.EvidenceLookupInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.lookupEvidence) throw new HostError(503, "unavailable");
+          const result = await options.client.lookupEvidence({
+            userId, evidenceRef: data.evidence_ref,
+            ...(data.limit === undefined ? {} : { limit: data.limit }),
+            ...(data.cursor === undefined ? {} : { cursor: data.cursor }),
+          });
+          response.json({
+            items: result.items.map(({ id, currentRevision, live, retained }) => ({ id, current_revision: currentRevision, live, retained })),
+            next_cursor: result.nextCursor,
+          });
+          return;
+        }
+        case "refreshProfile": {
+          const data = validate(schemas.RefreshProfileInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.refreshProfile) throw new HostError(503, "unavailable");
+          const profile = await options.client.refreshProfile({ userId, keys: data.keys });
+          response.json({ attributes: profile.attributes.map(({ key, value, evidence }) => ({
+            key, value, evidence: { id: evidence.id, revision: evidence.revision, ...wireEvidence(evidence) },
+          })) });
+          return;
+        }
+        case "previewRetention": {
+          const data = validate(schemas.RetentionPreviewInput, withScope(await readProtectedJson(request, response, session), session));
+          if (!options.client.previewRetention) throw new HostError(503, "unavailable");
+          const result = await options.client.previewRetention({
+            userId, createdThrough: data.created_through,
+            ...(data.limit === undefined ? {} : { limit: data.limit }),
+            ...(data.cursor === undefined ? {} : { cursor: data.cursor }),
+            ...(data.source_ref === undefined ? {} : { sourceRef: data.source_ref }),
+            ...(data.metadata_equals === undefined ? {} : { metadataEquals: data.metadata_equals }),
+          });
+          response.json({
+            items: result.items.map(({ id, revision, createdAt }) => ({ id, revision, created_at: createdAt })),
+            has_more: result.hasMore,
+            ...(result.nextCursor === undefined ? {} : { next_cursor: result.nextCursor }),
+          });
           return;
         }
         case "getPreviousMemory": {
@@ -320,9 +453,18 @@ export function createDemoApp(options: DemoOptions) {
           const { id } = validate(schemas.IdPath, request.params);
           if (!options.client.previous) throw new HostError(503, "unavailable");
           const { currentRevision, previous } = await options.client.previous({ id, userId });
-          response.json({ current_revision: currentRevision, previous: previous === null ? null : {
-            revision: previous.revision, text: previous.text, metadata: previous.metadata, updated_at: previous.updatedAt,
-          } });
+          response.json({ current_revision: currentRevision, previous: previous === null ? null : wireVersion(previous) });
+          return;
+        }
+        case "getMemoryHistory": {
+          validate(schemas.UserQuery, withScope(query(request), session));
+          const { id } = validate(schemas.IdPath, request.params);
+          if (!options.client.history) throw new HostError(503, "unavailable");
+          const { currentRevision, items } = await options.client.history({ id, userId });
+          response.json({ current_revision: currentRevision, items: items.map((item) => ({
+            ...wireVersion(item), ...(item.changeReason === undefined ? {} : { change_reason: item.changeReason }),
+              ...(item.consolidatedFrom === undefined ? {} : { consolidated_from: item.consolidatedFrom }),
+          })) });
           return;
         }
         case "getMemory":
@@ -340,6 +482,9 @@ export function createDemoApp(options: DemoOptions) {
               ...(data.metadata === undefined ? {} : { metadata: data.metadata }),
               ...(data.if_revision === undefined ? {} : { ifRevision: data.if_revision }),
               ...(data.retain_previous === undefined ? {} : { retainPrevious: data.retain_previous }),
+              ...(data.retain_history === undefined ? {} : { retainHistory: data.retain_history }),
+              ...(data.change_reason === undefined ? {} : { changeReason: data.change_reason }),
+              ...(data.evidence_refs === undefined ? {} : { evidenceRefs: data.evidence_refs }),
             };
             response.json(wire(await options.client.update({ userId, id, patch }), userId));
           } else {

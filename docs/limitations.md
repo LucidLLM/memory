@@ -4,13 +4,17 @@ The preview was verified on the [private self-hosted profile](commercial-readine
 
 ## First release boundaries
 
-- Explicit text writes bring the caller's selected facts. Model extraction, semantic ranking, profile computation and graph projection enter later under versioned contracts.
-- Keyword search is bounded by tokenization and exact lexical matches. Use known tokens to validate the local installation. See [the API](api.md) for ordering and search limits.
+- Explicit text writes bring the caller's selected facts. Model extraction and graph projection remain future work.
+- Keyword search uses exact lexical matches. Optional semantic search requires a loopback embedding provider and explicit per-revision indexing. Its exact ranking handles up to 256 eligible records after filters. See [the API](api.md#optional-semantic-search) for limits and error handling.
 - The initial service exposes one bootstrap workspace credential. The trusted caller and the application session enforce their own user authorization. Multi-project keys, RBAC and SSO are later capabilities.
 - Deletion removes active Memory content. Operational data retention includes transaction logs, backup copies and identifier-bearing receipts or tombstones.
 - A rollback from a pre-upgrade backup recovers data through that backup timestamp. Reconcile later writes and deletions before serving from the restored database. The measurements describe a local synthetic fixture run.
 - Updates without a revision precondition use last committed write wins. For guarded edits, pass the revision from the current scoped read and resolve a conflict before trying to write again. Preserve the original key and request when replaying an uncertain create.
 - Existing integrations that use another service's API need a compatibility or migration adapter. Use the [HTTP v1 contract](api.md) to plan the mapping.
+
+Revision history requires explicit retention on each guarded edit and stores up to five prior versions. Standard edits clear extended history. The history endpoint covers one live record, and deletion clears its history. See the [history contract](api.md#bounded-revision-history).
+
+Derived profiles use up to 16 explicit attribute keys from live `metadata.profile` objects. The latest supported value wins and a deleted winner can reveal an earlier live value. Each refresh reads the scope on demand. Model-based inference and persisted profile caches remain future work. [Profile contract](api.md#refresh-a-derived-profile).
 
 ## Diagnose failures
 

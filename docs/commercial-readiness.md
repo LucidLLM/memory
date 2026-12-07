@@ -9,7 +9,7 @@ The verified source baseline supports a self-hosted HTTP v1 service on a private
 | Service and TypeScript SDK | Node.js 24. Source builds use npm and the checked-in workspace lockfile. |
 | Python SDK | Python 3.12. Install the wheel or source distribution in a separate environment. |
 | Database | PostgreSQL 16 with UTF-8 and writable runtime sessions. Use a dedicated database and separate migration and runtime roles. |
-| HTTP and schema | HTTP v1. Schema revision 4 is required for readiness. Intact revision 1 through 3 ledgers can be upgraded with an explicit migration. |
+| HTTP and schema | HTTP v1. Schema revision 10 is required for readiness. The explicit migration accepts intact earlier ledgers. The upgrade from schema 4 and isolated rollback are verified on PostgreSQL 16. |
 | Local installation | Linux source build and the pinned service and PostgreSQL images in the [Compose install](operations.md#local-compose-install). The independent local walkthrough used Docker Engine 29.10.1 and Compose v5.8.1. |
 | Network | Standalone HTTP on loopback or a private application network, with PostgreSQL private. The shipped Compose file publishes only the service on loopback. |
 | Caller identity | The standalone service maps one startup bearer to one workspace. The trusted host authenticates end users and selects each authorized `user_id`. |

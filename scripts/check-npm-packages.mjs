@@ -11,7 +11,7 @@ const packedIdentity = new Map();
 const expectedName = (name) => name === "client" ? "@lucidllm/memory" : "@lucidllm/memory-" + name;
 const packageModules = {
   contracts: ["schema", "operations"],
-  core: ["canonical"],
+  core: ["canonical", "consolidation", "semantic"],
   server: ["app", "cursor", "database", "storage"],
   client: ["browser", "client", "transport", "types"],
   react: [],

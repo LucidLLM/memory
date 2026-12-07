@@ -31,6 +31,12 @@ function parameters(name, location) {
   }));
 }
 
+const conflictDescriptions = {
+  patchMemory: "Memory revision conflict",
+  indexMemory: "Memory revision conflict",
+  searchMemories: "Semantic candidate scope exceeds the limit",
+};
+
 const paths = {};
 for (const operation of operations) {
   const params = [...parameters(operation.params, "path"), ...parameters(operation.query, "query")];
@@ -41,7 +47,7 @@ for (const operation of operations) {
   for (const status of [operation.success, ...operation.errors]) {
     const body = status === operation.success ? operation.response : "Error";
     responses[status] = {
-      description: status === 409 && operation.id === "patchMemory" ? "Memory revision conflict" : statuses[status],
+      description: status === 409 ? (conflictDescriptions[operation.id] ?? statuses[status]) : statuses[status],
       headers: { "X-Request-Id": { required: true, schema: reference("RequestId") } },
       ...(body ? { content: json(body) } : {}),
     };

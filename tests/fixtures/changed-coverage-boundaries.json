@@ -41,10 +41,46 @@
     "acceptance": "Revision 3 records preserve edit tokens and receipts without predecessor snapshots. PostgreSQL rejects incomplete snapshots and the service retains complete snapshots on opt-in",
     "fault": "Drop the predecessor completeness constraint in the disposable PostgreSQL database and require the partial snapshot assertion to fail"
   },
+  "packages/server/migrations/005_revision_history.sql": {
+    "sha256": "d870ae3b5af78820088b470392783cac966a3b50e4297d35b5d5f373cd4c14d1",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Schema-4 upgrades preserve the retained predecessor and accept extended history in commit order",
+    "fault": "Inject five older snapshots alongside the immediate predecessor. PostgreSQL rejects the write and the original public history remains intact"
+  },
+  "packages/server/migrations/006_history_change_reason.sql": {
+    "sha256": "210572de1d452f49003fd1b906a0c2ef5da06e0d8bf9c190886a393cd33fce9c",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Schema-5 snapshots remain readable and reasons follow their exact predecessor across writes and restart",
+    "fault": "Attempt an over-cap reason through PostgreSQL and verify the rejection leaves the original scoped history intact"
+  },
   "compose.yaml": {
     "sha256": "5310d84e0689324c4316fd43de5664c3e2d6310c9574d1d779a7ede268942cb7",
     "tests": "tests/integration/compose-release.mjs",
     "acceptance": "A project-local built PostgreSQL image starts with four signed package fixes, linked libzstd and an unprivileged server. A rejected create logs the primary error without row values or credentials and the accepted retry replays after retained-volume recreation",
     "fault": "Remove the package upgrades from the disposable database Dockerfile to fail the installed-version assertion. Remove the terse logging command in a separate copy to fail the rejected-row redaction assertion"
+  },
+  "packages/server/migrations/007_revision_evidence.sql": {
+    "sha256": "5be65bc738953c1b69f4f52e182a9d22ce6d2d3bb1a46fbf9b698c92daf04f34",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "A schema-6 correction keeps its predecessor and reason after upgrade. Evidence follows the correct snapshot across edits, restart and deletion.",
+    "fault": "Attempt over-cap current and previous evidence lists through PostgreSQL and verify that both public projections are unaffected."
+  },
+  "packages/server/migrations/008_consolidation_decisions.sql": {
+    "sha256": "e21b1ddb684f309a90db701655986b4da02bf23a97f3944afefe55f3a2acd985",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Schema-7 evidence, history and create receipts survive migration. Approval and rejection use content-free durable receipts. The survivor lineage persists and follows ordinary history retention and deletion.",
+    "fault": "Reject the approval receipt insertion after both writes and observe rollback. Try clearing only half of stored lineage in PostgreSQL and verify the check preserves the original scoped history."
+  },
+  "packages/server/migrations/009_semantic_index.sql": {
+    "sha256": "cca1d5c5cf8ea87dc59130a4a5c78f15100cd3aa0ab948d826e77d3da8b7f8f7",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Upgrade existing live and deleted rows from schema 8 without generating embeddings. Explicit scoped indexing persists only for a matching live revision and edits, consolidation and deletion clear its projection.",
+    "fault": "Attempt an index with an obsolete revision directly in PostgreSQL and confirm that the check leaves existing semantic matches intact. Pause provider responses to verify that amendment and deletion win over a pending index."
+  },
+  "packages/server/migrations/010_retention_batches.sql": {
+    "sha256": "a6258166efd987386d586c374564ab65703eb20704be346a6aa43afa54d00c74",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "A schema-9 ledger preserves existing recall projections, history and receipts. Scoped retained batches replay after restart under the least-privilege role.",
+    "fault": "Reject the retention marker insertion after the purge and observe rollback of the whole batch. Reject an invalid batch digest directly in PostgreSQL."
   }
 }

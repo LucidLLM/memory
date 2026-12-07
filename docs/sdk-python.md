@@ -20,11 +20,19 @@ A downstream app reads service URL and key from its secret configuration, author
 | --- | --- | --- |
 | `health()` | Optional per-call deadline options. | Typed process liveness response. |
 | `ready()` | Optional per-call deadline options. | Typed service readiness response. |
-| `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
+| `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref`, `evidence_refs` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
 | `list(...)` | Keyword-only `user_id`, optional `limit` and `cursor`. | `items` and opaque `next_cursor` in a typed page. |
 | `search(...)` | Keyword-only `user_id`, `query`, optional `limit`, `source_ref`, `created_from`, `metadata_equals` and `explain`. | Ordered `items` and an optional `SearchExplanation`. |
+| `discover_consolidation_candidates(...)` | Keyword-only `user_id`. | `ConsolidationCandidates` with disjoint ID groups, examined-record count and overflow. |
+| `preview_consolidation(...)` | Keyword-only `user_id`, `keep_id` and `remove_id`. | `ConsolidationPreview` with reviewed IDs, revisions, evidence, and proposed replacement. |
+| `apply_retention(...)` | Keyword-only `user_id`, `created_through`, selected `items`, optional `source_ref` and `metadata_equals`. | `RetentionApplyReceipt` with sorted `deleted_ids`. |
+| `refresh_profile(...)` | Keyword-only `user_id` and ordered `keys`. | `DerivedProfile` with typed attributes and `ProfileEvidence`. |
+| `lookup_evidence(...)` | Keyword-only `user_id`, exact `evidence_ref`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with typed matches and `next_cursor`. |
+| `preview_retention(...)` | Keyword-only `user_id`, `created_through`, optional `limit`, `source_ref`, `metadata_equals` and `cursor`. | `RetentionPreview` with typed candidates, `has_more` and `next_cursor`. |
+| `decide_consolidation(...)` | Keyword-only `user_id`, `keep_id`, `remove_id`, `keep_revision`, `remove_revision` and `decision`. | Content-free `ConsolidationDecisionReceipt`. |
 | `get(...)` | Keyword-only `user_id` and memory `id`. | Typed memory. |
 | `previous(...)` | Keyword-only `user_id` and memory `id`. | `PreviousResult` with `current_revision` and optional retained snapshot. |
+| `history(...)` | Keyword-only `user_id` and memory `id`. | `RevisionHistoryResult` with `current_revision` and up to five typed predecessors, newest first. |
 | `update(...)` | Keyword-only `user_id`, memory `id`, and a patch containing `text` or `metadata` or both. Supplied metadata replaces the full object. Optional `if_revision` guards the edit with the inspected memory's `revision`. | Updated typed memory. |
 | `delete(...)` | Keyword-only `user_id` and memory `id`. | `None` upon successful response validation. |
 
@@ -36,6 +44,32 @@ Export `MemoryApiError` for expected operation errors, with status, string code 
 
 Use `client.search(user_id=user_id, query=query, explain=True)` with either client on E06 or later. The returned `SearchExplanation` exposes `mode`, `matched_on` and `source_filter_applied`. The same criteria describe the completed search with or without results. Ordinary calls and calls with `explain=False` send the established request and set the result's `explanation` to `None`. A missing, malformed or inconsistent requested descriptor produces a response error. Older services surface their validation error after one request.
 
+## Discover exact duplicate candidates
+
+`MemoryClient.discover_consolidation_candidates(user_id=...)` and the async method return `ConsolidationCandidates` with `groups`, `scanned_count` and `truncated`. Pass two IDs to `preview_consolidation` to inspect current revisions and evidence before deciding. Use scoped list pages to audit older records when `truncated` is true. [HTTP behavior](api.md#discover-exact-duplicate-candidates).
+
+## Preview exact duplicates
+
+Call `client.preview_consolidation(user_id=user_id, keep_id=keep_id, remove_id=remove_id)` or await the same method on `AsyncMemoryClient`. Its `keep` and `remove` records expose the IDs and revisions observed during the read. The `replacement` exposes the proposed text and metadata. Each object also exposes `source_ref` and `evidence_refs` when available. The [preview contract](api.md#preview-exact-duplicate-consolidation) defines exact matching and evidence ordering.
+
+The read-only preview makes one request. Both clients raise `MemoryApiError` with `consolidation_conflict` for an ineligible pair or `not_found` for a missing or inaccessible candidate. They reject successful responses that assign the requested IDs to the wrong roles.
+
+## Decide on the reviewed duplicate
+
+After reviewing the preview, call `decide_consolidation` with its IDs and revisions and pass `decision="approve"` or `decision="reject"`. Both clients return a `ConsolidationDecisionReceipt` with the decision, both IDs and the resulting `keep_revision`. Repeat the same request after an ambiguous outcome. If a live revision changed before a new decision, inspect a fresh preview. An approval exposes `consolidated_from` on the survivor’s previous revision in `history`. See the [decision contract](api.md#approve-or-reject-a-consolidation) for other conflicts and deletion behavior.
+
+## Preview scoped retention
+
+Call `client.preview_retention(user_id=user_id, created_through="2026-01-02T03:04:05.678Z", limit=10)` or await the same method on `AsyncMemoryClient`. The inclusive cutoff uses original creation time. Each `RetentionCandidate` carries `id`, `revision` and UTC-aware `created_at`. `has_more` indicates additional eligible records. See the [HTTP preview](api.md#preview-scoped-retention) for filters and bounds.
+
+Pass `cursor=None` explicitly to opt in on the first request. In either client, pass the returned `next_cursor` string with the same cutoff and filters to inspect the next page. Stop when `next_cursor` is `None`. Omitting the cursor requests a single batch. [Pagination contract](api.md#continue-a-retention-review).
+
+Call `client.apply_retention(user_id=user_id, created_through=cutoff, items=approved)` or await the async equivalent on a schema-10 service. Build `approved` as `[{"id": item.id, "revision": item.revision} for item in selected]` from the candidates you reviewed. Pass any preview filters again. Retry the same reviewed pairs after an ambiguous outcome. If the server reports a conflict, preview the current set before submitting new revisions. See the [apply contract](api.md#apply-reviewed-retention).
+
+## Refresh a derived profile
+
+Call `client.refresh_profile(user_id=user_id, keys=["meeting_format", "send_digest"])` on `MemoryClient` or await the same method on `AsyncMemoryClient`. `DerivedProfile.attributes` contains `ProfileAttribute` objects with a `key`, a string, number or boolean `value`, and a `ProfileEvidence` with the winning ID, revision and optional source and evidence references. Call again after changing the contributing memories. See the [HTTP contract](api.md#refresh-a-derived-profile).
+
 ## Guard an edit
 
 ```python
@@ -46,6 +80,42 @@ if record.revision is not None:
 ```
 
 When a guarded write receives `409 revision_conflict`, fetch the current record and review it before deciding whether to resubmit. Both synchronous and asynchronous clients expose the same error fields and treat the conflict as terminal for that request.
+
+## Inspect several revisions
+
+Use `retain_history=True` in a patch that carries the current `if_revision`. Both clients expose `history(user_id=user_id, id=memory_id)`. The result has `current_revision` and an `items` list of `PreviousVersion` values in newest-first commit order. Supply `change_reason` on the guarded update to explain why the previous version was replaced. The corresponding history item carries the reason, or `None` when the caller omitted it. Read or compare a version before copying its values into another guarded PATCH. See the [history contract](api.md#bounded-revision-history) for the cap, reset behavior and compatibility.
+
+### Recover a retained revision
+
+After reviewing the current record and selecting a retained snapshot, pass its values to `update`. This example assumes `client`, `user_id`, `memory_id` and the selected historical token `selected_revision` are supplied by the caller.
+
+```python
+live = client.get(user_id=user_id, id=memory_id)
+history = client.history(user_id=user_id, id=memory_id)
+if history.current_revision != live.revision:
+    raise ValueError("The history and live revision differ. Review the current record again.")
+snapshot = next((item for item in history.items if item.revision == selected_revision), None)
+if snapshot is None:
+    raise ValueError("The selected revision is no longer retained.")
+
+# Confirm these reviewed values before sending the update.
+restored = client.update(user_id=user_id, id=memory_id, patch={
+    "text": snapshot.text,
+    "metadata": snapshot.metadata,
+    "evidence_refs": snapshot.evidence_refs or [],
+    "if_revision": history.current_revision,
+    "retain_history": True,
+    "change_reason": "Restored the reviewed values.",
+})
+```
+
+Use the same arguments with `await` on `AsyncMemoryClient`. A conflict calls for a fresh review. The returned `restored.revision` identifies the new live version. See the [recovery rules](api.md#recover-retained-values).
+
+### Trace a revision to its evidence
+
+Both clients accept `evidence_refs=["Ticket.42", "Message.13"]` on add. A live memory or retained version exposes `evidence_refs`, with `None` representing an absent field. Pass `if_revision` and the complete new list in a patch, or use an empty list to clear it. Retention flags preserve the old evidence in the snapshot. See the [evidence contract](api.md#revision-evidence).
+
+Call `client.lookup_evidence(user_id=user_id, evidence_ref="Ticket.42", limit=100)` or await the same method on `AsyncMemoryClient`. Each `EvidenceMatch` carries `id`, `current_revision`, `live` and `retained`. Follow every non-`None` `next_cursor`, including across empty pages. Send each cursor with the same user and evidence ID. See the [HTTP lookup contract](api.md#find-records-that-reference-a-revoked-evidence-id).
 
 ## Inspect a previous version
 
@@ -82,3 +152,11 @@ with MemoryClient(
 Use `packages/python/pyproject.toml` and a `src/lucidllm_memory/` package layout. Include package type information if exported annotations are part of the public API. Keep development/test dependencies outside the base install. Build a wheel and source distribution, install each into a clean virtual environment, and verify the documented environment-variable flow and public imports. Run the Python example and both public client classes against a service built from the release candidate.
 
 Keep Python imports independent of the TypeScript workspace, shell scripts, and a provider or PostgreSQL connection. Contract fixtures and generated schemas are conformance test inputs. They do not create a Node runtime dependency for installed Python customers. Treat changes to return models, exception properties, and default transport behavior as public compatibility decisions independently of HTTP version.
+
+## Semantic retrieval
+
+Call `client.index_memory(user_id=user_id, id=record.id, if_revision=record.revision)` using the revision from a scoped read. Then call `client.search(user_id=user_id, query=query, mode="semantic", explain=True)`. `AsyncMemoryClient` accepts the same keyword arguments and both calls are awaitable there. Indexing returns a `SemanticIndexReceipt`. Search returns the normal `SearchResult` with `matched_on="live_embedding"` when explained.
+
+Call `client.semantic_index_coverage(user_id=user_id)` or await the same method on the async client. `SemanticIndexCoverage` exposes `scanned_count`, `indexed_count` and `truncated`. The database-only read works during a provider outage when semantic search is configured. For a selected group, call `client.filtered_semantic_index_coverage(user_id=user_id, source_ref=source_ref, metadata_equals={"key": "group", "value": "active"})`. The optional `created_from` uses the same inclusive UTC cutoff as search. The returned `FilteredSemanticIndexCoverage` adds `matching_count` and counts indexed projections within the matches. Both sync and async clients expose the read. [Coverage contract](api.md#inspect-semantic-index-coverage).
+
+Omit `mode` for lexical search. Both modes accept the same filters. A scoped indexing request is single-attempt, and a caller can explicitly repeat the same revision. See the [semantic contract](api.md#optional-semantic-search) for provider configuration, ranking and errors.

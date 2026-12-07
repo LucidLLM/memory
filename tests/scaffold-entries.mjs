@@ -1,6 +1,6 @@
 export const entries = [
   ["@lucidllm/memory-contracts", ["contractState"], { errorCodes: "object", limits: "object", operations: "object", schemas: "object" }],
-  ["@lucidllm/memory-core", ["coreState"], { addFingerprint: "function", canonicalJson: "function" }],
+  ["@lucidllm/memory-core", ["coreState"], { addFingerprint: "function", canonicalJson: "function", embeddingSimilarity: "function", normalizeEmbedding: "function", planConsolidation: "function" }],
   ["@lucidllm/memory-server", ["serverState"], { createMemoryApp: "function", databaseStatus: "function", migrate: "function" }],
   ["@lucidllm/memory", ["clientState"], { createMemoryClient: "function", MemoryApiError: "function" }],
   ["@lucidllm/memory/browser", ["browserClientState"], { createHostMemoryClient: "function", MemoryApiError: "function" }],

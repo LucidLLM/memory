@@ -1,8 +1,8 @@
 import { contractState, schemas, type Add, type ScaffoldState } from "@lucidllm/memory-contracts";
 import { addFingerprint, coreState } from "@lucidllm/memory-core";
 import { createMemoryApp, serverState, type MemoryAppOptions } from "@lucidllm/memory-server";
-import { clientState } from "@lucidllm/memory";
-import { browserClientState, createHostMemoryClient, type HostMemoryClient } from "@lucidllm/memory/browser";
+import { clientState, createMemoryClient, type EvidenceLookupPage } from "@lucidllm/memory";
+import { browserClientState, createHostMemoryClient, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type SemanticIndexReceipt, type HostMemoryClient } from "@lucidllm/memory/browser";
 import { reactState, MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
 
 export const states: ScaffoldState[] = [
@@ -18,5 +18,47 @@ export const typedAdd: Add = schemas.Add.parse({ user_id: "fixture", text: "synt
 export const typedFingerprint: string = addFingerprint(typedAdd);
 export const buildApp: (options: MemoryAppOptions) => ReturnType<typeof createMemoryApp> = createMemoryApp;
 
-export const browserConsumer: HostMemoryClient = createHostMemoryClient({ basePath: "/api/memory" });
+const browser = createHostMemoryClient({ basePath: "/api/memory" });
+export const browserConsumer: HostMemoryClient = browser;
+
+export function lookupReferences(userId: string, evidenceRef: string): [Promise<EvidenceLookupPage>, Promise<EvidenceLookupPage>] {
+  const node = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "fixture-credential" });
+  return [node.lookupEvidence({ userId, evidenceRef }), browser.lookupEvidence({ userId, evidenceRef })];
+}
+
+export function browserDiscover(userId: string): Promise<ConsolidationCandidates> {
+  return browser.discoverConsolidationCandidates({ userId });
+}
+
+export function browserPreview(userId: string, keepId: string, removeId: string): Promise<ConsolidationPreview> {
+  return browser.previewConsolidation({ userId, keepId, removeId });
+}
 export { MemoryProvider, useMemoryClient, useMemorySearch };
+
+export function decideDuplicates(userId: string, keepId: string, removeId: string, keepRevision: string, removeRevision: string): Promise<ConsolidationDecisionReceipt> {
+  return browser.decideConsolidation({ userId, keepId, removeId, keepRevision, removeRevision, decision: "reject" });
+}
+
+export function inspectSemanticCoverage(userId: string): Promise<SemanticIndexCoverage> {
+  return browser.semanticIndexCoverage({ userId });
+}
+
+export function inspectFilteredCoverage(userId: string): Promise<FilteredSemanticIndexCoverage> {
+  return browser.filteredSemanticIndexCoverage({ userId, metadataEquals: { key: "Fixture.Cohort", value: "" } });
+}
+
+export function indexCurrentRecord(userId: string, id: string, ifRevision: string): Promise<SemanticIndexReceipt> {
+  return createHostMemoryClient({ basePath: "/memory" }).indexMemory({ userId, id, ifRevision });
+}
+
+export function refreshPreferences(userId: string, keys: readonly string[]): Promise<DerivedProfile> {
+  return browser.refreshProfile({ userId, keys });
+}
+
+export function previewOldMemories(userId: string, createdThrough: string): Promise<RetentionPreview> {
+  return browser.previewRetention({ userId, createdThrough });
+}
+
+export function removeReviewedMemories(userId: string, createdThrough: string, items: { id: string; revision: string }[]): Promise<RetentionApplyReceipt> {
+  return browser.applyRetention({ userId, createdThrough, items });
+}

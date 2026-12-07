@@ -12,7 +12,7 @@ import subprocess
 from urllib.parse import urlencode
 
 
-BRANCH = "automation/lucid-memory-subscription"
+RELEASE_BRANCHES = {"main", "automation/lucid-memory-subscription"}
 BUILD_PATH = ".github/workflows/lucid-memory-campaign.yml"
 HELPER_PATH = ".github/scripts/lucid-memory-release.py"
 RELEASE_MARKER = "Lucid-Memory-Release: prerelease"
@@ -58,7 +58,7 @@ def outputs(**values) -> None:
 def identify_push() -> None:
     event = event_payload()
     head = event.get("head_commit") or {}
-    require(event.get("ref") == f"refs/heads/{BRANCH}", "Unexpected build branch.")
+    require(event.get("ref") in {f"refs/heads/{branch}" for branch in RELEASE_BRANCHES}, "Unexpected build branch.")
     require(head.get("id") == os.environ["GITHUB_SHA"], "The checkout SHA differs from the push.")
     phase = release_phase(head.get("message", ""))
     require(phase is not None, "The release marker must occupy its own exact line.")
@@ -120,10 +120,10 @@ def select_run() -> None:
     require(bool(SHA_PATTERN.fullmatch(base)), "Invalid controller commit SHA.")
     require(all(type(n) is int and n > 0 for n in (run_id, attempt, workflow_id)), "Invalid producer run IDs.")
     require(
-        run.get("head_branch") == BRANCH and run.get("event") == "push"
+        run.get("head_branch") in RELEASE_BRANCHES and run.get("event") == "push"
         and run.get("conclusion") == "success"
         and (run.get("head_repository") or {}).get("full_name") == repo,
-        "The producer must be a successful push workflow from the same repository and campaign branch.",
+        "The producer must be a successful push workflow from an approved branch of this repository.",
     )
     commit = api(f"repos/{repo}/commits/{sha}")
     require(commit.get("sha") == sha, "The producer commit could not be verified.")

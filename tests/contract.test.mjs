@@ -6,8 +6,11 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { limits, operations, schemas } from "@lucidllm/memory-contracts";
-import { addFingerprint, canonicalJson } from "@lucidllm/memory-core";
+import { addFingerprint, canonicalJson, embeddingSimilarity, normalizeEmbedding, planConsolidation } from "@lucidllm/memory-core";
 import { databaseUrl, readSettings } from "../services/memory/dist/config.js";
+import { ollamaEmbedding } from "../services/memory/dist/embedding.js";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { main } from "../services/memory/dist/cli.js";
 import { listCursors, readCursorPosition } from "../packages/server/dist/cursor.js";
 
@@ -18,7 +21,7 @@ const api = await load("docs/schemas/openapi.json");
 
 test("generated OpenAPI validates and describes every runtime operation", async () => {
   await SwaggerParser.validate(structuredClone(api));
-  assert.equal(Object.values(api.paths).reduce((total, path) => total + Object.keys(path).length, 0), 9);
+  assert.equal(Object.values(api.paths).reduce((total, path) => total + Object.keys(path).length, 0), operations.length);
   for (const op of operations) {
     const route = api.paths[op.path][op.method];
     assert.equal(route.operationId, op.id);
@@ -27,7 +30,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.equal(Boolean(route.responses[op.success].content), Boolean(op.response));
     assert.deepEqual(Object.keys(route.responses).map(Number).sort(), [op.success, ...op.errors].sort());
   }
-  for (const schema of ["Add", "Search", "ListQuery", "UserQuery"]) {
+  for (const schema of ["Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery"]) {
     assert.equal(reference.$defs[schema].properties.user_id["x-maxUtf8Bytes"], limits.user);
   }
 });
@@ -125,6 +128,8 @@ test("cursor authenticates the exact position and scope", () => {
   const position = { id: "f5d16d2b-b99e-4871-ba0f-74885843ddcf", created_at: "2026-01-02T03:04:05.678Z" };
   const cursors = listCursors("cursor-test-secret");
   const token = cursors.encode(scope, position);
+  assert.equal(token, "eyJ2IjoxLCJzY29wZSI6IkV3RHRKNXQzbWVDMTBDUVNQX0dFY2FzYjEwMHdZV1doZS1HendJYm5TQU0iLCJpZCI6ImY1ZDE2ZDJiLWI5OWUtNDg3MS1iYTBmLTc0ODg1ODQzZGRjZiIsImNyZWF0ZWRfYXQiOiIyMDI2LTAxLTAyVDAzOjA0OjA1LjY3OFoifQ.niW1VuEr06fOuoSHj-ru39DJbcpylBnczFiuiqfzUmY",
+    "list cursors issued before retention pagination still have the same wire encoding");
   assert.deepEqual(cursors.decode(scope, token), position);
   assert.equal(cursors.decode(scope, "bad"), undefined);
   assert.equal(cursors.decode(scope, "a".repeat(53) + "." + "a".repeat(43)), undefined);
@@ -236,5 +241,120 @@ test("standalone commands exit safely on a malformed PostgreSQL URL", () => {
       `${command} must exit 1 within the deadline without a signal`);
     assert.ok(result.stdout === "" && result.stderr === `${databaseUrlDiagnostic}\n`,
       `${command} must emit only the fixed database URL diagnostic`);
+  }
+});
+
+test("consolidation planning preserves exact text, JSON equality and bounded evidence", () => {
+  const base = { text: "Synthetic café", metadata: { group: { a: 1, b: [true, null] } }, source_ref: null, evidence_refs: null };
+  const keep = { ...base, id: "fixture-keep", revision: "keep-revision" };
+  const remove = { ...base, id: "fixture-remove", revision: "remove-revision", metadata: { group: { b: [true, null], a: 1 } } };
+  const bare = {
+    keep: { id: keep.id, revision: keep.revision },
+    remove: { id: remove.id, revision: remove.revision },
+    replacement: { text: base.text, metadata: base.metadata },
+  };
+  assert.deepEqual(planConsolidation(keep, remove), bare);
+  const linkedKeep = { ...keep, source_ref: "Fixture.Source", evidence_refs: ["Fixture.First", "Fixture.Shared"] };
+  const linkedRemove = { ...remove, source_ref: "Fixture.Source", evidence_refs: ["Fixture.Shared", "Fixture.Last"] };
+  const withEvidence = {
+    keep: { ...bare.keep, source_ref: linkedKeep.source_ref, evidence_refs: linkedKeep.evidence_refs },
+    remove: { ...bare.remove, source_ref: linkedRemove.source_ref, evidence_refs: linkedRemove.evidence_refs },
+    replacement: { ...bare.replacement, source_ref: linkedKeep.source_ref,
+      evidence_refs: ["Fixture.First", "Fixture.Shared", "Fixture.Last"] },
+  };
+  assert.deepEqual(planConsolidation(linkedKeep, linkedRemove), withEvidence);
+  assert.equal(planConsolidation(keep, linkedRemove).replacement.source_ref, "Fixture.Source");
+  assert.equal(planConsolidation(linkedKeep, remove).replacement.source_ref, "Fixture.Source");
+  for (const ineligible of [
+    { ...remove, text: base.text.normalize("NFD") },
+    { ...remove, metadata: { group: { a: 1, b: [null, true] } } },
+    { ...linkedRemove, source_ref: "fixture.Source" },
+    { ...linkedRemove, evidence_refs: Array.from({ length: 7 }, (_, i) => "Fixture.More-" + i) },
+  ]) {
+    assert.equal(planConsolidation(linkedKeep, ineligible), undefined);
+  }
+});
+
+test("semantic provider configuration is explicit and remains on an operator-controlled loopback origin", () => {
+  const env = { MEMORY_OLLAMA_URL: "http://127.0.0.1:11434", MEMORY_OLLAMA_MODEL: "fixture-model", MEMORY_OLLAMA_DIMENSIONS: "3" };
+  assert.equal(ollamaEmbedding({}), undefined);
+  const provider = ollamaEmbedding(env);
+  assert.equal(provider.dimensions, 3);
+  assert.match(provider.identity, /^[a-f0-9]{64}$/);
+  assert.equal(provider.identity, ollamaEmbedding({ ...env, MEMORY_OLLAMA_URL: env.MEMORY_OLLAMA_URL + "/" }).identity);
+  assert.notEqual(provider.identity, ollamaEmbedding({ ...env, MEMORY_OLLAMA_URL: "http://[::1]:11434" }).identity);
+  assert.notEqual(provider.identity, ollamaEmbedding({ ...env, MEMORY_OLLAMA_GENERATION: "2" }).identity);
+  for (const invalid of [
+    { MEMORY_OLLAMA_MODEL: env.MEMORY_OLLAMA_MODEL },
+    { MEMORY_OLLAMA_GENERATION: "2" },
+    { ...env, MEMORY_OLLAMA_URL: "http://example.test:11434" },
+    { ...env, MEMORY_OLLAMA_URL: "http://127.0.0.1:99999" },
+    { ...env, MEMORY_OLLAMA_URL: "http://:@127.0.0.1:11434" },
+    { ...env, MEMORY_OLLAMA_URL: "http://127.0.0.1:11434/custom" },
+    { ...env, MEMORY_OLLAMA_MODEL: undefined },
+    { ...env, MEMORY_OLLAMA_MODEL: "a cloud model" },
+    { ...env, MEMORY_OLLAMA_MODEL: "fixture-model:cloud" },
+    { ...env, MEMORY_OLLAMA_DIMENSIONS: undefined },
+    { ...env, MEMORY_OLLAMA_DIMENSIONS: "NaN" },
+    { ...env, MEMORY_OLLAMA_DIMENSIONS: "1" },
+    { ...env, MEMORY_OLLAMA_DIMENSIONS: "4097" },
+    { ...env, MEMORY_OLLAMA_GENERATION: "a generation" },
+  ]) {
+    assert.throws(() => ollamaEmbedding(invalid), /Set a loopback MEMORY_OLLAMA_URL/);
+  }
+});
+
+test("the loopback embedding adapter bounds and validates provider HTTP responses", async () => {
+  let sent;
+  let status = 200;
+  let parts;
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    sent = { path: request.url, method: request.method, body: JSON.parse(Buffer.concat(chunks)) };
+    response.writeHead(status, { location: "/must-not-redirect", "content-type": "application/json" });
+    for (const part of parts) response.write(part);
+    response.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const provider = ollamaEmbedding({
+      MEMORY_OLLAMA_URL: `http://127.0.0.1:${server.address().port}`,
+      MEMORY_OLLAMA_MODEL: "fixture-embed", MEMORY_OLLAMA_DIMENSIONS: "3",
+    });
+    parts = ['{"embeddings":', "[[1,2,3]]}"];
+    assert.deepEqual(await provider.embed("fixture input"), [1, 2, 3]);
+    assert.deepEqual(sent, { path: "/api/embed", method: "POST", body: { model: "fixture-embed", input: "fixture input", truncate: false } });
+    for (const raw of ['{"embeddings":[]}', '{"embeddings":null}', '{"embeddings":[[1],[2]]}', '{}', 'null', 'bad JSON',
+      " ".repeat(257 * 1024), Buffer.from([255])]) {
+      parts = [raw];
+      await assert.rejects(provider.embed("fixture input"));
+    }
+    status = 302;
+    parts = [""];
+    await assert.rejects(provider.embed("fixture input"));
+    assert.equal(sent.path, "/api/embed");
+    status = 500;
+    await assert.rejects(provider.embed("fixture input"));
+    status = 204;
+    await assert.rejects(provider.embed("fixture input"));
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    await once(server, "close");
+  }
+});
+
+test("normalized embeddings reject invalid coordinates and use cosine similarity", () => {
+  assert.deepEqual(normalizeEmbedding([3, 4], 2), [0.6, 0.8]);
+  assert.equal(embeddingSimilarity([1, 0], [0.6, 0.8]), 0.6);
+  assert.equal(embeddingSimilarity([0, -1], [0.6, 0.8]), -0.8);
+  for (const extreme of [Number.MIN_VALUE, Number.MAX_VALUE]) {
+    assert.deepEqual(normalizeEmbedding([extreme, -extreme], 2), [1 / Math.SQRT2, -1 / Math.SQRT2]);
+  }
+  for (const vector of [undefined, { 0: 1, 1: 0 }, [1], [1, ,], [1, NaN], [1, Infinity], [0, 0],
+    ["1", 0]]) {
+    assert.equal(normalizeEmbedding(vector, 2), undefined);
   }
 });

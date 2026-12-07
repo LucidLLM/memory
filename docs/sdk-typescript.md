@@ -23,11 +23,18 @@ Construction validates configuration without making a network call. The factory 
 | --- | --- | --- |
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
-| `add(input, options?)` | Explicit `userId`, `text` and optional `metadata` and `sourceRef`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
+| `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`, `sourceRef` and `evidenceRefs`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
 | `search(input, options?)` | Explicit `userId`, `query`, optional `limit`, `sourceRef`, `createdFrom`, `metadataEquals` and `explain`. | Ordered `items` and an optional `explanation`. |
+| `previewConsolidation(input, options?)` | Explicit `userId`, `keepId` and `removeId`. | Reviewed IDs, revisions, source evidence, and proposed replacement. |
+| `applyRetention(input, options?)` | Explicit `userId`, `createdThrough`, selected `items` with `id` and `revision`, and optional `sourceRef` and `metadataEquals`. | `RetentionApplyReceipt` with sorted `deletedIds`. |
+| `lookupEvidence(input, options?)` | Explicit `userId`, exact `evidenceRef`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with IDs, current revisions, membership flags and `nextCursor`. |
+| `refreshProfile(input, options?)` | `userId` and ordered `keys`. | `DerivedProfile` with typed attributes and their current revision evidence. |
+| `previewRetention(input, options?)` | Explicit `userId`, `createdThrough`, optional `limit`, `sourceRef` and `metadataEquals`. | `RetentionPreview` with IDs, revisions, creation times and `hasMore`. |
+| `decideConsolidation(input, options?)` | `userId`, `keepId`, `removeId`, `keepRevision`, `removeRevision` and `decision` (`"approve"` or `"reject"`). | Content-free `{ keepId, removeId, keepRevision, decision }` receipt. |
 | `get(input, options?)` | Explicit `userId` and memory `id`. | Typed memory. |
 | `previous(input, options?)` | Explicit `userId` and memory `id`. | Current revision and one retained previous version or `null`. |
+| `history(input, options?)` | Explicit `userId` and memory `id`. | Current revision and up to five predecessors, newest first. |
 | `update(input, options?)` | Explicit `userId`, memory `id`, and a `patch` object containing `text` or `metadata` or both. Omitted fields stay intact and supplied metadata replaces the full object. Pass optional `ifRevision` with the inspected record's `revision` to guard the edit. | Updated typed memory. |
 | `delete(input, options?)` | Explicit `userId` and memory `id`. | `void` after successful response validation. |
 
@@ -38,6 +45,32 @@ Runtime encoding and decoding uses an explicit mapping layer for SDK DTOs. Map `
 ## Explain a search
 
 Use `client.search({ userId, query, explain: true })` on E06 or later. A successful explained result includes `explanation` with `mode: "lexical"`, `matchedOn: "live_text"` and the boolean `sourceFilterApplied`. The descriptor is the same for every returned item and describes the search even when the result is empty. Omitting the flag or setting it to false leaves the established request and result shapes intact. A missing, malformed or inconsistent descriptor on an explained response produces a response error with normal correlation. An older service's validation error surfaces after one request.
+
+## Discover exact duplicate candidates
+
+The Node and same-origin browser factories expose `discoverConsolidationCandidates({ userId })`. The result includes `groups` of matching IDs, `scannedCount` and `truncated`. Pass two IDs to `previewConsolidation` to inspect current revisions and evidence before deciding. When `truncated` is true, use scoped list pages to audit older records. [HTTP behavior](api.md#discover-exact-duplicate-candidates).
+
+## Preview exact duplicates
+
+Call `client.previewConsolidation({ userId, keepId, removeId })` to inspect two exact duplicates before deciding what to do. The result contains `keep`, `remove`, and `replacement`. Each reviewed record carries its current revision and optional source and evidence. The replacement includes the proposed text, metadata and combined evidence. The Node and same-origin browser factories expose the method. A browser host must forward the [preview route](api.md#preview-exact-duplicate-consolidation) under its authenticated user. The included demo proxy has that route.
+
+The read-only preview makes one request. A failed comparison yields `409 consolidation_conflict`. A missing or inaccessible candidate yields `404 not_found`. A result with IDs assigned to the wrong roles yields a response error. See the [runnable example](../examples/plain/README.md#preview-exact-duplicates).
+
+## Decide on the reviewed duplicate
+
+Call `client.decideConsolidation` after reviewing the preview. Pass the reviewed IDs and revisions and choose `"approve"` or `"reject"` explicitly. For an ambiguous result, repeat the identical request to retrieve the durable receipt. A stale review returns `409 revision_conflict`. An opposite decision for the same reviewed pair returns `409 consolidation_conflict`. Approval leaves the survivor’s new revision in `keepRevision` and exposes `consolidatedFrom` on the survivor’s replaced revision in `history`.
+
+Both client factories expose the method. A same-origin host forwards the [decision route](api.md#approve-or-reject-a-consolidation) under its authenticated user and CSRF policy. The included demo proxy supports it. Use [the runnable example](../examples/plain/README.md#preview-exact-duplicates) to review, approve and explicitly replay a synthetic consolidation.
+
+## Preview scoped retention
+
+Pass `cursor: null` to start paging. Pass the returned `nextCursor` string with the same authorized scope, cutoff and filters to advance. Stop when `nextCursor` is null. Omit `cursor` for the original single-batch response, which omits `nextCursor`. [Pagination contract](api.md#continue-a-retention-review).
+
+Both client factories expose `previewRetention({ userId, createdThrough, limit, sourceRef, metadataEquals })`. Pass an inclusive UTC millisecond cutoff. Each item in `RetentionPreview` exposes `id`, `revision` and `createdAt`. Use `hasMore` to tell whether additional records meet the filter. To approve selected records, call `applyRetention({ userId, createdThrough, items, sourceRef, metadataEquals })` with their `{ id, revision }` pairs. Both factories expose this method on a schema-10 service. It checks the entire batch and returns sorted `deletedIds`. Repeating the same reviewed pairs within the same scope replays the receipt. The [HTTP contract](api.md#apply-reviewed-retention) describes conflicts. The demo host applies its session and CSRF policy to both operations. See the [Node example](../examples/plain/README.md#preview-scoped-retention).
+
+## Refresh a derived profile
+
+Call `client.refreshProfile({ userId, keys: ["meeting_format", "send_digest"] })` through either factory. `DerivedProfile.attributes` follows the requested key order for attributes with live evidence. Each item's `evidence` has `id`, `revision`, optional `sourceRef` and optional `evidenceRefs`, typed as `RevisionEvidence`. The browser host applies its session and CSRF policy. Call again after changing the contributing memories. See the [HTTP contract](api.md#refresh-a-derived-profile) and the [runnable Node example](../examples/plain/README.md#refresh-a-derived-profile).
 
 ## Guard an edit
 
@@ -52,6 +85,22 @@ if (memory.revision) {
 ```
 
 A stale guarded write reports `MemoryApiError` with status 409 and code `revision_conflict`. Read the latest record and let the caller decide how to reconcile the draft. This applies to the Node and browser clients. Older servers reject the supplied guard.
+
+## Inspect several revisions
+
+Call `client.update({ userId, id, patch: { text, ifRevision, retainHistory: true } })` with the current revision. Call `client.history({ userId, id })` to get `{ currentRevision, items }`. History items include optional `changeReason`. To attach a correction reason, set `changeReason` alongside `retainHistory: true` and the current `ifRevision`. The item for the replaced revision carries that reason. Compare a saved snapshot with the live record before using its values in another guarded update. The Node and same-origin browser factories expose `history`. The browser host must expose the scoped route. Custom clients may implement the optional `MemoryClient.history` method.
+
+See the [history contract](api.md#bounded-revision-history) for the cap, flag combinations, reset behavior and compatibility.
+
+### Recover a retained revision
+
+Use the snapshot's `text`, `metadata` and `evidenceRefs ?? []` as values for a new `update`. Set `ifRevision` to the reviewed live revision, which should match `history.currentRevision`, and set `retainHistory: true` to keep the state you replace. The saved record receives a new revision. See the [runnable Node example](../examples/plain/README.md#inspect-an-opt-in-revision-history) and [recovery rules](api.md#recover-retained-values).
+
+### Trace a revision to its evidence
+
+Pass `evidenceRefs: ["Ticket.42", "Message.13"]` on add. Read the optional list on the live result or on a retained snapshot from `previous` or `history`. On update, supply the current `ifRevision` and the complete evidence list for the new revision. To clear evidence, pass `evidenceRefs: []`. Retention flags keep the old evidence alongside the snapshot. See the [evidence contract](api.md#revision-evidence).
+
+Call `client.lookupEvidence({ userId, evidenceRef, limit, cursor })` through either client factory. Omit `cursor` to start and follow `nextCursor` until it is null, including across empty pages. Use the same evidence ID and user when continuing. Each matching item gives `id`, `currentRevision`, `live` and `retained`. The browser host forwards [the lookup route](api.md#find-records-that-reference-a-revoked-evidence-id) using its session and CSRF policy.
 
 ## Inspect a previous version
 
@@ -89,3 +138,11 @@ const record = await client.get({ userId, id: receipt.id });
 ## Build and release
 
 Develop via a single root npm lockfile and explicit topological builds. Declare ESM exports and TypeScript declarations, with conditional entries only where a real runtime boundary requires one. Preserve dependency direction in [the contracts guide](contracts.md). Build, validate, and pack all public JS packages. Inspect archive allowlists and install the actual archives in a clean temporary consumer with workspace links unavailable. Exercise runtime imports, TypeScript compilation, browser bundling, and the real HTTP example. Test with React 18 in the consumer and ensure the base SDK installs independently of React and PostgreSQL. Publish only through the project release procedure once package names, ownership, versions, and license material are confirmed.
+
+## Semantic retrieval
+
+Get the live revision and call `client.indexMemory({ userId, id, ifRevision })`. Then call `client.search({ userId, query, mode: "semantic", explain: true })`. The search returns ordinary memory records and an optional `live_embedding` explanation. Both client factories and `useMemorySearch` support the semantic search mode. The demo host handles indexing and search using its established session and CSRF policy.
+
+Call `client.semanticIndexCoverage({ userId })` through either factory for `{ scannedCount, indexedCount, truncated }`. This read uses the database and the configured embedding identity. It works during a provider outage and reports up to 4,096 live records. Call `client.filteredSemanticIndexCoverage({ userId, sourceRef, createdFrom, metadataEquals })` for a selected group. Each selector is optional. The result adds `matchingCount` and counts compatible projections among those matches. Both SDK factories expose the read. The Express browser host uses its standard session and CSRF checks for the JSON POST. [Coverage contract](api.md#inspect-semantic-index-coverage).
+
+Omit `mode` for lexical search. Both modes accept the same search filters. Indexing uses one revision-guarded request. Retry that revision explicitly if the response is uncertain. The [semantic contract](api.md#optional-semantic-search) defines the limits and errors. Try the [paraphrase example](../examples/plain/README.md#search-a-paraphrase) on an opted-in instance.

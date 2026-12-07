@@ -2,12 +2,15 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { limits, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
-import { listCursors } from "./cursor.js";
+import { normalizeEmbedding } from "@lucidllm/memory-core";
+import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
 import { MemoryStore } from "./storage.js";
 
 const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
+  retention_conflict: "A reviewed memory no longer matches the retention selector.",
+  consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
   revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",
@@ -17,6 +20,8 @@ const messages: Record<ErrorCode, string> = {
   unsupported_media_type: "Send uncompressed UTF-8 application/json.",
   internal_error: "The request could not be completed.",
   unavailable: "The service is unavailable.",
+  semantic_unavailable: "Semantic retrieval is unavailable.",
+  semantic_scope_too_large: "Use search filters to narrow the indexed collection.",
 };
 
 class HttpError extends Error {
@@ -28,6 +33,7 @@ class HttpError extends Error {
 const badRequest = () => new HttpError(400, "validation_error");
 const missing = () => new HttpError(404, "not_found");
 const unavailable = () => new HttpError(503, "unavailable");
+const semanticUnavailable = () => new HttpError(503, "semantic_unavailable");
 const unsupported = () => new HttpError(415, "unsupported_media_type");
 const authFailure = () => new HttpError(401, "unauthenticated");
 
@@ -85,13 +91,29 @@ function readJson(request: Request, response: Response): Promise<unknown> {
 
 export type Principal = { key: string; workspace: string };
 export type RequestEvent = { request_id: string; route: string; status: number; duration_ms: number; error_code?: ErrorCode };
+export type MemoryEmbeddingProvider = {
+  identity: string;
+  dimensions: number;
+  embed(text: string): Promise<unknown>;
+};
 export type MemoryAppOptions = {
   pool: Pool;
   principals: readonly Principal[];
   cursorSecret: string;
+  embedding?: MemoryEmbeddingProvider | undefined;
   accepting?: () => boolean;
   log?: (event: RequestEvent) => void;
 };
+
+async function embeddingFor(provider: MemoryEmbeddingProvider, text: string): Promise<number[]> {
+  try {
+    const vector = normalizeEmbedding(await provider.embed(text), provider.dimensions);
+    if (vector) return vector;
+  } catch {
+    // Embedding failures are redacted at the provider boundary.
+  }
+  throw semanticUnavailable();
+}
 
 const hash = (key: string) => createHash("sha256").update(key, "utf8").digest();
 
@@ -102,8 +124,22 @@ export function requireAuthority(value: unknown): string {
 
 export function createMemoryApp(options: MemoryAppOptions) {
   const app = express();
+  const embedding = options.embedding;
+  if (embedding && (!/^[a-f0-9]{64}$/.test(embedding.identity) || !Number.isInteger(embedding.dimensions) ||
+      embedding.dimensions < 2 || embedding.dimensions > 4096)) {
+    throw new Error("Invalid embedding configuration.");
+  }
+  function requireEmbedding() {
+    if (embedding === undefined) {
+      throw semanticUnavailable();
+    }
+    return embedding;
+  }
+
   const store = new MemoryStore(options.pool);
   const cursors = listCursors(options.cursorSecret);
+  const evidencePages = evidenceCursors(options.cursorSecret);
+  const retentionPages = retentionCursors(options.cursorSecret);
   const principals = new Map<string, string>();
   for (const principal of options.principals) {
     const fingerprint = hash(principal.key).toString("hex");
@@ -210,25 +246,141 @@ export function createMemoryApp(options: MemoryAppOptions) {
           case "searchMemories": {
             const body = parse(schemas.Search, await readJson(request, response));
             await requireReady();
-            const items = await store.search(
-              { workspace: authority, user: body.user_id }, body.query, body.limit ?? limits.defaultPage,
-              body.source_ref, body.created_from, body.metadata_equals,
-            );
+            const scope = { workspace: authority, user: body.user_id };
+            const limit = body.limit ?? limits.defaultPage;
+            const mode = body.mode ?? "lexical";
+            let items;
+            if (mode === "semantic") {
+              const provider = requireEmbedding();
+              items = await store.semanticSearch(scope, provider.identity, await embeddingFor(provider, body.query), limit, body);
+              if (items === "capacity") throw new HttpError(409, "semantic_scope_too_large");
+              if (items === "dimensions") throw semanticUnavailable();
+            } else {
+              items = await store.search(scope, body.query, limit, body);
+            }
             response.status(200).json({
               items,
               ...(body.explain === true ? { explanation: {
-                mode: "lexical", matched_on: "live_text", source_filter_applied: body.source_ref !== undefined,
+                mode, matched_on: mode === "semantic" ? "live_embedding" : "live_text",
+                source_filter_applied: body.source_ref !== undefined,
               } } : {}),
             });
             return;
           }
-          case "getPreviousMemory": {
+          case "indexMemory": {
+            const { id } = parse(schemas.IdPath, request.params);
+            const body = parse(schemas.SemanticIndexInput, await readJson(request, response));
+            await requireReady();
+            const provider = requireEmbedding();
+            const scope = { workspace: authority, user: body.user_id };
+            const current = await store.get(scope, id);
+            if (!current) throw missing();
+            if (current.revision !== body.if_revision.toLowerCase()) throw new HttpError(409, "revision_conflict");
+            const vector = await embeddingFor(provider, current.text);
+            const indexed = await store.indexMemory(scope, id, body.if_revision, provider.identity, vector);
+            if (!indexed) throw missing();
+            if (indexed === "conflict") throw new HttpError(409, "revision_conflict");
+            response.status(200).json(indexed);
+            return;
+          }
+          case "semanticIndexCoverage": {
+            const { user_id } = parse(schemas.UserQuery, query);
+            await requireReady();
+            const { identity } = requireEmbedding();
+            response.json(await store.semanticIndexCoverage({ workspace: authority, user: user_id }, identity));
+            return;
+          }
+          case "filteredSemanticIndexCoverage": {
+            const body = parse(schemas.FilteredSemanticIndexCoverageInput, await readJson(request, response));
+            await requireReady();
+            const { identity } = requireEmbedding();
+            response.json(await store.filteredSemanticIndexCoverage({ workspace: authority, user: body.user_id }, identity, body));
+            return;
+          }
+          case "discoverConsolidationCandidates": {
+            const { user_id } = parse(schemas.UserQuery, query);
+            await requireReady();
+            response.json(await store.discoverConsolidationCandidates({ workspace: authority, user: user_id }));
+            return;
+          }
+          case "previewConsolidation": {
+            const body = parse(schemas.ConsolidationPreviewInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.previewConsolidation(
+              { workspace: authority, user: body.user_id }, body.keep_id, body.remove_id,
+            );
+            if (!result) throw missing();
+            if (result === "conflict") throw new HttpError(409, "consolidation_conflict");
+            response.status(200).json(result);
+            return;
+          }
+          case "decideConsolidation": {
+            const body = parse(schemas.ConsolidationDecisionInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.decideConsolidation({ workspace: authority, user: body.user_id }, body);
+            if (!result) throw missing();
+            if (typeof result === "string") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
+          case "applyRetention": {
+            const body = parse(schemas.RetentionApplyInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.applyRetention({ workspace: authority, user: body.user_id }, body);
+            if (!result) throw missing();
+            if (typeof result === "string") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
+          case "lookupEvidence": {
+            const { user_id, evidence_ref, limit, cursor } =
+              parse(schemas.EvidenceLookupInput, await readJson(request, response));
+            const scope = { workspace: authority, user: user_id };
+            const binding = { scope, evidenceRef: evidence_ref };
+            const after = cursor === undefined ? undefined : evidencePages.decode(binding, cursor);
+            if (cursor !== undefined && !after) throw new HttpError(400, "invalid_cursor");
+            await requireReady();
+            const scanLimit = limit ?? limits.defaultPage;
+            const { items, next } = await store.lookupEvidence(scope, evidence_ref, scanLimit, after);
+            response.status(200).json({ items, next_cursor: next ? evidencePages.encode(binding, next) : null });
+            return;
+          }
+          case "refreshProfile": {
+            const { user_id: user, keys } = parse(schemas.RefreshProfileInput, await readJson(request, response));
+            await requireReady();
+            const profile = await store.refreshProfile({ workspace: authority, user }, keys);
+            response.status(200).json(profile);
+            return;
+          }
+          case "previewRetention": {
+            const body = parse(schemas.RetentionPreviewInput, await readJson(request, response));
+            const scope = { workspace: authority, user: body.user_id };
+            const binding = { scope, selector: body };
+            let after;
+            if (typeof body.cursor === "string") {
+              after = retentionPages.decode(binding, body.cursor);
+              if (!after) throw new HttpError(400, "invalid_cursor");
+            }
+            await requireReady();
+            const preview = await store.previewRetention(scope, body, after);
+            if (body.cursor !== undefined) {
+              const last = preview.items.at(-1);
+              preview.next_cursor = preview.has_more && last ? retentionPages.encode(binding, last) : null;
+            }
+            response.status(200).json(preview);
+            return;
+          }
+          case "getPreviousMemory":
+          case "getMemoryHistory": {
             const { user_id: user } = parse(schemas.UserQuery, query);
             const { id } = parse(schemas.IdPath, request.params);
             await requireReady();
-            const previous = await store.previous({ workspace: authority, user }, id);
-            if (!previous) throw missing();
-            response.status(200).json(previous);
+            const scope = { workspace: authority, user };
+            const result = operation.id === "getMemoryHistory"
+              ? await store.history(scope, id)
+              : await store.previous(scope, id);
+            if (!result) throw missing();
+            response.status(200).json(result);
             return;
           }
           case "getMemory":

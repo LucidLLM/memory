@@ -194,6 +194,18 @@ Run the [focused Compose command](testing.md#compose-and-release-checks) with th
 
 For a sensitivity check in a disposable source copy, omit only the restored service's reconciliation DELETE. The subsequent scoped read must fail with HTTP 200 where 404 is expected. The successful reconciliation marker must be absent. Confirm both owned Compose projects are removed afterward. Keep only the exit status, fixed assertion, duration and cleanup result.
 
+## Post-backup retention reconciliation
+
+After the [locked workspace build](development.md#install-and-build), run the [focused Compose command](testing.md#compose-and-release-checks). Two eligible records with retained history and one held record go into the archive. Before approving on the source, a guarded edit changes one eligible revision. Approval and exact source replay return the same two IDs. The isolated restore lacks the newer revision and the source receipt. It returns `409 revision_conflict` and preserves all three archived records and their history.
+
+The fixture reapplies only the two confirmed IDs through scoped DELETE on the restore. Check that both services return absence for the deleted records and their history, including after original create replay. List and lexical search return only the held record. The original batch still replays on the source and is unavailable on the reconciled restore. Check that the verifier removes both disposable projects.
+
+## Post-backup profile reconciliation
+
+Run the [focused Compose command](testing.md#compose-and-release-checks). The public Node SDK creates two contributors with distinct source and evidence references and advances each to a new revision. Both supply one profile key. The newer contributor also supplies a second key. The source session projection caches both keys before the dump, and the source deletes the newer contributor afterward.
+
+The isolated restore initially returns the archived winner for both keys. After scoped DELETE reconciles the confirmed ID, the current and history routes return `404` for that contributor. Refresh returns the fallback with the older contributor's current revision and references, and omits the key that lost its only contributor. The in-process session model keeps reads closed during reconciliation, observes the stale cached projection, then replaces it with the full refresh and exposes only the fallback upon reopening. The verifier removes both isolated projects. [Operator procedure](operations.md#refresh-profiles-before-reopening-traffic).
+
 ## PostgreSQL diagnostic redaction
 
 Run the [focused Compose command](testing.md#compose-and-release-checks) after setting up Node.js 24 and a local Docker Compose daemon. The test owns its PostgreSQL 16 projects, generated credentials and synthetic data. A temporary constraint rejects an authenticated create for a separate fixture owner. Expect a generic correlated `500 internal_error`, zero records and receipts for that owner, and a named constraint error in privately captured database logs. Rejected values and generated secrets must stay out of those logs. The primary error remains available for diagnosis.
@@ -290,7 +302,7 @@ The native coverage report places a zero-hit count on the structural `finally` b
 
 Run the [rollback command](testing.md#earlier-image-rollback-drill) with the pinned historical Git object and local Docker. The fixture builds both pinned source trees in scratch and sets up independent PostgreSQL 16 projects with private credentials. The historical service writes and edits synthetic data using HTTP v1 before the backup. The candidate upgrades that same volume, verifies old receipt replay and writes a distinct post-backup record.
 
-The old binary must report an incompatible upgraded ledger, then become ready on an independent schema-1 restore. Verify that the recorded earlier image is the one the restored container runs. Expect stable live IDs, timestamps, scope, search and original receipts. The deleted item must remain scrubbed and the post-backup record must be visible only on the upgraded service. The terminal success marker follows cleanup of the owned services, databases, networks, images and scratch backups. If the upgrade is interrupted after retagging, remove both projects' containers before dropping the retained image tags. Retain the source and image IDs, archive checksum, elapsed times and fixed result messages.
+The old binary must report an incompatible upgraded ledger, then become ready on an independent restore of its original schema. Verify that the recorded earlier image is the one the restored container runs. Expect stable live IDs, timestamps, scope, search and original receipts. The deleted item must remain scrubbed and the post-backup record must be visible only on the upgraded service. The terminal success marker follows cleanup of the owned services, databases, networks, images and scratch backups. If the upgrade is interrupted after retagging, remove both projects' containers before dropping the retained image tags. Retain the source and image IDs, archive checksum, elapsed times and fixed result messages.
 
 To check image identity enforcement, use a disposable fixture copy. Retag only the rollback target's owned image alias to the candidate after the older binary has refused the upgraded ledger. The identity check should reject it before starting the rollback project.
 
