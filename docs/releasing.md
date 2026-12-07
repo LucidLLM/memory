@@ -32,9 +32,9 @@ The verification workflow retests marked pushes to `main` or the subscription ca
 
 ## Private stable release
 
-The private 1.0.0 package set includes the tagged source, the five npm tarballs, and the Python wheel and source distribution. Install the service from source or through the source-built Compose stack.
+The private 1.1.0 package set includes the tagged source, the five npm tarballs, and the Python wheel and source distribution. Install the service from source or through the source-built Compose stack. Follow the [schema 11 upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
 
-Run the E12 gate on the exact release commit and retain its seven archives, checksums and verification log. Point `v1.0.0` to the verified commit in the private GitHub repository. If publishing a private GitHub release is authorized, attach the verified archives and `SHA256SUMS` to a draft, verify the tag and downloaded hashes, then publish there using the changelog notes. The automated prerelease publisher continues to handle private candidates.
+Run the E12 gate on the exact release commit and retain its seven archives, checksums and verification log. Point `v1.1.0` to the verified commit in the private GitHub repository. If publishing a private GitHub release is authorized, attach the verified archives and `SHA256SUMS` to a draft, verify the tag and downloaded hashes, then publish there using the changelog notes. The automated prerelease publisher continues to handle private candidates.
 
 ## Earlier dev16 candidate
 

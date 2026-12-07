@@ -15,11 +15,13 @@ LucidLLM Memory adds durable memory to applications and AI agents. You run a sel
 
 For ordinary support, email [support@lucidllm.dev](mailto:support@lucidllm.dev). For a suspected vulnerability, follow the [private security reporting instructions](SECURITY.md).
 
-## Private release 1.0.0
+## Private release 1.1.0
 
-LucidLLM Memory 1.0.0 supports the documented self-hosted profile. It uses Node.js 24, Python 3.12 for the Python SDK, PostgreSQL 16, HTTP v1, and schema revision 10. Follow the [archive installation steps](docs/getting-started.md#install-candidate-packages) for the private release packages. The service binds to loopback by default. The service derives the workspace from its configured bearer. Your trusted application authenticates users and supplies the authorized user ID. See [security and data boundaries](docs/security.md).
+LucidLLM Memory 1.1.0 supports the documented self-hosted profile. It uses Node.js 24, Python 3.12 for the Python SDK, PostgreSQL 16, HTTP v1, and schema revision 11. Follow the [archive installation steps](docs/getting-started.md#install-candidate-packages) for the private release packages. The service binds to loopback by default. The service derives the workspace from its configured bearer. Your trusted application authenticates users and supplies the authorized user ID. See [security and data boundaries](docs/security.md).
 
-The release includes opt-in [bounded revision history](docs/api.md#bounded-revision-history) with optional correction reasons, [revision evidence](docs/api.md#revision-evidence), [reviewable exact-duplicate consolidation](docs/api.md#preview-exact-duplicate-consolidation), [optional semantic search](docs/api.md#optional-semantic-search), [reviewed scoped retention](docs/api.md#preview-scoped-retention), and [evidence-linked profiles](docs/api.md#refresh-a-derived-profile). For an existing installation, follow the [schema upgrade and recovery procedure](docs/operations.md#upgrade-and-rollback).
+The release adds [reviewed source withdrawal](docs/api.md#preview-and-apply-an-evidence-withdrawal). Preview the effect of withdrawing an evidence ID, approve the reviewed revisions, and preserve facts that have other evidence.
+
+The service also includes opt-in [bounded revision history](docs/api.md#bounded-revision-history) with optional correction reasons, [revision evidence](docs/api.md#revision-evidence), [reviewable exact-duplicate consolidation](docs/api.md#preview-exact-duplicate-consolidation), [optional semantic search](docs/api.md#optional-semantic-search), [reviewed scoped retention](docs/api.md#preview-scoped-retention), and [evidence-linked profiles](docs/api.md#refresh-a-derived-profile). For an existing installation, follow the [schema upgrade and recovery procedure](docs/operations.md#upgrade-and-rollback).
 
 ## Repository layout
 
