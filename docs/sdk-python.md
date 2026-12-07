@@ -12,7 +12,7 @@ Import `MemoryClient` and `AsyncMemoryClient` from `lucidllm_memory`. Pass keywo
 
 Construction validates configuration. Use `with MemoryClient(...)` or `async with AsyncMemoryClient(...)` to close owned HTTPX connections. The synchronous client drives a private asyncio runner and must be called and closed on one thread outside a running event loop. Use the async client within one event loop. For injection, pass either an HTTPX `AsyncBaseTransport` as `transport` or an `AsyncClient` as `client`, unused on a different event loop. The caller owns injected handles and the transport must honor cancellation. A borrowed HTTPX client retains the caller's logging policy. Use the owned transport or transport injection to keep full request URLs out of HTTPX logs. Application-enabled HTTPcore DEBUG diagnostics can include upstream response headers.
 
-A downstream app reads service URL and key from its secret configuration, authorizes the user in the application's own scope, and passes a user ID explicitly for each protected operation. The host maps the Bearer credential to a workspace. Teach this sequence using a local key and synthetic preference in the planned Python example. Keep the service key in server processes, including when Python serves a browser's BFF.
+A downstream app reads service URL and key from its secret configuration, authorizes the user in the application's own scope, and passes a user ID explicitly for each protected operation. The host maps the Bearer credential to a workspace. Try this sequence with a local key and synthetic preference in the [Python example](../examples/python/README.md). Keep the service key in server processes, including when Python serves a browser's BFF.
 
 ## Public methods and models
 

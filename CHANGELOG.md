@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.0.0
+
+First stable release of LucidLLM Memory, prepared for private distribution. The TypeScript and Python packages are both version 1.0.0. This release keeps HTTP v1 and PostgreSQL schema revision 10. The stable release is distributed as source and SDK archives through the private GitHub repository. See the [installation instructions](docs/getting-started.md#install-candidate-packages) and [supported operator profile](docs/commercial-readiness.md#supported-operator-profile).
+
+- Explicit saves, scoped keyword recall and revision-guarded corrections with optional provenance and retained history.
+- Optional local Ollama semantic recall with explicit per-revision indexing.
+- Evidence-linked profiles from live structured data, reviewed exact-duplicate consolidation, and scoped retention preview and apply.
+
+Back up existing installations and follow the [upgrade and rollback guide](docs/operations.md#upgrade-and-rollback).
+
 ## dev16 private preview
 
 The coordinated npm versions are `0.1.0-dev.16` and the Python version is `0.1.0.dev16`. The archives include this repository's project NOTICE. This preview uses HTTP v1 and PostgreSQL schema revision 10. Back up an existing installation before applying the explicit migration. See the [upgrade and rollback procedure](docs/operations.md#upgrade-and-rollback).

@@ -1,6 +1,6 @@
 # Limits and troubleshooting
 
-The preview was verified on the [private self-hosted profile](commercial-readiness.md#supported-operator-profile). The [testing guide](testing.md) describes the verification procedures.
+The release was verified on the [private self-hosted profile](commercial-readiness.md#supported-operator-profile). The [testing guide](testing.md) describes the verification procedures.
 
 ## First release boundaries
 

@@ -30,7 +30,13 @@ Run `bash scripts/autodev-verify 1D` at the repository root. Run `bash scripts/a
 
 The verification workflow retests marked pushes to `main` or the subscription campaign branch. The default-branch publisher checks the exact run and the archive hashes before creating a commit-specific private GitHub prerelease. This source uses PostgreSQL 16 and requires schema revision 10 for readiness. Use the [explicit upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
 
-## Current local candidate
+## Private stable release
+
+The private 1.0.0 package set includes the tagged source, the five npm tarballs, and the Python wheel and source distribution. Install the service from source or through the source-built Compose stack.
+
+Run the E12 gate on the exact release commit and retain its seven archives, checksums and verification log. Point `v1.0.0` to the verified commit in the private GitHub repository. If publishing a private GitHub release is authorized, attach the verified archives and `SHA256SUMS` to a draft, verify the tag and downloaded hashes, then publish there using the changelog notes. The automated prerelease publisher continues to handle private candidates.
+
+## Earlier dev16 candidate
 
 The LucidLLM dev16 private preview uses npm `0.1.0-dev.16`, Python `0.1.0.dev16`, HTTP v1 and PostgreSQL schema 10. It incorporates the dev15 feature source and preserves this snapshot's project NOTICE in the distribution archives. Record the source commit and archive hashes for each candidate. [Snapshot provenance](source-audit.md#schema-10-source-snapshot).
 

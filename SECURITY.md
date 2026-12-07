@@ -1,6 +1,6 @@
 # Security policy
 
-The current implementation is a preview for the [verified private self-hosted profile](docs/commercial-readiness.md#supported-operator-profile). Use the affected commit and package version when reporting an issue. The project has yet to publish a branch maintenance policy or response times.
+LucidLLM Memory 1.0 supports the [verified self-hosted profile](docs/commercial-readiness.md#supported-operator-profile). Use the affected commit and package version when reporting an issue. The project has yet to publish a branch maintenance policy or response times.
 
 ## Report privately
 

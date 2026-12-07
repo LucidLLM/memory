@@ -1,9 +1,9 @@
 # Third-party dependency notices
 
 Lockfile digests (SHA-256)
-- package-lock.json  d10b621f9106d4947bd5f5c3cac95dd7b35c1e44ed4ce456bda1c9a4bf25a868
-- packages/python/uv.lock  56f1303db30cee7e129729a9f39a05ad61aca768861236062f9b203fce1fe6c7
-- packages/python/pyproject.toml  d60bb0b5472c746e89562c21c351bbf6286e97f62a41250cce9f8f7a691597ce
+- package-lock.json  a2a7e2edcdcfa5249b066711efbdf367bc668389314cc7fc9da3c4ffc426a601
+- packages/python/uv.lock  6147af42e77bce5b08b3eedceffe6b24a9fc8b3eda5afaa9d519ef33944b356c
+- packages/python/pyproject.toml  9b75541a7c05b73af2ff5d33996e8e42b20887cfa5b4452f13fc2a46fa20c7d1
 
 ## Locked dependencies
 

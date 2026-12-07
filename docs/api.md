@@ -177,7 +177,7 @@ Send `GET /v1/memories/consolidation/candidates?user_id=…` to group identical 
 - `scanned_count` counts all examined live records, including singletons. An empty scope returns `{"groups":[],"scanned_count":0,"truncated":false}`.
 - `truncated` is true when an older live record falls outside the window. A repeated read uses a fresh window. An empty result with `truncated: true` only describes that window.
 
-Discovery returns IDs without record content and performs no writes. Run [pair preview](#preview-exact-duplicate-consolidation) next to get current revisions, check compatible sources and evidence, and choose the survivor. The route is additive on the campaign branch's schema revision 10. [Runnable Node example](../examples/plain/README.md#discover-and-preview-exact-duplicates).
+Discovery returns IDs without record content and performs no writes. Run [pair preview](#preview-exact-duplicate-consolidation) next to get current revisions, check compatible sources and evidence, and choose the survivor. The route is additive in HTTP v1 and requires schema revision 10. [Runnable Node example](../examples/plain/README.md#discover-and-preview-exact-duplicates).
 
 ### Audit older records with list
 
@@ -247,7 +247,7 @@ The service reads one snapshot of live records and returns `{items,has_more}`. E
 
 Send `"cursor":null` to opt in and read the first page. Each paged response also includes `next_cursor`. Send that string on the next request with the same user, workspace, original cutoff and exact filters. You may change the page size. Stop when the returned cursor is null. The cursor advances past the last returned creation time and ID, even when a reviewer defers or deletes that record. A malformed cursor field gives `400 validation_error`. A token that cannot be authenticated for this selector gives `400 invalid_cursor`.
 
-Each page observes current live records and revisions in a separate read. A concurrent edit can make an older row newly eligible behind the cursor. Start a later sweep from the first page to review such changes. Unavailable storage gives `503 unavailable`. Single-batch preview first shipped on schema revision 9. Paged preview is additive in HTTP v1 on this campaign service and uses the existing schema 10. Older service builds reject the explicit cursor as an unknown request field. Existing callers that omit it receive their original response shape.
+Each page observes current live records and revisions in a separate read. A concurrent edit can make an older row newly eligible behind the cursor. Start a later sweep from the first page to review such changes. Unavailable storage gives `503 unavailable`. Single-batch preview first shipped on schema revision 9. Paged preview is additive in HTTP v1 and uses the existing schema 10. Older service builds reject the explicit cursor as an unknown request field. Existing callers that omit it receive their original response shape.
 
 ### Apply reviewed retention
 

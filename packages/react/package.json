@@ -1,6 +1,6 @@
 {
   "name": "@lucidllm/memory-react",
-  "version": "0.1.0-dev.16",
+  "version": "1.0.0",
   "description": "React hooks for the LucidLLM Memory browser client.",
   "license": "Apache-2.0",
   "type": "module",
@@ -21,7 +21,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidllm/memory": "0.1.0-dev.16",
+    "@lucidllm/memory": "1.0.0",
     "@types/react": "18.3.28"
   },
   "peerDependencies": {

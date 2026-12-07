@@ -1,10 +1,10 @@
 # Product roadmap
 
-## Available in the preview
+## Available in 1.0
 
-Memory provides a private self-hosted HTTP v1 service with TypeScript and Python SDKs. Callers explicitly save text and can supply a source reference. PostgreSQL provides scoped lexical search, guarded edits with an optional previous version, internal content-free tombstones, and durable create receipts. Operators can migrate, back up and restore the database using the [operations guide](operations.md). See the [supported profile](commercial-readiness.md#supported-operator-profile) and [limits](limitations.md) for deployment and integration boundaries.
+Memory provides a self-hosted HTTP v1 service with TypeScript and Python SDKs. Callers explicitly save text and can supply a source reference. PostgreSQL provides scoped lexical search, guarded edits with an optional previous version, internal content-free tombstones, and durable create receipts. Operators can migrate, back up and restore the database using the [operations guide](operations.md). See the [supported profile](commercial-readiness.md#supported-operator-profile) and [limits](limitations.md) for deployment and integration boundaries.
 
-The campaign source branch also exposes a [live evidence-linked profile](api.md#refresh-a-derived-profile) for explicitly structured attributes and [reviewable exact-duplicate consolidation](api.md#preview-exact-duplicate-consolidation).
+The release also exposes a [live evidence-linked profile](api.md#refresh-a-derived-profile) for explicitly structured attributes and [reviewable exact-duplicate consolidation](api.md#preview-exact-duplicate-consolidation).
 
 ## Proposed work
 
