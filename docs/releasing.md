@@ -30,6 +30,8 @@ Run `bash scripts/autodev-verify 1D` at the repository root. Run `bash scripts/a
 
 The verification workflow retests marked pushes to `main` or the subscription campaign branch. The default-branch publisher checks the exact run and the archive hashes before creating a commit-specific private GitHub prerelease. This source uses PostgreSQL 16 and requires schema revision 11 for readiness. Use the [explicit upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
 
+The automated publisher runs only for private repositories. It checks live repository visibility before creating a tag or draft and again immediately before publishing the draft. Published prereleases follow repository visibility, so review any existing prereleases before making the repository public.
+
 ## Private stable release
 
 The [v1.1.1 release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1) includes tagged source, five npm tarballs, a Python wheel, a Python source distribution, `SHA256SUMS`, and a separate SDK SBOM bundle. Follow the [SDK installation and verification instructions](getting-started.md#install-candidate-packages). Install the service from source or through the source-built Compose stack. Follow the [schema 11 upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
