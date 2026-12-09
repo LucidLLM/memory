@@ -36,7 +36,7 @@ Migration is an explicit administrative action. The migrator serializes attempts
 
 ### Local Compose install
 
-Use Docker Engine with the Compose plugin, OpenSSL and curl. From the repository root, create a private copy of the [environment template](../.env.compose.example) using `umask 077` and fill the five blank values with separate values from `openssl rand -hex 32`. Save it as `.env.compose`, an ignored path. Set a stable `MEMORY_WORKSPACE_ID` and choose a free loopback port with `MEMORY_PUBLISHED_PORT`. For a disposable trial, set a unique `COMPOSE_PROJECT_NAME` in that file so the setup and teardown address the same dedicated volume. Use a shell without conflicting exported Compose or Memory settings. PostgreSQL URLs are constructed from the hex passwords, which need no percent-encoding. Operators with permission to inspect containers can read their own process settings. Keep the environment file and Docker access restricted.
+Use Docker Engine on Linux amd64 with the Compose plugin, BuildKit, OpenSSL and curl. The build needs access to Debian packages, the Node.js download host and the npm registry. For other platforms, see the [Node.js source installation](getting-started.md#install-and-start-from-source). From the repository root, create a private copy of the [environment template](../.env.compose.example) using `umask 077` and fill the five blank values with separate values from `openssl rand -hex 32`. Save it as `.env.compose`, an ignored path. Set a stable `MEMORY_WORKSPACE_ID` and choose a free loopback port with `MEMORY_PUBLISHED_PORT`. For a disposable trial, set a unique `COMPOSE_PROJECT_NAME` in that file so the setup and teardown address the same dedicated volume. Use a shell without conflicting exported Compose or Memory settings. PostgreSQL URLs are constructed from the hex passwords, which need no percent-encoding. Operators with permission to inspect containers can read their own process settings. Keep the environment file and Docker access restricted.
 
 ```sh
 docker compose --env-file .env.compose build service db
@@ -52,7 +52,7 @@ export MEMORY_BASE_URL="http://$memory_address"
 curl --fail "$MEMORY_BASE_URL/ready"
 ```
 
-The pinned Node 24 builder assembles the service from the locked npm graph. A separately pinned Debian runtime runs the Node binary and assembled application as an unprivileged user. npm and the JavaScript package managers stay in the build stage. The project builds its database image from the pinned official PostgreSQL 16 base and signed Debian package updates. The database entrypoints initialize the named volume on the private project network and use Debian's `setpriv` to execute PostgreSQL directly as the `postgres` account with its original home and group membership. The derived image carries the [upstream packaging license and authors file](../THIRD_PARTY_NOTICES.md#postgresql-image). The application publishes on `127.0.0.1` only. A service started before migration stays live and returns 503 for readiness. Run the role bootstrap once for a freshly initialized volume. The separate grant command can be repeated after migration. Changing the environment file alone leaves existing PostgreSQL passwords in place. Rotate existing database identities with PostgreSQL administration before recreating clients with the new settings.
+The Linux amd64 build pins the official Node.js 24.24.0 archive and native pnpm 12.28.0 by SHA-256. The build uses a frozen dependency lock derived from the checked-in npm lockfile and assembles the production dependency graph. A separately pinned Debian runtime runs the authenticated Node executable and assembled application as an unprivileged user. The runtime includes the Node license. pnpm runs only during the build. The project builds its database image from the pinned official PostgreSQL 16 base and signed Debian package updates. The database entrypoints initialize the named volume on the private project network and use Debian's `setpriv` to execute PostgreSQL directly as the `postgres` account with its original home and group membership. The derived image carries the [upstream packaging license and authors file](../THIRD_PARTY_NOTICES.md#postgresql-image). The application publishes on `127.0.0.1` only. A service started before migration stays live and returns 503 for readiness. Run the role bootstrap once for a freshly initialized volume. The separate grant command can be repeated after migration. Changing the environment file alone leaves existing PostgreSQL passwords in place. Rotate existing database identities with PostgreSQL administration before recreating clients with the new settings.
 
 Use `MEMORY_BASE_URL` for the [HTTP and SDK walkthrough](getting-started.md#check-the-service-with-http). Compose reports the published loopback address, including the chosen host port. [Compose port reference](https://docs.docker.com/reference/cli/docker/compose/port/) [Compose project names](https://docs.docker.com/compose/how-tos/project-name/)
 
@@ -62,9 +62,28 @@ The bundled database uses `log_error_verbosity=terse` for PostgreSQL stderr diag
 
 ### Upgrade and rollback
 
-Build the new image and retain the previous verified image or exact source revision. Confirm the new image supports a forward migration from the current schema. Stop writes and take a checksummed backup before migration. Inspect the ledger with `docker compose --env-file .env.compose run --rm --no-deps migrate status`. Apply migrations and runtime grants, start the service and check readiness using the local install commands. Verify a scoped read, search and create replay before reopening traffic.
+Confirm the target service supports migration from the current schema. Retain the previous verified image or exact source revision. Stop writes, stop the existing service, and take and verify a checksummed backup before migration.
 
-For an existing Compose project, build `db` under the same project name and environment file, then run `docker compose --env-file .env.compose up -d --no-build --wait db`. Compose recreates the database container on its existing named volume. Check `/ready`, confirm an existing scoped read and replay its original receipt before resuming writes. [Docker Compose up documentation](https://docs.docker.com/reference/cli/docker/compose/up/)
+For an existing Compose project, keep the same project name, environment file and named database volume. Build the new images and start the database. Run schema status with the newly built migrator.
+
+```sh
+docker compose --env-file .env.compose build service db
+docker compose --env-file .env.compose up -d --no-build --wait db
+docker compose --env-file .env.compose run --rm --no-deps migrate status
+```
+
+An intact earlier ledger reports `unmigrated` and exits with status 1. A compatible schema 11 ledger reports `ready`. Stop to investigate `incompatible` or `unavailable`. After reviewing the status, apply the migrations, refresh runtime grants, and start the service.
+
+```sh
+docker compose --env-file .env.compose run --rm --no-deps migrate
+docker compose --env-file .env.compose exec -T db psql -X -U postgres -d memory \
+  -v ON_ERROR_STOP=1 < ops/postgres/grant-runtime.sql
+docker compose --env-file .env.compose up -d --no-build --wait service
+memory_address=$(docker compose --env-file .env.compose port service 8787)
+curl --fail "http://$memory_address/ready"
+```
+
+Verify an existing scoped read, search and original create receipt replay before reopening traffic. [Docker Compose up documentation](https://docs.docker.com/reference/cli/docker/compose/up/)
 
 The service with evidence withdrawal requires schema revision 11 for readiness. Checksummed revision 1 through 10 ledgers report `unmigrated` and can move forward through explicit migrations. Revisions 2 through 9 add nullable columns and enforce new-write constraints without scanning existing memory rows. Revision 3 preserves the initial edit token for older live records through their stable IDs. Revision 5 preserves the predecessor on schema-4 records and adds storage for up to four older snapshots. Revision 6 adds the optional reason for the edit that replaced the immediate predecessor. Revision 7 adds evidence reference arrays for the live and immediately preceding revisions. Revision 8 adds optional history lineage and a new table for content-free decision receipts. Revision 9 adds a per-revision semantic projection to the existing table. Existing records started unindexed at revision 9. Revision 10 adds a content-free retention batch table. Revision 11 adds evidence withdrawal markers and receipts. Existing memory rows, snapshots, embeddings and receipts carry forward without a rewrite. Run the runtime grants step after migration to add `SELECT` and `INSERT` on `lucid_memory.consolidation_decisions`, `lucid_memory.retention_batches` and `lucid_memory.evidence_withdrawals`. Restore a matching pre-upgrade backup before starting an earlier service build.
 

@@ -1,6 +1,6 @@
 {
   "name": "@lucidllm/memory",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "TypeScript HTTP and browser clients for LucidLLM Memory.",
   "license": "Apache-2.0",
   "type": "module",
@@ -25,7 +25,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidllm/memory-contracts": "1.0.0"
+    "@lucidllm/memory-contracts": "1.1.1"
   },
   "repository": {
     "type": "git",

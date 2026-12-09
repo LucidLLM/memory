@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
+
+- Corrected the supported schema revision to 11 across the operator and test guides, and clarified the Compose upgrade sequence. HTTP v1 and PostgreSQL schema revision 11 carry forward from 1.1.0.
+- Pinned the Linux amd64 Compose service to the authenticated Node.js 24.24.0 binary with embedded Zstandard 1.6.0. The container builder uses pinned native pnpm 12.28.0 with a frozen dependency graph derived from the npm lockfile.
+
+## 1.1.0
 
 - Added reviewed withdrawal by exact evidence ID on PostgreSQL schema revision 11. Preview the affected revisions before approval. Apply the complete reviewed set to remove unsupported memories, preserve independently supported facts and prevent the withdrawn ID from being attached again in that workspace and user.
+- Added withdrawal preview and approval to the TypeScript and Python SDKs, with a walkthrough that verifies recall and derived profiles after approval. See [reviewed evidence withdrawal](docs/api.md#preview-and-apply-an-evidence-withdrawal).
+
+The private release coordinates TypeScript and Python SDK version 1.1.0 with HTTP v1. Back up existing installations and follow the [schema 11 upgrade and rollback procedure](docs/operations.md#upgrade-and-rollback).
 
 ## 1.0.0
 

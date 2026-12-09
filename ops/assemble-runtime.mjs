@@ -4,8 +4,13 @@ import { basename, dirname, join } from "node:path";
 const runtime = "/runtime";
 const external = JSON.parse(readFileSync("notices/memory-service-npm.json", "utf8"));
 const workspaces = ["packages/contracts", "packages/core", "packages/server", "services/memory"];
+const sourceMap = JSON.parse(readFileSync(process.argv[2], "utf8"));
 for (const directory of external) {
-  cpSync(directory, join(runtime, directory), {
+  const source = sourceMap[directory]?.path;
+  if (typeof source !== "string" || !source.startsWith("node_modules/")) {
+    throw new Error("Missing verified installed source body for " + directory);
+  }
+  cpSync(source, join(runtime, directory), {
     recursive: true,
     filter: (path) => basename(path) !== "node_modules",
   });

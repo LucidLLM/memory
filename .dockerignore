@@ -38,3 +38,7 @@
 !ops/Postgres.Dockerfile
 !ops/assemble-runtime.mjs
 !notices/memory-service-npm.json
+!ops/discover-runtime.mjs
+!ops/pnpm-lock.yaml
+!ops/pnpm-workspace.yaml
+!ops/pnpm-lock.sha256

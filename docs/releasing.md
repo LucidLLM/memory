@@ -32,9 +32,42 @@ The verification workflow retests marked pushes to `main` or the subscription ca
 
 ## Private stable release
 
-The private 1.0.0 package set includes the tagged source, the five npm tarballs, and the Python wheel and source distribution. Install the service from source or through the source-built Compose stack.
+The private 1.1.1 release includes tagged source, five npm tarballs, a Python wheel, a Python source distribution and `SHA256SUMS`. Install the service from source or through the source-built Compose stack. Follow the [schema 11 upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
 
-Run the E12 gate on the exact release commit and retain its seven archives, checksums and verification log. Point `v1.0.0` to the verified commit in the private GitHub repository. If publishing a private GitHub release is authorized, attach the verified archives and `SHA256SUMS` to a draft, verify the tag and downloaded hashes, then publish there using the changelog notes. The automated prerelease publisher continues to handle private candidates.
+For an authorized GitHub release, run E12 on the exact release commit and retain the seven archives, checksums and verification log. Attach the verified archives and `SHA256SUMS` to a draft. Verify the tag and downloaded hashes before publishing. Keep existing release tags and bytes intact. The automated prerelease publisher continues to handle private candidates.
+
+## Verify 1.1.1
+
+This patch keeps HTTP v1 and PostgreSQL schema revision 11. Candidate preparation and release verification take place in the private repository.
+
+1. Verify the signed Node.js 24.24.0 source and Linux amd64 binary, including the Zstandard 1.6.0 fix. Compare the final service image’s Node executable hash to the authenticated distribution. [Node release](https://github.com/nodejs/node/releases/tag/v24.24.0)
+2. Verify the archive and executable hashes of the pinned native pnpm 12.28.0 builder. Check that the derived lock still matches the root npm lockfile, the offline build uses the frozen graph, and the assembled service reports the expected runtime package inventory. Record the builder and image identities alongside the exact candidate, and record the host npm version used by the E12 SDK checks separately. [pnpm release](https://github.com/pnpm/pnpm/releases/tag/v12.28.0)
+3. Run E12 on the resulting candidate and retain its verification log. Generate and validate a [separate SBOM for each verified SDK archive](#local-dependency-evidence), with their archive and SBOM digests in the evidence manifest.
+
+### Refresh the container build lock
+
+The container lock in [`ops/pnpm-lock.yaml`](../ops/pnpm-lock.yaml) is derived from the root npm lockfile. After updating `package-lock.json` or the workspace manifests, regenerate the container lock from a scratch copy with the intended tracked manifests. Use the authenticated native pnpm version pinned in the [Dockerfile](../ops/Memory.Dockerfile). Set `MEMORY_NATIVE_PNPM` to the absolute path of that executable. Run from the repository root in Bash on Linux amd64.
+
+```bash
+set -euo pipefail
+: "${MEMORY_NATIVE_PNPM:?Set the absolute path to the verified native pnpm executable}"
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+git ls-files -z -- package.json package-lock.json ':(glob)**/package.json' |
+  xargs -0 -r cp --parents --target-directory="$scratch" --
+cp ops/pnpm-workspace.yaml "$scratch/pnpm-workspace.yaml"
+(cd "$scratch" && CI=true XDG_CACHE_HOME="$scratch/cache" \
+  "$MEMORY_NATIVE_PNPM" import --registry https://registry.npmjs.org/)
+node ops/check-pnpm-lock.mjs "$scratch" pnpm-lock.yaml
+cp "$scratch/pnpm-lock.yaml" ops/pnpm-lock.yaml
+{
+  sha256sum package-lock.json
+  (cd ops && sha256sum pnpm-lock.yaml pnpm-workspace.yaml)
+} > ops/pnpm-lock.sha256
+```
+
+Review the lock changes and refresh the [dependency notices](development.md#generated-reference-and-fixture-checks) for any changed dependency. Run the clean Compose build and E12 before approving the new release inputs.
 
 ## Earlier dev16 candidate
 

@@ -1,0 +1,12 @@
+packages:
+  - packages/*
+  - services/memory
+  - demo/server
+  - demo/frontend
+  - examples/*
+nodeLinker: hoisted
+linkWorkspacePackages: true
+verifyDepsBeforeRun: false
+ignoreScripts: true
+lockfile:
+  integrityTarget: resource
