@@ -17,7 +17,7 @@ For ordinary support, email [support@lucidllm.dev](mailto:support@lucidllm.dev).
 
 ## Stable release 1.1.1
 
-LucidLLM Memory 1.1.1 supports self-hosted deployments with Node.js 24.24.0, PostgreSQL 16, HTTP v1, and schema revision 11. The Python SDK uses Python 3.12. Download the SDK archives and SHA256SUMS from the [v1.1.1 release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1), then follow the [installation and verification instructions](https://github.com/LucidLLM/memory/blob/v1.1.1/docs/getting-started.md#install-candidate-packages).
+LucidLLM Memory 1.1.1 supports self-hosted deployments with Node.js 24.24.0, PostgreSQL 16, HTTP v1, and schema revision 11. The Python SDK uses Python 3.12. The [v1.1.1 release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1) includes seven SDK archives, `SHA256SUMS`, and an SDK SBOM bundle. Follow the [installation and verification instructions](docs/getting-started.md#install-candidate-packages) to use the downloads.
 
 [Try reviewed source withdrawal](docs/source-withdrawal-walkthrough.md) to preview which facts depend on an evidence ID, approve the reviewed changes, and verify that independently supported facts remain in recall.
 
