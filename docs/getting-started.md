@@ -1,6 +1,6 @@
 # Getting started with a self-hosted installation
 
-Use this runbook to build the HTTP service and installed SDKs on a private machine. The [browser demo](demo.md) runs through its own application host. Choose the [Docker Compose install](operations.md#local-compose-install) for a local stack with its own PostgreSQL volume.
+Use this runbook to start the HTTP service and install the SDKs. For a stable installation, check out [v1.1.1](https://github.com/LucidLLM/memory/tree/v1.1.1). Choose the [v1.1.1 Docker Compose install](https://github.com/LucidLLM/memory/blob/v1.1.1/docs/operations.md#local-compose-install) for a local stack with its own PostgreSQL volume. The [browser demo](demo.md) runs through its own application host.
 
 ## Prerequisites
 
@@ -49,31 +49,40 @@ Use an ID from this run for the scoped get, patch and delete calls described in 
 | React website | `@lucidllm/memory-react` with the browser entry from `@lucidllm/memory`. Send requests through your host backend. Start with the [React example](../examples/react/README.md). |
 | Python | `lucidllm-memory`, import `lucidllm_memory`. Follow the [Python guide](sdk-python.md) or [runnable example](../examples/python/README.md). |
 
-Use `bash scripts/autodev-verify 1D` to build, install and stage the seven verified release archives. See [prerelease verification](releasing.md#prerelease-verification). For your own source-built service, follow the TypeScript and Python SDK guides above. Keep service URLs and bearer credentials in trusted configuration. Applications using the React kit keep the bearer key in their backend.
+Use the release downloads below or build the seven SDK archives with `bash scripts/autodev-verify 1D`. See [prerelease verification](releasing.md#prerelease-verification). Follow the TypeScript and Python SDK guides above to connect to your service. Keep service URLs and bearer credentials in trusted configuration. Applications using the React kit keep the bearer key in their backend.
 
 ## Install candidate packages
 
-After building the packages locally, run this from the source checkout to verify all seven staged archives. Stop if a checksum fails.
+Download all seven SDK archives and `SHA256SUMS` from the [v1.1.1 GitHub release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1). Save them in one directory, set `MEMORY_ARTIFACT_DIR` to its absolute path, and verify the files. Stop if a checksum fails. The release also includes a [separate SDK SBOM bundle](https://github.com/LucidLLM/memory/releases/download/v1.1.1/v1.1.1-SDK-SBOMs.tar) with its own checksum manifest.
+
+```sh
+export MEMORY_ARTIFACT_DIR=/absolute/path/to/v1.1.1-downloads
+(cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)
+```
+
+In a clean consumer directory outside the source checkout, install the TypeScript SDK with Node.js 24. The contracts and client packages are installed together from the same release. npm needs registry access for third-party dependencies.
+
+```sh
+npm install --ignore-scripts \
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-1.1.1.tgz" \
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-1.1.1.tgz"
+```
+
+For Python, install the wheel in a clean consumer directory using Python 3.12. pip needs registry access for third-party dependencies.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-1.1.1-py3-none-any.whl"
+```
+
+To install the Python source distribution, use `lucidllm_memory-1.1.1.tar.gz` in a separate Python environment. The [TypeScript](sdk-typescript.md) and [Python](sdk-python.md) SDK guides show how to configure your local service URL and perform a scoped write and read.
+
+For locally staged archives, use the version in their filenames. Run the local checksum check from the source checkout before installing.
 
 ```sh
 export MEMORY_ARTIFACT_DIR="$PWD/dist/autodev-release"
 (cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check ../.autodev-release.sha256)
 ```
-
-For a supplied package set that ships `SHA256SUMS`, set `MEMORY_ARTIFACT_DIR` to its absolute directory, compare the manifest with the release handoff, and run `(cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)`.
-
-In clean consumer directories outside the source checkout, install the Node client and Python wheel using Node.js 24 and Python 3.12. Set `MEMORY_SDK_VERSION` to the version in the verified archive names. The example uses the private 1.1.0 release. Package managers need access to the registries for third-party dependencies.
-
-```sh
-MEMORY_SDK_VERSION=1.1.0
-npm install --ignore-scripts \
-  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-${MEMORY_SDK_VERSION}.tgz" \
-  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-${MEMORY_SDK_VERSION}.tgz"
-python3.12 -m venv .venv
-.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-${MEMORY_SDK_VERSION}-py3-none-any.whl"
-```
-
-To install from source, use the `.tar.gz` in a separate Python environment. The TypeScript and Python SDK guides show how to configure your local service URL and perform a scoped write and read.
 
 ## Verify and troubleshoot
 
