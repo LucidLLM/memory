@@ -101,6 +101,15 @@ def repository() -> str:
     return repo
 
 
+def require_private_repository(repo: str) -> None:
+    metadata = api(f"repos/{repo}")
+    require(
+        isinstance(metadata, dict) and metadata.get("private") is True
+        and metadata.get("visibility") == "private",
+        "Automated prereleases require a private GitHub repository.",
+    )
+
+
 def file_sha(repo: str, path: str, revision: str) -> str:
     result = api(f"repos/{repo}/contents/{path}?{urlencode({'ref': revision})}")
     require(result.get("type") == "file", f"Expected a regular repository file at {path}.")
@@ -240,6 +249,7 @@ def remote_assets(repo: str, release: dict, assets: dict[str, tuple[Path, str]])
 
 def publish(directory: Path) -> None:
     repo = repository()
+    require_private_repository(repo)
     sha = os.environ["LUCID_SOURCE_SHA"]
     phase = os.environ["LUCID_PHASE"]
     run_id = os.environ["LUCID_SOURCE_RUN"]
@@ -282,6 +292,7 @@ def publish(directory: Path) -> None:
             gh("release", "upload", tag, "--repo", repo, *missing, timeout=360)
         require(remote_assets(repo, release, assets) == set(assets), "The draft has incomplete verified assets.")
         require(tag_sha(repo, tag) == sha, "The verified tag changed before publication.")
+        require_private_repository(repo)
         gh("release", "edit", tag, "--repo", repo, "--draft=false", "--prerelease")
         release = read_release(repo, tag, sha)
         require(release is not None and not release["draft"], "GitHub has not exposed the published release yet.")
