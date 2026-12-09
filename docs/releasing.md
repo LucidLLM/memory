@@ -32,7 +32,7 @@ The verification workflow retests marked pushes to `main` or the subscription ca
 
 ## Private stable release
 
-The private 1.1.1 release includes tagged source, five npm tarballs, a Python wheel, a Python source distribution and `SHA256SUMS`. Install the service from source or through the source-built Compose stack. Follow the [schema 11 upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
+The [v1.1.1 release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1) includes tagged source, five npm tarballs, a Python wheel, a Python source distribution, `SHA256SUMS`, and a separate SDK SBOM bundle. Follow the [SDK installation and verification instructions](getting-started.md#install-candidate-packages). Install the service from source or through the source-built Compose stack. Follow the [schema 11 upgrade and rollback procedure](operations.md#upgrade-and-rollback) for an existing installation.
 
 For an authorized GitHub release, run E12 on the exact release commit and retain the seven archives, checksums and verification log. Attach the verified archives and `SHA256SUMS` to a draft. Verify the tag and downloaded hashes before publishing. Keep existing release tags and bytes intact. The automated prerelease publisher continues to handle private candidates.
 
