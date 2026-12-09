@@ -70,11 +70,11 @@ if [[ "$phase" == changed || "$phase" == mutation || "$phase" == rollback ]]; th
     "$comparison_base" "$changed_manifest" "$workspace/candidate.tar"
 fi
 if [[ "$phase" == rollback ]]; then
-  earlier_revision=9cf08dd536e08c1913afe16b90e1b0cae9140b9e
+  earlier_revision=56dcefb9c88ee8d47b48f9ab058eb53e38d069a6
   earlier_tree=
   rollback_mode=--earlier-image-rollback
   if [[ ${2:-} == campaign-seed ]]; then
-    earlier_revision=76b82fb5abeff53acb0bacc6e952f87cd98d39db
+    earlier_revision=57fbeb3b6671ef4ce3bf7aca91b4e2bd3ce05117
     earlier_tree=e6ede5ddad745ce58cde9408b7ca15e4985a5e4a
     rollback_mode=--campaign-seed-rollback
   fi

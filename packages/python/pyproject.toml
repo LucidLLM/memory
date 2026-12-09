@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "lucidllm-memory"
-version = "1.1.0"
+version = "1.0.0"
 description = "Python HTTP SDK for LucidLLM Memory by Lucid Nodes"
 readme = "README.md"
 requires-python = ">=3.12"

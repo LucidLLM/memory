@@ -359,9 +359,9 @@ Run the independent deep check from a clean Git checkout with the pinned earlier
 bash scripts/autodev-verify rollback
 ```
 
-The verifier checks the exact schema-1 rollback witness `9cf08dd536e08c1913afe16b90e1b0cae9140b9e` and builds both images from verified Git archives. The old service uses schema 1 and unguarded HTTP v1 calls. The candidate upgrades the original database to schema 10 and records a new fixture write. The historical image refuses the upgraded ledger. It becomes ready after restoring the original checksum-verified archive into a separate PostgreSQL 16 project. The drill checks actual image IDs, source readiness, scoped record identity, edited content, create receipts and scrubbed deletion, and verifies that the post-backup write stays on the upgrade.
+The verifier checks the exact schema-1 rollback witness `56dcefb9c88ee8d47b48f9ab058eb53e38d069a6` and builds both images from verified Git archives. The old service uses schema 1 and unguarded HTTP v1 calls. The candidate upgrades the original database to schema 10 and records a new fixture write. The historical image refuses the upgraded ledger. It becomes ready after restoring the original checksum-verified archive into a separate PostgreSQL 16 project. The drill checks actual image IDs, source readiness, scoped record identity, edited content, create receipts and scrubbed deletion, and verifies that the post-backup write stays on the upgrade.
 
-To rehearse an upgrade from the prior LucidLLM dev14 snapshot, use `76b82fb5abeff53acb0bacc6e952f87cd98d39db` (tree `e6ede5ddad745ce58cde9408b7ca15e4985a5e4a`).
+To rehearse an upgrade from the prior LucidLLM dev14 snapshot, use `57fbeb3b6671ef4ce3bf7aca91b4e2bd3ce05117` (tree `e6ede5ddad745ce58cde9408b7ca15e4985a5e4a`).
 
 ```sh
 bash scripts/autodev-verify rollback campaign-seed

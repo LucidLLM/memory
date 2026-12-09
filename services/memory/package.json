@@ -1,13 +1,13 @@
 {
   "name": "@lucidllm/memory-service",
-  "version": "1.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lucidllm/memory-server": "1.1.0",
+    "@lucidllm/memory-server": "1.0.0",
     "pg": "8.20.0"
   },
   "devDependencies": {

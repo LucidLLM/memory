@@ -6,7 +6,7 @@ Memory provides a self-hosted HTTP v1 service with TypeScript and Python SDKs. C
 
 [Optional semantic search](api.md#optional-semantic-search) uses a [local Ollama embedding model](../services/memory/README.md#optional-semantic-search). Applications explicitly index selected live revisions. Keyword search remains the default and runs without a model provider.
 
-[Reviewed source withdrawal](api.md#preview-and-apply-an-evidence-withdrawal) previews the effect of withdrawing an exact evidence ID for one workspace and user. After approval, facts supported only by that evidence leave recall, and facts with independent evidence remain. The [walkthrough](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal) shows how to verify both outcomes.
+[Reviewed source withdrawal](api.md#preview-and-apply-an-evidence-withdrawal) previews the effect of withdrawing an exact evidence ID for one workspace and user. After approval, facts supported only by that evidence leave recall, and facts with independent evidence remain. The [walkthrough](source-withdrawal-walkthrough.md) shows how to verify both outcomes.
 
 The release also exposes a [live evidence-linked profile](api.md#refresh-a-derived-profile) for explicitly structured attributes and [reviewable exact-duplicate consolidation](api.md#preview-exact-duplicate-consolidation).
 
