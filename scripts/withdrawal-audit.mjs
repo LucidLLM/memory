@@ -1,0 +1,179 @@
+import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySignature } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+
+const maxEvents = 1_000;
+const maxEffects = 100;
+export const maxEventBytes = 32 * 1024 * 1024;
+export const maxSmallFileBytes = 16 * 1024;
+export const maxSignedCheckpointBytes = 17 * 1024;
+const genesisHash = "0".repeat(64);
+const hash = /^[0-9a-f]{64}(?![\s\S])/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/;
+const principal = /^[A-Za-z0-9._~-]{1,128}(?![\s\S])/;
+const sequence = /^(?:0|[1-9][0-9]{0,3})(?![\s\S])/;
+const timestamp = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z(?![\s\S])/;
+const checkpointFields = ["workspace_id", "user_id", "sequence", "event_hash"];
+const eventFields = [
+  ...checkpointFields, "format_version", "operation", "occurred_at", "principal_id", "approval_digest",
+  "effects", "previous_hash",
+];
+
+function requireAudit(condition) {
+  if (!condition) throw new Error("Invalid withdrawal audit evidence.");
+}
+
+function readFile(path, maxBytes) {
+  const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stats = fstatSync(file);
+    const { size } = stats;
+    requireAudit(stats.isFile() && size <= maxBytes);
+    const bytes = Buffer.alloc(size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const read = readSync(file, bytes, length, bytes.length - length);
+      if (read === 0) break;
+      length += read;
+    }
+    requireAudit(length === size);
+    return bytes.subarray(0, length);
+  } finally {
+    closeSync(file);
+  }
+}
+
+export function readJson(path, maxBytes) {
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFile(path, maxBytes)));
+}
+
+function exactFields(value, fields) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every((field) => Object.hasOwn(value, field));
+}
+
+function matches(value, pattern) {
+  return typeof value === "string" && pattern.test(value);
+}
+
+function storageString(value) {
+  return typeof value === "string" && value.length > 0 && value.isWellFormed() && !value.includes("\0");
+}
+
+function validUser(value) {
+  return storageString(value) && value === value.trim() && Buffer.byteLength(value) <= 256 && !/\p{Cc}/u.test(value);
+}
+
+function validTime(value) {
+  return matches(value, timestamp) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
+function validEffect(effect) {
+  if (!Array.isArray(effect) || effect.length !== 5) return false;
+  const [id, reviewed, resulting, removed, updated] = effect;
+  return matches(id, uuid) && matches(reviewed, uuid) && (resulting === null || matches(resulting, uuid)) &&
+    Number.isInteger(removed) && removed >= 0 && Number.isInteger(updated) && updated >= 0 &&
+    removed + updated <= 5 && (resulting !== null || updated === 0);
+}
+
+function validEffects(effects) {
+  return Array.isArray(effects) && effects.length <= maxEffects &&
+    effects.every((effect, index) => validEffect(effect) && (index === 0 || effects[index - 1][0] < effect[0]));
+}
+
+function verifyEvent(event, checkpoint, index, previousHash) {
+  requireAudit(exactFields(event, eventFields));
+  const { workspace_id, user_id, format_version, operation, occurred_at, principal_id, approval_digest, effects } = event;
+  requireAudit(workspace_id === checkpoint.workspace_id && user_id === checkpoint.user_id &&
+    event.sequence === String(index + 1) && event.previous_hash === previousHash &&
+    format_version === 1 && operation === "evidence.withdrawn" && validTime(occurred_at) &&
+    matches(principal_id, principal) && matches(approval_digest, hash) && validEffects(effects));
+  const expected = createHash("sha256").update(JSON.stringify([
+    "lucid-memory-audit", format_version, operation, workspace_id, user_id, event.sequence,
+    event.previous_hash, occurred_at, principal_id, approval_digest, effects,
+  ])).digest("hex");
+  requireAudit(event.event_hash === expected);
+  return expected;
+}
+
+function validIds(ids) {
+  return Array.isArray(ids) && ids.length <= maxEffects && ids.every((id) => matches(id, uuid));
+}
+
+export function verifyReceipt(receipt, events, anchored) {
+  requireAudit(exactFields(receipt, ["approval_digest", "deleted_ids", "kept_ids"]) && matches(receipt.approval_digest, hash) &&
+    validIds(receipt.deleted_ids) && validIds(receipt.kept_ids));
+  const matching = events.slice(0, anchored).filter((event) => event.approval_digest === receipt.approval_digest);
+  requireAudit(matching.length === 1);
+  const [event] = matching;
+  const deleted = [];
+  const kept = [];
+  for (const [id, , resulting] of event.effects) {
+    (resulting === null ? deleted : kept).push(id);
+  }
+  requireAudit(JSON.stringify(deleted) === JSON.stringify(receipt.deleted_ids) &&
+    JSON.stringify(kept) === JSON.stringify(receipt.kept_ids));
+  return { sequence: event.sequence, principal_id: event.principal_id };
+}
+
+export function verifyChain(checkpoint, events) {
+  requireAudit(exactFields(checkpoint, checkpointFields) && storageString(checkpoint.workspace_id) && validUser(checkpoint.user_id) &&
+    matches(checkpoint.sequence, sequence) && matches(checkpoint.event_hash, hash));
+  const anchored = Number(checkpoint.sequence);
+  requireAudit(Array.isArray(events) && events.length <= maxEvents && anchored <= events.length);
+  let previousHash = genesisHash;
+  for (const [index, event] of events.entries()) {
+    previousHash = verifyEvent(event, checkpoint, index, previousHash);
+  }
+  const anchoredHash = anchored === 0 ? genesisHash : events[anchored - 1].event_hash;
+  requireAudit(checkpoint.event_hash === anchoredHash);
+  return { anchored_through: checkpoint.sequence, supplied_through: String(events.length), pending_count: events.length - anchored };
+}
+
+const envelopeFields = ["version", "key_id", "signed_at", "checkpoint", "signature"];
+
+function readKey(path, label, type, createKey) {
+  const [header, ...lines] = new TextDecoder("utf-8", { fatal: true })
+    .decode(readFile(path, maxSmallFileBytes)).trim().split(/\r?\n/);
+  const footer = lines.pop();
+  requireAudit(header === `-----BEGIN ${label}-----` && footer === `-----END ${label}-----`);
+  const encoded = lines.join("");
+  const der = Buffer.from(encoded, "base64");
+  requireAudit(der.toString("base64") === encoded);
+  const key = createKey({ key: der, format: "der", type });
+  requireAudit(key.asymmetricKeyType === "ed25519" && key.export({ format: "der", type }).equals(der));
+  return key;
+}
+
+function publicKeyId(publicKey) {
+  return createHash("sha256").update(publicKey.export({ format: "der", type: "spki" })).digest("hex");
+}
+
+function checkpointMessage({ version, key_id, signed_at, checkpoint }) {
+  const { workspace_id, user_id, sequence, event_hash } = checkpoint;
+  return Buffer.from(JSON.stringify([
+    "lucid-memory-withdrawal-checkpoint", version, key_id, signed_at, workspace_id, user_id, sequence, event_hash,
+  ]));
+}
+
+export function signCheckpoint(checkpoint, events, privateKeyPath) {
+  const { pending_count } = verifyChain(checkpoint, events);
+  requireAudit(pending_count === 0);
+  const privateKey = readKey(privateKeyPath, "PRIVATE KEY", "pkcs8", createPrivateKey);
+  const envelope = {
+    version: 1, key_id: publicKeyId(createPublicKey(privateKey)), signed_at: new Date().toISOString(), checkpoint,
+  };
+  return { ...envelope, signature: sign(null, checkpointMessage(envelope), privateKey).toString("base64url") };
+}
+
+export function verifySignedCheckpoint(envelope, events, publicKeyPath) {
+  requireAudit(exactFields(envelope, envelopeFields));
+  const { version, key_id, signed_at, checkpoint, signature } = envelope;
+  requireAudit(version === 1 && matches(key_id, hash) && validTime(signed_at) &&
+    typeof signature === "string" && signature.length === 86 && exactFields(checkpoint, checkpointFields));
+  const bytes = Buffer.from(signature, "base64url");
+  requireAudit(bytes.length === 64 && bytes.toString("base64url") === signature);
+  const key = readKey(publicKeyPath, "PUBLIC KEY", "spki", createPublicKey);
+  requireAudit(key_id === publicKeyId(key) && verifySignature(null, checkpointMessage(envelope), key, bytes));
+  const { workspace_id, user_id } = checkpoint;
+  return { ...verifyChain(checkpoint, events), workspace_id, user_id, key_id, signed_at };
+}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added Ed25519 signing and verification for scoped withdrawal checkpoints, with an operator procedure for independent key distribution, rotation and publication outages. [Signed withdrawal checkpoints](docs/operations.md#sign-and-verify-withdrawal-checkpoints)
+
 - Added an offline command for bounded verification of schema-13 withdrawal chains and their receipts against an independently held checkpoint. [Withdrawal verification](docs/operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint)
 - PostgreSQL schema revision 13 records one scoped, content-free audit event in the transaction that first commits a reviewed evidence withdrawal. HTTP v1 keeps the existing receipt and replay behavior. [Withdrawal audit ledger](docs/operations.md#withdrawal-audit-ledger)
 - PostgreSQL schema revision 12 records the authenticated service principal and an optional caller-asserted actor on the first committed withdrawal. Earlier withdrawal receipts still replay. [Withdrawal attribution](docs/api.md#preview-and-apply-an-evidence-withdrawal)

@@ -173,7 +173,40 @@ node scripts/verify-withdrawal-audit.mjs /path/to/trusted/checkpoint.json /path/
 
 The command exits successfully and returns `anchored_through` and `supplied_through` as decimal strings, with the number of supplied events beyond the independent boundary in `pending_count`. Pending events passed the chain checks and lack an independent anchor. The verifier cannot establish whether any later entries were omitted. A receipt succeeds only when its digest identifies a single anchored event with the same ordered deletion and survival IDs. The `receipt` result gives the committed sequence and the authenticated `principal_id` recorded on first commit. Named credentials use a stable configured principal ID. Legacy credentials share the `legacy` principal label within the workspace. The separate actor field reflects the calling host's assertion and remains in the service receipt store. A verification failure exits nonzero with a fixed message and emits no receipt or ledger values.
 
-Record the anchored sequence and receipt sequence, the principal that authorized the withdrawal, and the effects the receipt confirms. The independent boundary and the transactional ledger link give evidence that those effects committed. Keep the checkpoint, export, and operator record private. This procedure uses manual checkpoints. Signing, checkpoint scheduling, and key rotation are covered by the later [checkpoint operations milestone](roadmap.md#m3--expand-accountable-writes-and-scoped-access).
+Record the anchored sequence and receipt sequence, the principal that authorized the withdrawal, and the effects the receipt confirms. The independent boundary and the transactional ledger link give evidence that those effects committed. Keep the checkpoint, export, and operator record private.
+
+#### Sign and verify withdrawal checkpoints
+
+Use a separate operator host or account for signing and an independently controlled archive with append-only custody for published checkpoints. Give the PostgreSQL capture operator access to the authorized scope. Use a dedicated Ed25519 signing key per deployment and give only the signer access to the private key. Use a restricted, owner-readable PKCS#8 PEM key file on the signing host. Configure audit verifiers with the matching public key in SPKI PEM through an authenticated channel separate from the evidence bundle. Record each trusted key fingerprint, deployment, authorized scope and signing period. The fingerprint is lowercase SHA-256 over the DER-encoded SPKI public key.
+
+1. Set an hourly publication target for each monitored scope and alert on missed captures or publication. Use an operator-managed scheduler or a manual drill. Record the independently approved source deployment, workspace and user. Confirm the capture connection targets that deployment and compare the candidate checkpoint's workspace and user with those expected values before signing. Run both [capture queries](#verify-a-withdrawal-against-an-independently-held-checkpoint) in the same `psql` session, inside `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;` and `COMMIT;`. That gives the candidate head and export a common snapshot. Use private files in a new capture directory and transfer them to the signer as one batch.
+2. Before signing after the first checkpoint, retrieve the last independently accepted checkpoint and verify it against the **same** event file the signer will receive. Use its historical key if signed, or the original manual verification command if independently held unsigned. Match the deployment and scope against the private archive record. This checks that the candidate export extends the last accepted range. Reject an invalid or shortened range and investigate before publishing; recover the old boundary from independent custody.
+3. Run the signer from the source checkout. Redirect its standard output to a new private file and keep each successful checkpoint as a separate artifact. The signing command requires the candidate to match the head of the supplied, validated export, including an empty genesis. An unsuccessful command exits nonzero with a fixed message. Treat any file from a failed command as unusable.
+
+   ```sh
+   umask 077
+   node scripts/sign-withdrawal-checkpoint.mjs /path/to/private/candidate-checkpoint.json /path/to/private/events.json /path/to/signing/key.pkcs8.pem > new-signed-checkpoint.json
+   ```
+
+4. Verify the checkpoint with the independently provisioned public key. Omit the optional receipt path to verify just the ledger. The signed input must use `--public-key`. Preserve the original invocation for independently held unsigned checkpoints.
+
+   ```sh
+   node scripts/verify-withdrawal-audit.mjs --public-key /path/to/trust/key.spki.pem ./new-signed-checkpoint.json /path/to/private/events.json /path/to/private/receipt.json
+   ```
+
+   Match the verified `workspace_id`, `user_id`, `key_id` and `anchored_through` to the expected deployment, scope, key and checkpoint in the independent archive or issuance record. A valid signature from a shared signing key can also cover a different scope. Serialize publication per scope and recheck the latest archived boundary before advancing it so a delayed attempt cannot replace a newer checkpoint. Advance the archive's latest accepted checkpoint only after a successful check and confirmed archival. For independent audits, retrieve the exact artifact identified by the archive's record and use its path in the verifier command. Retain older artifacts for historical verification. Keep the scope, key fingerprint, sequence, capture time and archival time in the private operator record.
+
+The verifier returns the authenticated `signed_at` from the signing host's clock. Use independent capture and archive records to check freshness and select the latest expected checkpoint. An old signed checkpoint can still verify successfully against its original range. Compare the last successful archival time to the hourly target and inspect `pending_count` against a fresh export to measure sequence lag. Pending entries run from the sequence after `anchored_through` through `supplied_through`, inclusive. A zero pending count describes only the supplied export. When a fresh export is unavailable, report lag as unknown and keep the previous anchored sequence visible.
+
+If capture, transfer, signing or archival fails, keep the last accepted checkpoint and report the interruption. Service withdrawals continue to commit and any entries beyond the last accepted boundary are pending. On recovery, take a fresh snapshot, verify extension of the last accepted range, and publish the validated replacement. The hourly target measures operations and depends on the independent scheduler and storage. The existing limits apply to signed verification and signing. If a scope exceeds 1,000 events or 32 MiB, retain its accepted checkpoint and report it beyond the supported range for this tool. Each key file has a 16 KiB limit. Signed checkpoints have a 17 KiB limit to allow for the envelope.
+
+For planned rotation, install the successor public key and fingerprint through the independent channel before switching the signer. Verify both the last old-key checkpoint and the first new-key checkpoint against the same export, using their respective trusted keys. Retain retired public keys for their historical signing periods and retire private keys under operator policy. If a key is suspected compromised, consult the separate archive and mark the affected signing period untrusted until reconciled. A signature authenticates what the signer saw at capture. Independently controlled history protects the previously accepted range.
+
+The version-1 JSON envelope has exactly `version`, `key_id`, `signed_at`, `checkpoint` and `signature`. The nested checkpoint is the four-field capture object above. The signature is 64-byte Ed25519 in unpadded base64url over the UTF-8 bytes of ECMAScript `JSON.stringify` for this array. `signed_at` uses UTC ISO 8601 with three fractional digits and a trailing `Z`. The public key comes from the verifier's trust configuration.
+
+```text
+["lucid-memory-withdrawal-checkpoint", 1, key_id, signed_at, workspace_id, user_id, sequence, event_hash]
+```
 
 ## Health, failures and shutdown
 
