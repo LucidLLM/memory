@@ -23,6 +23,7 @@ Construction validates configuration without making a network call. The factory 
 | --- | --- | --- |
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
+| `getAuditEventHeader(input, options?)` | Explicit `userId`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, occurrence time, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`, `sourceRef` and `evidenceRefs`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
 | `search(input, options?)` | Explicit `userId`, `query`, optional `limit`, `sourceRef`, `createdFrom`, `metadataEquals` and `explain`. | Ordered `items` and an optional `explanation`. |

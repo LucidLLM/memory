@@ -1,4 +1,4 @@
-import type { JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
+import type { AuditEventHeader as WireAuditEventHeader, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
 export type { Json, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
@@ -22,6 +22,11 @@ export type SemanticIndexCoverage = { scannedCount: number; indexedCount: number
 export type FilteredSemanticIndexCoverage = SemanticIndexCoverage & { matchingCount: number };
 export type SearchResult<Mode extends SearchMode = "lexical"> = { items: Memory[]; explanation?: SearchExplanation<Mode> };
 export type UserScope = { userId: string };
+export type AuditEventHeader = {
+  workspaceId: string; userId: string; sequence: string; formatVersion: WireAuditEventHeader["format_version"];
+  operation: WireAuditEventHeader["operation"]; occurredAt: string; principalId: string;
+  previousHash: string; eventHash: string;
+};
 export type MemoryId = UserScope & { id: string };
 export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string; evidenceRefs?: string[] };
 export type ListInput = UserScope & { limit?: number; cursor?: string };
@@ -147,6 +152,10 @@ export type MemoryFilteredSemanticCoverageClient = MemoryEvidenceClient &
 
 export type MemoryEvidenceWithdrawalClient = MemoryFilteredSemanticCoverageClient &
   Required<Pick<MemoryClient, "previewEvidenceWithdrawal" | "applyEvidenceWithdrawal">>;
+
+export type MemoryAuditClient = MemoryEvidenceWithdrawalClient & {
+  getAuditEventHeader(input: UserScope & { sequence: string }, options?: RequestOptions): Promise<AuditEventHeader>;
+};
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {

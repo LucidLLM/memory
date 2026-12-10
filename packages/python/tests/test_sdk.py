@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AsyncMemoryClient, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, MemoryApiError, MemoryClient,
+    AsyncMemoryClient, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -43,6 +43,11 @@ def check_request(request, vector):
 
 
 def check_result(which, result, wire):
+    if which == "get_audit_event_header":
+        assert isinstance(result, AuditEventHeader)
+        expected = {key: value for key, value in wire.items() if key != "future"}
+        expected["occurred_at"] = datetime.fromisoformat(wire["occurred_at"])
+        assert asdict(result) == expected
     if which == "refresh_profile":
         assert asdict(result) == {"attributes": [
             {"key": item["key"], "value": item["value"], "evidence": {
@@ -160,6 +165,35 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_audit_event_header_denies_invalid_sequences_mismatched_evidence_and_missing_permissions():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get_audit_event_header")
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        check_request(request, vector)
+        return incoming
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for sequence in ("0", "01", 1, "9223372036854775808"):
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_header(user_id=_USER, sequence=sequence)
+            assert violation.value.kind == "validation"
+        assert calls == 0
+        for override in ({"user_id": "other"}, {"sequence": "1"}, {"previous_hash": "a"}, {"format_version": 1}):
+            incoming = reply(200, {**vector["response"]["body"], **override})
+            with pytest.raises(MemoryApiError) as mismatch:
+                client.get_audit_event_header(**vector["args"])
+            assert (mismatch.value.kind, mismatch.value.request_id) == ("response", _ID)
+        incoming = reply(403, {"error": {"code": "forbidden", "message": "Denied.", "request_id": _ID}})
+        with pytest.raises(MemoryApiError) as denial:
+            client.get_audit_event_header(**vector["args"])
+        assert (denial.value.kind, denial.value.status, denial.value.code, denial.value.retryable) == (
+            "http", 403, "forbidden", False,
+        )
 
 
 def test_invalid_revision_history_contract():

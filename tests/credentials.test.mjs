@@ -56,6 +56,27 @@ test("overlapping credentials keep independent roles and stable principal identi
   assert.equal(registry.authenticate(nextKey).role, undefined);
 });
 
+test("auditor credentials require one explicit bounded subject and preserve valid rotation snapshots", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(expiry) - 1 });
+  const grant = { role: "auditor", user_id: "Synthetic Subject é" };
+  const registry = createCredentialRegistry([{ ...oldEntry, ...grant, not_after: expiry }, { ...newEntry, ...grant }], cursorSecret);
+  const authorized = { id: oldEntry.principal_id, workspace: oldEntry.workspace_id, role: "auditor", user: grant.user_id };
+  assert.deepEqual(registry.authenticate(oldKey), authorized);
+  assert.deepEqual(registry.authenticate(nextKey), authorized);
+  for (const user_id of [undefined, null, [], ["subject"], "", " subject", "subject\u0085", "é".repeat(129), "\ud800"]) {
+    assert.throws(() => registry.replace([{ ...newEntry, role: "auditor", user_id }]), /Invalid principal configuration\./);
+    assert.deepEqual(registry.authenticate(nextKey), authorized);
+  }
+  for (const role of [undefined, "read", "write", "admin"]) {
+    assert.throws(() => registry.replace([{ ...newEntry, ...grant, role }]), /Invalid principal configuration\./);
+  }
+  assert.throws(() => registry.replace([{ ...newEntry, role: "auditor" }]), /Invalid principal configuration\./);
+  t.mock.timers.tick(1);
+  assert.equal(registry.authenticate(oldKey), undefined);
+  registry.replace([{ ...newEntry, ...grant, user_id: "Other subject" }]);
+  assert.equal(registry.authenticate(nextKey)?.user, "Other subject");
+});
+
 test("credential registry rejects invalid snapshots atomically with a fixed diagnostic", () => {
   const registry = createCredentialRegistry([oldEntry], cursorSecret);
   for (const invalid of [

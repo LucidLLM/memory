@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from .models import (
-    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
+    AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
     ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
     EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
@@ -28,6 +28,11 @@ _KEY = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _PROFILE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
+_AUDIT_SEQUENCE = re.compile(r"[1-9][0-9]{0,18}")
+_AUDIT_FORMAT_2_OPERATIONS = frozenset((
+    "memory.created", "memory.patched", "memory.deleted", "memory.indexed",
+    "consolidation.applied", "consolidation.rejected", "retention.applied",
+))
 _WITHDRAWAL_ACTOR = re.compile(r"[A-Za-z0-9._~:-]{1,128}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
@@ -616,6 +621,30 @@ def preview_consolidation(user_id: str, keep_id: str, remove_id: str) -> Request
 
 def get(user_id: str, id: str) -> RequestSpec[Memory]:
     return RequestSpec("GET", _get_path(user_id, _uuid(id)), 200, _memory)
+
+
+def get_audit_event_header(user_id: str, sequence: str) -> RequestSpec[AuditEventHeader]:
+    user_id = _text(user_id, 256, user=True)
+    _require(isinstance(sequence, str) and bool(_AUDIT_SEQUENCE.fullmatch(sequence))
+             and (len(sequence) < 19 or sequence <= "9223372036854775807"))
+
+    def decode(value: object) -> AuditEventHeader:
+        data = _object(value)
+        format_version, operation = data.get("format_version"), data.get("operation")
+        _require(not isinstance(format_version, bool) and isinstance(format_version, (int, float))
+                 and isinstance(operation, str) and (
+                     (format_version == 1 and operation == "evidence.withdrawn")
+                     or (format_version == 2 and operation in _AUDIT_FORMAT_2_OPERATIONS)
+                 ))
+        assert isinstance(format_version, (int, float)) and isinstance(operation, str)
+        _require(data.get("user_id") == user_id and data.get("sequence") == sequence)
+        previous_hash, event_hash = _review_token(data.get("previous_hash")), _review_token(data.get("event_hash"))
+        return AuditEventHeader(_source_reference(data.get("workspace_id")), user_id, sequence, int(format_version),
+                                operation, _date(data.get("occurred_at")), _source_reference(data.get("principal_id")),
+                                previous_hash, event_hash)
+
+    path = f"/v1/audit/events/{sequence}?" + urlencode({"user_id": user_id})
+    return RequestSpec("GET", path, 200, decode)
 
 
 def previous(user_id: str, id: str) -> RequestSpec[PreviousResult]:

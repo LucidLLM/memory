@@ -55,7 +55,11 @@ for (const operation of operations) {
   }
   (paths[operation.path] ??= {})[operation.method] = {
     operationId: operation.id, security: operation.protected ? [{ bearer: [] }] : [],
-    ...(operation.protected ? { description: `Minimum Memory credential role: ${operation.permission}.` } : {}),
+    ...(operation.protected ? {
+      description: operation.permission === "auditor"
+        ? "Requires the auditor credential role for the requested user scope."
+        : `Minimum Memory credential role: ${operation.permission}.`,
+    } : {}),
     ...(params.length ? { parameters: params } : {}),
     ...(operation.body ? { requestBody: { required: true, content: json(operation.body) } } : {}),
     responses,

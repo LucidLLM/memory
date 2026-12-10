@@ -2,7 +2,7 @@ import {
   schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type Memory, type MemoryAuditClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -54,6 +54,23 @@ function createIdempotencyKey(): string {
   } catch {
     throw new MemoryApiError("validation");
   }
+}
+
+export function auditMethods(send: ReturnType<typeof requester>): Pick<MemoryAuditClient, "getAuditEventHeader"> {
+  return {
+    async getAuditEventHeader(input, options) {
+      fields(input, ["userId", "sequence"]);
+      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      const { sequence } = validate(schemas.AuditSequencePath, { sequence: input.sequence });
+      return send("getAuditEventHeader", { query, sequence, decode(value) {
+        const item = schemas.AuditEventHeader.parse(value);
+        if (item.user_id !== query.user_id || item.sequence !== sequence) throw new MemoryApiError("response");
+        return { workspaceId: item.workspace_id, userId: item.user_id, sequence: item.sequence,
+          formatVersion: item.format_version, operation: item.operation, occurredAt: item.occurred_at,
+          principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
+      } }, options);
+    },
+  };
 }
 
 export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenceWithdrawalClient {

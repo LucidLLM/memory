@@ -9,7 +9,7 @@ import httpx
 
 from . import wire
 from .models import (
-    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
+    AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
     EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -192,6 +192,9 @@ class AsyncMemoryClient:
     async def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
         return await self._request(wire.get, user_id, id, timeout=timeout)
 
+    async def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
+        return await self._request(wire.get_audit_event_header, user_id, sequence, timeout=timeout)
+
     async def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
         return await self._request(wire.previous, user_id, id, timeout=timeout)
 
@@ -344,6 +347,9 @@ class MemoryClient:
 
     def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
         return self._run(self._async.get, user_id=user_id, id=id, timeout=timeout)
+
+    def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
+        return self._run(self._async.get_audit_event_header, user_id=user_id, sequence=sequence, timeout=timeout)
 
     def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
         return self._run(self._async.previous, user_id=user_id, id=id, timeout=timeout)

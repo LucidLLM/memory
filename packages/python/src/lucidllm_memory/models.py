@@ -20,6 +20,19 @@ class Status:
 
 
 @dataclass(frozen=True, slots=True)
+class AuditEventHeader:
+    workspace_id: str
+    user_id: str
+    sequence: str
+    format_version: int
+    operation: str
+    occurred_at: datetime
+    principal_id: str
+    previous_hash: str
+    event_hash: str
+
+
+@dataclass(frozen=True, slots=True)
 class Receipt:
     id: str
     created_at: datetime

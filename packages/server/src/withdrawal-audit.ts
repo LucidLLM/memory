@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { ConsolidationDecisionReceipt, Receipt } from "@lucidllm/memory-contracts";
-import type { PoolClient } from "pg";
+import { schemas, type AuditEventHeader, type ConsolidationDecisionReceipt, type Receipt } from "@lucidllm/memory-contracts";
+import type { Pool, PoolClient } from "pg";
 import type { Scope } from "./storage.js";
 
 export type WithdrawalEffect = [
@@ -24,6 +24,19 @@ type Mutation =
   | [format: 2, operation: "retention.applied", digest: null, effects: RevisionEffect[]];
 
 const genesisHash = "0".repeat(64);
+
+export async function readAuditEventHeader(pool: Pool, scope: Scope, sequence: string): Promise<AuditEventHeader | undefined> {
+  const { rows: [row] } = await pool.query<Omit<AuditEventHeader, "occurred_at"> & { occurred_at: Date }>(`
+    SELECT workspace_id, user_id, sequence::text, format_version, operation, occurred_at,
+      principal_id, previous_hash, event_hash
+    FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 AND sequence = $3::bigint
+  `, [scope.workspace, scope.user, sequence]);
+  if (!row) return undefined;
+  const { workspace_id, user_id, format_version, operation, principal_id, previous_hash, event_hash } = row;
+  return schemas.AuditEventHeader.parse({ workspace_id, user_id, sequence: row.sequence, format_version, operation,
+    occurred_at: row.occurred_at.toISOString(), principal_id, previous_hash, event_hash });
+}
 
 /** Acquire after any evidence scope lock. This lock also covers creates without evidence. */
 async function appendAudit(

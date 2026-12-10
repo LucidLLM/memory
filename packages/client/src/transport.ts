@@ -4,7 +4,7 @@ import { MemoryApiError, type RequestOptions } from "./types.js";
 type Operation = typeof operations[number];
 type OperationId = Operation["id"];
 type Decoder<T> = (body: unknown) => T;
-type Call<T> = { body?: object; query?: object; id?: string; key?: string; decode: Decoder<T> };
+type Call<T> = { body?: object; query?: object; id?: string; sequence?: string; key?: string; decode: Decoder<T> };
 type Transport = {
   base: string;
   fetch?: typeof globalThis.fetch | undefined;
@@ -65,7 +65,9 @@ export function requester(transport: Transport) {
     const timer = setTimeout(() => end("timeout"), timeout);
 
     async function run(): Promise<T> {
-      const path = call.id ? operation.path.replace("{id}", encodeURIComponent(call.id)) : operation.path;
+      let path: string = operation.path;
+      if (call.id) path = path.replace("{id}", encodeURIComponent(call.id));
+      if (call.sequence) path = path.replace("{sequence}", encodeURIComponent(call.sequence));
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(call.query ?? {})) {
         if (value !== undefined) query.set(key, String(value));

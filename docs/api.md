@@ -10,13 +10,14 @@ Use JSON for JSON requests, reject unknown request fields and validate responses
 
 ### Credential roles
 
-File-mode credentials can select a role with the [standalone configuration](operations.md#rotate-bearers-with-a-credential-file). Roles are cumulative. The single-bearer bootstrap and file entries without a role have `admin` access within their own workspace.
+File-mode credentials can select a role with the [standalone configuration](operations.md#rotate-bearers-with-a-credential-file). The `read`, `write` and `admin` memory roles are cumulative. The single-bearer bootstrap and file entries without a role have `admin` access within their own workspace. The separate `auditor` role grants one subject-specific audit operation.
 
 | Role | Operations granted |
 | --- | --- |
 | `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
 | `write` | All reads plus create, patch, delete and semantic indexing |
 | `admin` | All writes plus consolidation decisions, retention apply and evidence withdrawal apply |
+| `auditor` | Read one audit event header for the credential's configured workspace and user |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
 
@@ -26,6 +27,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | --- | --- | --- |
 | `GET /health` | None | `200`, liveness status |
 | `GET /ready` | None | `200`, readiness status |
+| `GET /v1/audit/events/{sequence}` | Required query `user_id` | `200`, scoped audit event header |
 | `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?,evidence_refs?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
 | `GET /v1/memories` | Query `user_id`, optional `limit` and `cursor` | `200`, `{items,next_cursor}`. Cursor is a string or `null`. |
 | `POST /v1/memories/search` | Body `{user_id,query,limit?,source_ref?,created_from?,metadata_equals?,explain?,mode?}` | `200`, `{items}` with `explanation` when requested |
@@ -52,6 +54,12 @@ From schema revision 16, the first successful direct DELETE of a live record com
 Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
 
 A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when supplied at creation or inherited through an approved consolidation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
+
+## Read one audit event header
+
+Use `GET /v1/audit/events/{sequence}?user_id=...` with an `auditor` bearer. `sequence` is a positive canonical decimal string from `1` through `9223372036854775807` without leading zeros. The explicit `user_id` must exactly match the configured subject, including case and Unicode spelling. The bearer determines the workspace. A role or valid subject mismatch returns `403 forbidden` before readiness or database access. Invalid input returns `400 validation_error`. A valid sequence missing in the authorized scope returns `404 not_found`.
+
+The response contains `workspace_id`, `user_id`, `sequence`, `format_version`, `operation`, `occurred_at`, `principal_id`, `previous_hash`, and `event_hash`. The principal is the stable authenticated identity that authorized the original mutation. The header omits memory and query text, metadata, evidence references, actor assertions, approval digests, and revision effects. A header reports the service's ledger view. Use an [independently held checkpoint and full event records](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) to verify integrity and anchoring.
 
 ## Validation and ordering
 
@@ -351,7 +359,7 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | --- | --- | --- |
 | `400` | `validation_error`, `invalid_cursor` | Malformed JSON, malformed inputs or invalid pagination state |
 | `401` | `unauthenticated` | Missing or invalid Memory bearer |
-| `403` | `forbidden` | Authenticated credential lacks the role for the operation |
+| `403` | `forbidden` | Authenticated credential lacks the required role or audit subject authority |
 | `404` | `not_found` | Unknown route or inaccessible record |
 | `409` | `idempotency_conflict` | Previously accepted key with changed input |
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |

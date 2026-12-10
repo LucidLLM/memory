@@ -1,8 +1,12 @@
 import {
-  createMemoryClient, MemoryApiError, type AddOptions, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
+  createMemoryClient, MemoryApiError, type AddOptions, type AuditEventHeader, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
 } from "@lucidllm/memory";
 
 const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "synthetic" });
+export function inspectAuditHeader(userId: string, sequence: string): Promise<AuditEventHeader> {
+  return client.getAuditEventHeader({ userId, sequence });
+}
+
 export async function consume(userId: string, metadata: JsonObject, options: AddOptions): Promise<Page> {
   const receipt = await client.add({ userId, text: "synthetic", metadata }, options);
   const result: Memory = await client.get({ userId, id: receipt.id });

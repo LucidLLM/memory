@@ -1,5 +1,11 @@
 {
   "schemas": [
+    {"name":"audit-maximum-sequence","schema":"AuditSequencePath","input":{"sequence":"9223372036854775807"},"valid":true},
+    {"name":"audit-overflow-sequence","schema":"AuditSequencePath","input":{"sequence":"9223372036854775808"},"valid":false,"runtimeOnly":true},
+    {"name":"audit-leading-zero-sequence","schema":"AuditSequencePath","input":{"sequence":"01"},"valid":false},
+    {"name":"audit-number-sequence","schema":"AuditSequencePath","input":{"sequence":1},"valid":false},
+    {"name":"audit-withdrawal-event-header","schema":"AuditEventHeader","input":{"workspace_id":"fixture-workspace","user_id":"fixture +/青","sequence":"1","format_version":1,"operation":"evidence.withdrawn","occurred_at":"2026-01-02T03:04:05.678Z","principal_id":"fixture-principal","previous_hash":"0000000000000000000000000000000000000000000000000000000000000000","event_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"valid":true},
+    {"name":"audit-invalid-operation-version-pair","schema":"AuditEventHeader","input":{"workspace_id":"fixture-workspace","user_id":"fixture +/青","sequence":"1","format_version":1,"operation":"memory.created","occurred_at":"2026-01-02T03:04:05.678Z","principal_id":"fixture-principal","previous_hash":"0000000000000000000000000000000000000000000000000000000000000000","event_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"valid":false,"runtimeOnly":true},
     {"name":"filtered-coverage-all-selectors","schema":"FilteredSemanticIndexCoverageInput","input":{"user_id":"fixture +/青","source_ref":"Fixture.Source","created_from":"2026-01-02T03:04:05.678Z","metadata_equals":{"key":"Fixture.Class","value":""}},"valid":true},
     {"name":"filtered-coverage-scope-only","schema":"FilteredSemanticIndexCoverageInput","input":{"user_id":"fixture +/青"},"valid":true},
     {"name":"filtered-coverage-untrusted-workspace","schema":"FilteredSemanticIndexCoverageInput","input":{"user_id":"fixture +/青","source_ref":"Fixture.Source","created_from":"2026-01-02T03:04:05.678Z","metadata_equals":{"key":"Fixture.Class","value":""},"workspace_id":"foreign"},"valid":false},

@@ -20,6 +20,7 @@ A downstream app reads service URL and key from its secret configuration, author
 | --- | --- | --- |
 | `health()` | Optional per-call deadline options. | Typed process liveness response. |
 | `ready()` | Optional per-call deadline options. | Typed service readiness response. |
+| `get_audit_event_header(...)` | Keyword-only `user_id`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, UTC `occurred_at`, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref`, `evidence_refs` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
 | `list(...)` | Keyword-only `user_id`, optional `limit` and `cursor`. | `items` and opaque `next_cursor` in a typed page. |
 | `search(...)` | Keyword-only `user_id`, `query`, optional `limit`, `source_ref`, `created_from`, `metadata_equals` and `explain`. | Ordered `items` and an optional `SearchExplanation`. |

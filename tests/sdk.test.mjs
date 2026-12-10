@@ -222,6 +222,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       return response(incoming.status, incoming.body);
     } });
     const methods = {
+      get_audit_event_header: "getAuditEventHeader",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
       apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
       apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory",
@@ -232,6 +233,11 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     const method = methods[vector.call] ?? vector.call;
     const result = await sdk[method](...publicArgs(vector.call, vector.args));
     assert.equal(sent, 1);
+    if (vector.call === "get_audit_event_header") assert.deepEqual(result, {
+      workspaceId: incoming.body.workspace_id, userId: incoming.body.user_id, sequence: incoming.body.sequence,
+      formatVersion: incoming.body.format_version, operation: incoming.body.operation, occurredAt: incoming.body.occurred_at,
+      principalId: incoming.body.principal_id, previousHash: incoming.body.previous_hash, eventHash: incoming.body.event_hash,
+    });
     if (vector.call === "refresh_profile") assert.deepEqual(result, {
       attributes: incoming.body.attributes.map(({ key, value, evidence: { id, revision, source_ref, evidence_refs } }) => ({
         key, value, evidence: { id, revision, ...(source_ref === undefined ? {} : { sourceRef: source_ref }),
@@ -321,6 +327,25 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       assert.equal(Object.hasOwn(record, "revision"), expected.revision !== undefined);
     }
   }
+});
+
+test("audit event header SDK rejects invalid requests, mismatched evidence, and insufficient authority", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "get_audit_event_header");
+  const input = publicArgs(vector.call, vector.args)[0];
+  let calls = 0;
+  let incoming;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => { calls++; return incoming; } });
+  assert.equal(createHostMemoryClient({ basePath: "/memory-host" }).getAuditEventHeader, undefined);
+  for (const sequence of ["0", "01", 1, "9223372036854775808"]) {
+    await assert.rejects(sdk.getAuditEventHeader({ ...input, sequence }), { kind: "validation" });
+  }
+  assert.equal(calls, 0);
+  for (const override of [{ user_id: "another subject" }, { sequence: "1" }, { previous_hash: "a" }, { format_version: 1 }]) {
+    incoming = response(200, { ...vector.response.body, ...override });
+    await assert.rejects(sdk.getAuditEventHeader(input), { kind: "response", requestId: sampleId });
+  }
+  incoming = response(403, { error: { code: "forbidden", message: "Denied.", request_id: sampleId } });
+  await assert.rejects(sdk.getAuditEventHeader(input), { kind: "http", status: 403, code: "forbidden", retryable: false });
 });
 
 test("profile refresh validates field selection and rejects unrequested or misordered results", async () => {

@@ -55,6 +55,22 @@ const evidenceRefs = z.array(sourceReference).max(limits.maxEvidenceRefs)
 const attachedEvidence = evidenceRefs.min(1);
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ precision: 3 });
+const auditSequence = z.string().regex(/^[1-9][0-9]{0,18}(?![\s\S])/)
+  .refine((value) => value.length < 19 || value <= "9223372036854775807")
+  .meta({ description: "Canonical positive decimal string up to 9223372036854775807." });
+const auditHash = z.string().regex(/^[a-f0-9]{64}(?![\s\S])/);
+const auditEventHeader = z.looseObject({
+  workspace_id: sourceReference,
+  user_id: userId,
+  sequence: auditSequence,
+  format_version: z.union([z.literal(1), z.literal(2)]),
+  operation: z.enum(["evidence.withdrawn", "memory.created", "memory.patched", "memory.deleted", "memory.indexed",
+    "consolidation.applied", "consolidation.rejected", "retention.applied"]),
+  occurred_at: timestamp,
+  principal_id: sourceReference,
+  previous_hash: auditHash,
+  event_hash: auditHash,
+}).refine(({ format_version, operation }) => (format_version === 1) === (operation === "evidence.withdrawn"));
 const creationCutoff = timestamp.length(24).refine((value) => !value.startsWith("0000")).meta({
   not: { pattern: "^0000" },
 });
@@ -305,6 +321,8 @@ export const schemas = {
   ListQuery: z.strictObject({ user_id: userId, limit: page.optional(), cursor: cursor.optional() }),
   UserQuery: z.strictObject({ user_id: userId }),
   IdPath: z.strictObject({ id: uuid }),
+  AuditSequencePath: z.strictObject({ sequence: auditSequence }),
+  AuditEventHeader: auditEventHeader,
   IdempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._~-]+$/),
   RequestId: uuid,
   Status: z.looseObject({ status: z.literal("ok") }),
@@ -324,6 +342,8 @@ export const schemas = {
   }),
 } as const;
 
+export type AuditEventHeader = Pick<z.infer<typeof auditEventHeader>, "workspace_id" | "user_id" | "sequence" |
+  "format_version" | "operation" | "occurred_at" | "principal_id" | "previous_hash" | "event_hash">;
 export type RevisionEvidence = Pick<z.infer<typeof revisionEvidence>, "id" | "revision" | "source_ref" | "evidence_refs">;
 export type ConsolidationRecord = RevisionEvidence;
 export type SemanticIndexCoverage = Pick<z.infer<typeof schemas.SemanticIndexCoverage>, "scanned_count" | "indexed_count" | "truncated">;

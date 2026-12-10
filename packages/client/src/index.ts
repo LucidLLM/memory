@@ -1,7 +1,7 @@
 import { contractState } from "@lucidllm/memory-contracts";
-import { memoryMethods } from "./client.js";
+import { auditMethods, memoryMethods } from "./client.js";
 import { requester, safePrefix } from "./transport.js";
-import { MemoryApiError, type MemoryEvidenceWithdrawalClient } from "./types.js";
+import { MemoryApiError, type MemoryAuditClient } from "./types.js";
 
 export const clientState = contractState;
 export { MemoryApiError } from "./types.js";
@@ -9,7 +9,7 @@ export type * from "./types.js";
 
 export type MemoryClientOptions = { baseUrl: string; apiKey: string; fetch?: typeof globalThis.fetch; timeoutMs?: number };
 
-export function createMemoryClient(options: MemoryClientOptions): MemoryEvidenceWithdrawalClient {
+export function createMemoryClient(options: MemoryClientOptions): MemoryAuditClient {
   const { baseUrl, apiKey } = options;
   const raw = typeof baseUrl === "string" && /^https?:\/\/[^/]+(\/.*)?$/.exec(baseUrl);
   if (!raw || /[\\\s?#]/.test(baseUrl) || typeof apiKey !== "string" || !/^[A-Za-z0-9._~-]{1,512}$/.test(apiKey)) {
@@ -26,11 +26,12 @@ export function createMemoryClient(options: MemoryClientOptions): MemoryEvidence
     throw new MemoryApiError("validation");
   }
 
-  return memoryMethods(requester({
+  const send = requester({
     base: url.origin + safePrefix(raw[1] ?? ""), fetch: options.fetch, timeoutMs: options.timeoutMs,
     credentials: "omit",
     headers(operation, headers) {
       if (operation.protected) headers.set("Authorization", `Bearer ${apiKey}`);
     },
-  }));
+  });
+  return { ...memoryMethods(send), ...auditMethods(send) };
 }

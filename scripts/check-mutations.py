@@ -28,7 +28,8 @@ TRANSACTION = Path("packages/server/src/database.ts")
 PYTHON_EXECUTABLE = Path("packages/python/.venv/bin/python").absolute()
 CASE = "test_response_correlation_and_read_retryability"
 PY_CASES = {
-    "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable",
+    "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable", "preview-withdrawal-503",
+    "apply-withdrawal-503", "apply-withdrawal-stale",
     "filtered-coverage-503-unavailable", "add-503-unavailable", "update-503-unavailable",
     "read-500-unavailable", "read-503-other-code", "mismatched-error-id", "invalid-error-id", "invalid-success-id",
 }
@@ -108,6 +109,7 @@ TRANSACTION_MUTANTS = (
 )
 PY_READ_PATHS = ('self.path in (\n'
                  '            _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",\n'
+                 '            _WITHDRAWAL_PATH + "/preview",\n'
                  '        )')
 PY_MUTANTS = (
     Variant("trust-uncorrelated-header", "request_id if _UUID.fullmatch(request_id) else None", "request_id",
@@ -119,7 +121,8 @@ PY_MUTANTS = (
             ("evidence-503-unavailable",)),
     Variant("omit-filtered-coverage-retry", PY_READ_PATHS, PY_READ_PATHS.replace('_ROOT + "/semantic-index/coverage",', ""),
             ("filtered-coverage-503-unavailable",)),
-    Variant("retry-writes", "retryable=read and status", "retryable=status", ("add-503-unavailable", "update-503-unavailable")),
+    Variant("retry-writes", "retryable=read and status", "retryable=status",
+            ("add-503-unavailable", "update-503-unavailable", "apply-withdrawal-503")),
     Variant("ignore-retry-status", 'read and status == 503 and code == "unavailable"',
             'read and code == "unavailable"', ("read-500-unavailable",)),
     Variant("ignore-retry-error-code", 'read and status == 503 and code == "unavailable"',

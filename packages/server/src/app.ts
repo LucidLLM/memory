@@ -8,6 +8,7 @@ import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
 import { databaseOperationAvailability, type ReadinessGate } from "./readiness.js";
 import { MemoryStore } from "./storage.js";
+import { readAuditEventHeader } from "./withdrawal-audit.js";
 
 const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
@@ -42,6 +43,7 @@ const unavailable = () => new HttpError(503, "unavailable");
 const semanticUnavailable = () => new HttpError(503, "semantic_unavailable");
 const unsupported = () => new HttpError(415, "unsupported_media_type");
 const authFailure = () => new HttpError(401, "unauthenticated");
+const forbidden = () => new HttpError(403, "forbidden");
 
 function parse<T>(schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false } }, value: unknown): T {
   const result = schema.safeParse(value);
@@ -181,18 +183,20 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
     next();
   });
 
-  app.use("/v1/memories", (request: Request, response: Response, next: NextFunction) => {
-    response.locals.route = "/v1/memories";
-    try {
-      response.locals.principal = principal(request);
-      next();
-    } catch (error) {
-      next(error);
-    }
-  });
+  for (const prefix of ["/v1/memories", "/v1/audit"]) {
+    app.use(prefix, (request: Request, response: Response, next: NextFunction) => {
+      response.locals.route = prefix;
+      try {
+        response.locals.principal = principal(request);
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
 
   for (const operation of operations) {
-    const path = operation.path.replace("{id}", ":id");
+    const path = operation.path.replace(/\{([a-z]+)\}/g, ":$1");
     app[operation.method](path, (request: Request, response: Response, next: NextFunction) => {
       if (request.method !== operation.method.toUpperCase()) {
         next();
@@ -217,9 +221,14 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         const authenticated = response.locals.principal as AuthenticatedPrincipal | undefined;
         const workspaceValue = authenticated?.workspace;
         const principalId = authenticated?.id;
-        if (operation.protected && authenticated?.role !== undefined &&
-            memoryRoles.indexOf(authenticated.role) < memoryRoles.indexOf(operation.permission)) {
-          throw new HttpError(403, "forbidden");
+        if (operation.protected) {
+          const role = authenticated?.role === undefined ? "admin" : authenticated.role;
+          const required = operation.permission;
+          if (role === "auditor" || required === "auditor") {
+            if (role !== required) throw forbidden();
+          } else if (memoryRoles.indexOf(role) < memoryRoles.indexOf(required)) {
+            throw forbidden();
+          }
         }
         const query = queryValues(request);
         if (!("query" in operation) && Object.keys(query).length) throw badRequest();
@@ -231,6 +240,16 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         }
         const authority = requireAuthority(workspaceValue);
         switch (operation.id) {
+          case "getAuditEventHeader": {
+            const { user_id } = parse(schemas.UserQuery, query);
+            if (user_id !== authenticated?.user) throw forbidden();
+            const { sequence } = parse(schemas.AuditSequencePath, request.params);
+            await requireReady();
+            const event = await readAuditEventHeader(options.pool, { workspace: authority, user: user_id }, sequence);
+            if (!event) throw missing();
+            response.status(200).json(event);
+            return;
+          }
           case "addMemory": {
             const keyValues = headers(request, "idempotency-key");
             if (keyValues.length !== 1) throw badRequest();

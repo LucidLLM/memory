@@ -11,7 +11,7 @@ import pg from "pg";
 import { createMemoryClient } from "@lucidllm/memory";
 import { createHostMemoryClient } from "@lucidllm/memory/browser";
 import { schemas } from "@lucidllm/memory-contracts";
-import { createMemoryApp } from "@lucidllm/memory-server";
+import { createCredentialRegistry, createMemoryApp } from "@lucidllm/memory-server";
 import { verifyChain, verifyReceipt } from "../../scripts/withdrawal-audit.mjs";
 import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
@@ -37,6 +37,59 @@ const reportHistory = (step) => console.log(`E03 verified: ${step}.`);
 const revisionsOf = (base, key, user, id) => request(
   base, `${endpoint}/${id}/history?${new URLSearchParams({ user_id: user })}`, { key },
 );
+
+async function proveAuditorScope({ database, workspace, cursorSecret }) {
+  const bearer = () => randomBytes(24).toString("hex");
+  const subject = "audit-fixture +/青";
+  const otherSubject = "other-audit-fixture";
+  const otherWorkspace = "other-audit-workspace";
+  const memory = { key: bearer(), principal: "fixture-mutation", workspace };
+  const remoteMemory = { key: bearer(), principal: "fixture-other-mutation", workspace: otherWorkspace };
+  const audit = { key: bearer(), principal: "fixture-auditor", workspace, user: subject };
+  const auditRotation = { ...audit, key: bearer() };
+  const remoteAudit = { ...audit, key: bearer(), workspace: otherWorkspace };
+  const entry = ({ key, principal, workspace, user }) => ({
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: principal, workspace_id: workspace,
+    ...(user === undefined ? {} : { role: "auditor", user_id: user }),
+  });
+  const credentialRegistry = createCredentialRegistry([memory, remoteMemory, audit, remoteAudit].map(entry), cursorSecret);
+  const server = createServer(createMemoryApp({ pool: database, cursorSecret, credentialRegistry }));
+  const base = `http://127.0.0.1:${await listen(server)}`;
+  const path = (userId, sequence = "1") => `/v1/audit/events/${sequence}?${new URLSearchParams({ user_id: userId })}`;
+  try {
+    const content = "Synthetic audit boundary content";
+    const receipt = status(await postMemory(base, memory.key, subject, "audit-one", content), 201, "Receipt");
+    status(await postMemory(base, memory.key, otherSubject, "audit-two", content), 201, "Receipt");
+    status(await postMemory(base, remoteMemory.key, subject, "audit-three", content), 201, "Receipt");
+    const read = (credential, selected = subject, sequence) => request(base, path(selected, sequence), { key: credential.key });
+    const home = status(await read(audit), 200, "AuditEventHeader");
+    const remote = status(await read(remoteAudit), 200, "AuditEventHeader");
+    assert.deepEqual(Object.keys(home).sort(), ["event_hash", "format_version", "occurred_at", "operation", "previous_hash",
+      "principal_id", "sequence", "user_id", "workspace_id"]);
+    assert.equal(home.workspace_id, workspace);
+    assert.equal(home.user_id, subject);
+    assert.equal(home.sequence, "1");
+    assert.equal(home.principal_id, memory.principal);
+    assert.equal(home.occurred_at, receipt.created_at);
+    assert.equal(home.operation, "memory.created");
+    assert.equal(remote.workspace_id, otherWorkspace);
+    assert.equal(remote.principal_id, remoteMemory.principal);
+    assert.notEqual(remote.event_hash, home.event_hash);
+    const sdk = createMemoryClient({ baseUrl: base, apiKey: audit.key });
+    assert.equal((await sdk.getAuditEventHeader({ userId: subject, sequence: "1" })).eventHash, home.event_hash);
+    error(await read(audit, otherSubject), 403, "forbidden");
+    error(await read(audit, subject, "2"), 404, "not_found");
+    error(await read(memory), 403, "forbidden");
+    error(await byId(base, audit.key, subject, receipt.id), 403, "forbidden");
+    credentialRegistry.replace([memory, remoteMemory, audit, auditRotation, remoteAudit].map(entry));
+    assert.deepEqual(status(await read(auditRotation), 200, "AuditEventHeader"), home);
+    credentialRegistry.replace([memory, remoteMemory, auditRotation, remoteAudit].map(entry));
+    error(await read(audit), 401, "unauthenticated");
+    assert.deepEqual(status(await read(auditRotation), 200, "AuditEventHeader"), home);
+  } finally {
+    await closeServer(server);
+  }
+}
 
 async function proveBffReceiptRecovery({ service, database, apiKey, workspace }) {
   const owner = "demo-riley";
@@ -1953,6 +2006,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await request(scoped, endpoint + "/search", {
     key: apiKey, method: "POST", body: { user_id: user, query: "synthetic semantic request", mode: "semantic" },
   }), 503, "semantic_unavailable");
+  await proveAuditorScope({ database, workspace, cursorSecret });
   await proveConsolidationDiscovery({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
   await proveConsolidationPreview({ baseUrl: scoped, apiKey, workspaceBKey });
   await proveEvidenceLookup({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
