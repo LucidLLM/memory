@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Receipt } from "@lucidllm/memory-contracts";
+import type { ConsolidationDecisionReceipt, Receipt } from "@lucidllm/memory-contracts";
 import type { PoolClient } from "pg";
 import type { Scope } from "./storage.js";
 
@@ -8,13 +8,18 @@ export type WithdrawalEffect = [
 ];
 
 type PatchEffect = [id: string, previousRevision: string, resultingRevision: string];
+type ConsolidationEffects = [
+  keep: PatchEffect,
+  remove: [id: string, previousRevision: string, resultingRevision: string | null],
+];
 
 type Mutation =
   | [format: 1, operation: "evidence.withdrawn", digest: string, effects: WithdrawalEffect[]]
   | [format: 2, operation: "memory.created", digest: null, effects: [[id: string, revision: string]]]
   | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]]
   | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]]
-  | [format: 2, operation: "memory.indexed", digest: null, effects: [[id: string, revision: string]]];
+  | [format: 2, operation: "memory.indexed", digest: null, effects: [[id: string, revision: string]]]
+  | [format: 2, operation: "consolidation.applied" | "consolidation.rejected", digest: null, effects: ConsolidationEffects];
 
 const genesisHash = "0".repeat(64);
 
@@ -74,4 +79,15 @@ export function appendIndexAudit(
   client: PoolClient, scope: Scope, principalId: string, indexed: { id: string; revision: string }, indexedAt: Date,
 ): Promise<string> {
   return appendAudit(client, scope, principalId, indexedAt.toISOString(), [2, "memory.indexed", null, [[indexed.id, indexed.revision]]]);
+}
+
+export function appendConsolidationAudit(
+  client: PoolClient, scope: Scope, principalId: string, receipt: ConsolidationDecisionReceipt,
+  [keepRevision, removeRevision]: [keep: string, remove: string], occurredAt: Date,
+): Promise<string> {
+  const approved = receipt.decision === "approve";
+  return appendAudit(client, scope, principalId, occurredAt.toISOString(), [
+    2, approved ? "consolidation.applied" : "consolidation.rejected", null,
+    [[receipt.keep_id, keepRevision, receipt.keep_revision], [receipt.remove_id, removeRevision, approved ? null : removeRevision]],
+  ]);
 }

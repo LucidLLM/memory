@@ -392,6 +392,52 @@ test("semantic indexing evidence extends a signed checkpoint without disclosing 
   rejected(verify(next, [forged, laterProjection], trusted.pub, undefined, start));
 });
 
+test("consolidation decisions extend a signed checkpoint with role-ordered revision effects", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const trusted = key("trusted");
+  const anchor = accepted(sign(checkpoint(first), [first], trusted.priv));
+  const rejectedDecision = {
+    format_version: 2, operation: "consolidation.rejected", approval_digest: null,
+    effects: [[thirdId, before, before], [secondId, after, after]],
+  };
+  const approvedDecision = {
+    ...rejectedDecision, operation: "consolidation.applied",
+    effects: [[thirdId, before, after], [secondId, after, null]],
+  };
+  const rejectedEvent = makeEvent(2, first.event_hash, rejectedDecision);
+  const approvedEvent = makeEvent(3, rejectedEvent.event_hash, approvedDecision);
+  const start = [anchor, trusted.pub];
+  const next = accepted(sign(checkpoint(approvedEvent), [rejectedEvent, approvedEvent], trusted.priv, start));
+  assert.equal(accepted(verify(next, [rejectedEvent, approvedEvent], trusted.pub, undefined, start)).anchored_through, "3");
+  assert.equal(accepted(verify(anchor, [first, rejectedEvent, approvedEvent], trusted.pub, receipt)).pending_count, 2);
+  assert.deepEqual(accepted(verify(next, [first, rejectedEvent, approvedEvent], trusted.pub, receipt)).receipt,
+    { sequence: "1", principal_id: "operator.old" });
+
+  for (const invalid of [
+    { format_version: 1 },
+    { approval_digest: first.approval_digest },
+    { effects: [] },
+    { effects: [...approvedDecision.effects, [firstId, before, null]] },
+    { effects: [{ 0: thirdId, 1: before, 2: after }, [secondId, after, null]] },
+    { effects: [[thirdId, before, after], [secondId, after, null, "source"]] },
+    { effects: [[thirdId, before, after], [thirdId, after, null]] },
+    { effects: [[thirdId.toUpperCase(), before, after], [secondId, after, null]] },
+    { effects: [[thirdId, before, after], [secondId.toUpperCase(), after, null]] },
+    { effects: [[thirdId, null, after], [secondId, after, null]] },
+    { effects: [[thirdId, before, after], [secondId, null, null]] },
+    { effects: [[thirdId, before, null], [secondId, after, null]] },
+    { effects: [[thirdId, before, before], [secondId, after, null]] },
+    { effects: [[thirdId, before, after], [secondId, after, "null"]] },
+    { ...rejectedDecision, effects: [[thirdId, before, after], [secondId, after, after]] },
+    { ...rejectedDecision, effects: [[thirdId, before, before], [secondId, after, null]] },
+  ]) {
+    const malformed = makeEvent(3, rejectedEvent.event_hash, { ...approvedDecision, ...invalid });
+    rejected(verify(checkpoint(malformed), [first, rejectedEvent, malformed]));
+  }
+  const forged = makeEvent(3, rejectedEvent.event_hash, { ...approvedDecision, effects: [[thirdId, before, after], [firstId, after, null]] });
+  rejected(verify(next, [rejectedEvent, forged], trusted.pub, undefined, start));
+});
+
 test("signed withdrawal verification rejects tampering, untrusted keys and mode switching", (t) => {
   const { key, sign, verify } = signedFixture(t);
   const trusted = key("trusted");

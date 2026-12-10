@@ -255,6 +255,8 @@ Rejection leaves both memories and their history intact. A decision is terminal 
 
 Retry an ambiguous decision with the identical pair, revisions, scope and decision. Its durable receipt replays after an intervening edit, delete or restart. The service uses the reviewed tuple as the replay key. Sending the opposite decision for that tuple returns `409 consolidation_conflict`. A new decision returns `404 not_found` if either candidate is missing, deleted or outside scope, `409 revision_conflict` if either live revision changed, and `409 consolidation_conflict` if the exact-duplicate comparison fails. Re-review the pair before attempting a decision against newer revisions.
 
+From schema revision 18, the first committed approval or rejection stores a [content-free audit event](operations.md#mutation-audit-coverage) with the decision receipt and any record changes. The event identifies the authenticated principal and both reviewed revisions. A failed ledger write rolls back the decision and record changes. Authorized replay returns the original receipt. Earlier receipts replay without backfilled events.
+
 Decisions and lineage require HTTP v1 with schema revision 8. Older builds omit lineage and return `404 not_found` for the decision route.
 
 An approval clears both input embeddings. Replaying the decision preserves any projection written since the original approval. A receipt's `keep_revision` can become stale if the survivor is edited. Use a guarded [index request](#optional-semantic-search) and reconcile a stale guard against a fresh scoped read. [Semantic recall recovery](operations.md#restore-semantic-recall-after-consolidation).

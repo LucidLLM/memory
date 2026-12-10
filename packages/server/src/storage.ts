@@ -4,7 +4,8 @@ import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecis
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
-import { appendCreateAudit, appendDeleteAudit, appendIndexAudit, appendPatchAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendIndexAudit, appendPatchAudit,
+  appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -237,7 +238,7 @@ export class MemoryStore {
     return { keep, remove, preview: planConsolidation(keep, remove) };
   }
 
-  async decideConsolidation(scope: Scope, input: ConsolidationDecisionInput):
+  async decideConsolidation(scope: Scope, principalId: string, input: ConsolidationDecisionInput):
       Promise<ConsolidationDecisionReceipt | DecisionConflict | undefined> {
     const keepId = input.keep_id.toLowerCase();
     const removeId = input.remove_id.toLowerCase();
@@ -277,12 +278,15 @@ export class MemoryStore {
           throw new Error("The locked consolidation records could not be updated.");
         }
       }
-      const { rows: [receipt] } = await client.query<ConsolidationDecisionReceipt>(`
+      const { rows: [stored] } = await client.query<ConsolidationDecisionReceipt & { occurred_at: Date }>(`
         INSERT INTO lucid_memory.consolidation_decisions
           (workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision, reviewed_remove_revision, decision, keep_revision)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        RETURNING keep_id, remove_id, decision, keep_revision
+        RETURNING keep_id, remove_id, decision, keep_revision, pg_catalog.clock_timestamp() AS occurred_at
       `, [...key, input.decision, revision]);
+      if (!stored) throw new Error("The consolidation decision could not be stored.");
+      const { occurred_at, ...receipt } = stored;
+      await appendConsolidationAudit(client, scope, principalId, receipt, [keepRevision, removeRevision], occurred_at);
       return receipt;
     });
   }

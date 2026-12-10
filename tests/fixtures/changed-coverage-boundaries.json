@@ -124,5 +124,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Upgrade populated schema 16 with an existing semantic projection and historical checkpoint. Equal retries add no event and the checkpoint continues across a newly committed index action.",
     "fault": "Reject invalid format, digest, UUID and effect arrays for indexing events in PostgreSQL. Suppress the projection update or audit insert and verify both writes roll back."
+  },
+  "packages/server/migrations/018_consolidation_audit.sql": {
+    "sha256": "d7cc75a7a6d08d7407ae3cdecfdc9365acda1999145e4f40aabf6c2eb260138a",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Upgrade populated schema 17 and replay original approval and rejection receipts without rewriting audit history. New decisions record both reviewed revision effects once and preserve the original event on replay after restart.",
+    "fault": "Reject invalid consolidation effects in PostgreSQL. Suppress either the decision receipt or audit insert and verify that both memory effects and the receipt roll back."
   }
 }

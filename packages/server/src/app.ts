@@ -333,7 +333,9 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
           case "decideConsolidation": {
             const body = parse(schemas.ConsolidationDecisionInput, await readJson(request, response));
             await requireReady();
-            const result = await store.decideConsolidation({ workspace: authority, user: body.user_id }, body);
+            const result = await store.decideConsolidation(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), body,
+            );
             if (!result) throw missing();
             if (typeof result === "string") throw new HttpError(409, result);
             response.status(200).json(result);

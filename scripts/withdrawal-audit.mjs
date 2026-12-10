@@ -117,11 +117,25 @@ function validPatchEffect(effects) {
   return matches(id, uuid) && matches(previous, uuid) && matches(resulting, uuid) && previous !== resulting;
 }
 
+function validConsolidationEffects(effects, operation) {
+  if (!Array.isArray(effects) || effects.length !== 2 ||
+      !effects.every((effect) => Array.isArray(effect) && effect.length === 3)) return false;
+  const [[keep, reviewedKeep, resultingKeep], [remove, reviewedRemove, resultingRemove]] = effects;
+  if (!matches(keep, uuid) || !matches(remove, uuid) || keep === remove ||
+      !matches(reviewedKeep, uuid) || !matches(reviewedRemove, uuid)) return false;
+  return operation === "consolidation.applied"
+    ? matches(resultingKeep, uuid) && resultingKeep !== reviewedKeep && resultingRemove === null
+    : resultingKeep === reviewedKeep && resultingRemove === reviewedRemove;
+}
+
 function validMutation(format, operation, digest, effects) {
   if (format === 1 && operation === "evidence.withdrawn") return matches(digest, hash) && validEffects(effects);
   if (format !== 2 || digest !== null) return false;
   if (operation === "memory.created" || operation === "memory.deleted" || operation === "memory.indexed") {
     return validSingleRevisionEffect(effects, operation);
+  }
+  if (operation === "consolidation.applied" || operation === "consolidation.rejected") {
+    return validConsolidationEffects(effects, operation);
   }
   return operation === "memory.patched" && validPatchEffect(effects);
 }
