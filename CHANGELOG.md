@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Documented scoped PostgreSQL capture of bounded withdrawal ranges, with snapshot lag reporting and recovery from missed checkpoint publication. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)
 - Documented which mutations have ledger evidence and how their committed actions, retries and no-ops affect audit coverage. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
 - Added offline signing and verification of bounded withdrawal exports from independently held checkpoints, with historical verification across key rotation. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)
 - Added Ed25519 signing and verification for scoped withdrawal checkpoints, with an operator procedure for independent key distribution, rotation and publication outages. [Signed withdrawal checkpoints](docs/operations.md#sign-and-verify-withdrawal-checkpoints)

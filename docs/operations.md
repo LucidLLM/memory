@@ -123,7 +123,7 @@ Use this matrix to determine which schema-13 actions have ledger evidence. The s
 
 For a new audited operation, verify that the service commits the content-free event in the same transaction as the state change and any receipt. Denial, conflict, rollback and requests that leave durable state unchanged add no event. Test concurrent submissions, authorized replay after restart or rotation where the operation supports replay, and scope isolation. Preserve existing receipts without creating retroactive audit history. Preview and profile refresh are reads. An independent checkpoint confirms ledger evidence only through its anchored sequence.
 
-The offline [bounded checkpoint workflow](#continue-from-a-trusted-checkpoint) accepts up to 1,000 events and 32 MiB per export after an independently trusted checkpoint. It preserves existing format-1 checkpoints and receipt proofs. Verify the bounded PostgreSQL capture and catch-up workflow before adding create events to the withdrawal chain.
+The [bounded checkpoint workflow](#continue-from-a-trusted-checkpoint) captures up to 1,000 events and 32 MiB per export from PostgreSQL after an independently trusted checkpoint. It preserves existing format-1 checkpoints and receipt proofs.
 
 #### Verify a withdrawal against an independently held checkpoint
 
@@ -233,7 +233,91 @@ The version-1 JSON envelope has exactly `version`, `key_id`, `signed_at`, `check
 
 Use `--from` on both offline commands to supply the previous independently accepted checkpoint. For a signed start, also supply `--from-public-key` with the historical SPKI key from independent trust configuration. For an unsigned start, retrieve its original four-field checkpoint from independent custody and use `--from` alone. Verify that the archived checkpoint belongs to the expected deployment and scope. Keep archival and publication serialized for that scope.
 
-Prepare a bounded event file containing the same workspace and user, starting at the next sequence after the trusted checkpoint. Use the event fields in the [genesis export](#verify-a-withdrawal-against-an-independently-held-checkpoint), in ascending sequence order. For signing, choose an inclusive end sequence within both the 1,000-event and 32 MiB limits. Read the scoped rows and the end row in one read-only repeatable-read snapshot. Construct the unsigned candidate from the final row's workspace, user, sequence and event hash. An empty or unchanged scope has no range to sign. The genesis capture above selects the full export and needs a separate bounded selection for this workflow.
+Use PostgreSQL 16 with schema 13 and the same authorized scope and connection as the [genesis capture](#verify-a-withdrawal-against-an-independently-held-checkpoint). Run the block below on the capture host from a private working directory. Set `workspace` and `subject` to the approved scope. Copy `sequence` and `event_hash` from the independently accepted checkpoint into `start_sequence` and `start_hash`. For a signed start, those fields are inside `checkpoint`. An independently accepted genesis has sequence `0` and a 64-zero hash.
+
+```sh
+umask 077
+capture_dir=$(mktemp -d "$PWD/withdrawal-capture.XXXXXXXX")
+(
+  cd "${capture_dir:?capture directory required}" || exit 1
+  PGCLIENTENCODING=UTF8 psql -XqAt --set=ON_ERROR_STOP=1 \
+    --set=workspace='audit-workspace' --set=subject='audit-user' \
+    --set=start_sequence=42 --set=start_hash='REPLACE_WITH_ARCHIVED_EVENT_HASH' \
+    --set=batch_limit=1000 <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+WITH start_match AS (
+  SELECT CASE WHEN :'start_sequence'::bigint = 0
+    THEN :'start_hash' = repeat('0', 64)
+    ELSE EXISTS (
+      SELECT 1 FROM lucid_memory.withdrawal_audit_events
+      WHERE workspace_id = :'workspace' AND user_id = :'subject'
+        AND sequence = :'start_sequence'::bigint AND event_hash = :'start_hash'
+    ) END AS matched
+), head AS (
+  SELECT sequence, event_hash
+  FROM lucid_memory.withdrawal_audit_events
+  WHERE workspace_id = :'workspace' AND user_id = :'subject'
+  ORDER BY sequence DESC LIMIT 1
+), batch AS (
+  SELECT sequence, jsonb_build_object(
+    'workspace_id', workspace_id, 'user_id', user_id, 'sequence', sequence::text,
+    'format_version', format_version, 'operation', operation,
+    'occurred_at', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'principal_id', principal_id, 'approval_digest', approval_digest, 'effects', effects,
+    'previous_hash', previous_hash, 'event_hash', event_hash
+  ) AS event
+  FROM lucid_memory.withdrawal_audit_events
+  WHERE workspace_id = :'workspace' AND user_id = :'subject'
+    AND sequence > :'start_sequence'::bigint AND (SELECT matched FROM start_match)
+  ORDER BY sequence ASC
+  LIMIT CASE WHEN :'batch_limit'::integer BETWEEN 1 AND 1000 THEN :'batch_limit'::integer ELSE 0 END
+), payload AS (
+  SELECT coalesce(jsonb_agg(event ORDER BY sequence), '[]'::jsonb) AS events FROM batch
+), capture AS (
+  SELECT events, coalesce(head.sequence, 0) AS observed_sequence,
+    coalesce(head.event_hash, repeat('0', 64)) AS observed_hash,
+    CASE
+      WHEN :'batch_limit'::integer NOT BETWEEN 1 AND 1000 THEN 'invalid_limit'
+      WHEN NOT matched THEN 'start_mismatch'
+      WHEN events = '[]'::jsonb THEN 'unchanged'
+      WHEN octet_length(convert_to(events::text, 'UTF8')) + 1 > 32 * 1024 * 1024 THEN 'too_large'
+      ELSE 'ready'
+    END AS status
+  FROM start_match CROSS JOIN payload LEFT JOIN head ON true
+)
+SELECT status = 'ready' AS write_range,
+  jsonb_build_object(
+    'status', status, 'workspace_id', :'workspace'::text, 'user_id', :'subject'::text,
+    'from_exclusive', (:'start_sequence'::bigint)::text,
+    'observed_through', observed_sequence::text, 'observed_event_hash', observed_hash,
+    'pending_at_capture', CASE WHEN status IN ('ready', 'unchanged', 'too_large')
+      THEN (observed_sequence - :'start_sequence'::bigint)::text END
+  ) AS observation_json,
+  CASE WHEN status = 'ready' THEN jsonb_build_object(
+    'workspace_id', :'workspace'::text, 'user_id', :'subject'::text,
+    'sequence', events -> -1 ->> 'sequence', 'event_hash', events -> -1 ->> 'event_hash'
+  ) ELSE 'null'::jsonb END AS candidate_json,
+  CASE WHEN status = 'ready' THEN events ELSE '[]'::jsonb END AS range_json
+FROM capture
+\gset
+COMMIT;
+\o observation.json
+\qecho :observation_json
+\o
+\if :write_range
+\o candidate.json
+\qecho :candidate_json
+\o range.json
+\qecho :range_json
+\o
+\endif
+SQL
+)
+```
+
+Read `observation.json` in `$capture_dir`. Match its workspace, user and starting sequence to the archive record. Use the batch only after `psql` succeeds, the status is `ready`, and both files are present. `candidate.json` describes the end of `range.json`. `observed_through` is the scoped database head seen in the same snapshot and may be higher. `pending_at_capture` is the decimal-string difference between that head and the previously accepted sequence. After archiving the batch from this capture, subtract its archived end sequence from `observed_through` to measure the remaining lag at that snapshot. Use a fresh capture to measure lag from a checkpoint archived from a later snapshot.
+
+`unchanged` covers a verified start at the observed head, including an empty scope at genesis. Keep the previous checkpoint. `start_mismatch` covers a missing or changed archived boundary, including a database head that regressed behind it. Retain the prior checkpoint and investigate the source and scope. For `too_large`, retry from the same start with a smaller `batch_limit`. If a one-event batch is too large, keep the accepted boundary and investigate that event before advancing. Resume from the same start after resolving the size issue. Use an integer from 1 through 1,000 to resolve `invalid_limit`. If a query or file operation fails or the expected outputs are incomplete, discard that attempt. Report lag as unknown when observation is unavailable.
 
 For a signed previous checkpoint and a new signing key, supply the old public key to both commands and the new public key to the verifier. Use the same `--from` arguments with an unchanged signing key if no rotation occurred. When starting from an independently held unsigned checkpoint, omit `--from-public-key` from both commands and still supply `--public-key` for the signed ending checkpoint.
 
@@ -249,7 +333,9 @@ node scripts/verify-withdrawal-audit.mjs \
   ./new-signed-checkpoint.json /path/to/private/range.json /path/to/private/receipt.json
 ```
 
-The verifier reports `from_exclusive`, `anchored_through` and `supplied_through` as decimal strings. Match both trusted boundaries to the archive record. A receipt can be verified for an anchored event after `from_exclusive` through `anchored_through`. Use the corresponding archived checkpoint pair and export for an earlier receipt. The verifier accepts contiguous rows after the ending checkpoint as pending evidence within the same limits. `pending_count` describes only the rows supplied. The signer requires the candidate to match the final supplied row. If a publication window is missed, resume from the last archived checkpoint and publish successive verified ranges. Retain each range with its starting and ending checkpoints so a receipt remains provable after key rotation or later publication.
+The verifier reports `from_exclusive`, `anchored_through` and `supplied_through` as decimal strings. Match both trusted boundaries to the archive record. A receipt can be verified for an anchored event after `from_exclusive` through `anchored_through`. Use the corresponding archived checkpoint pair and export for an earlier receipt. The verifier accepts contiguous rows after the ending checkpoint as pending evidence within the same limits. `pending_count` describes only the rows supplied. The signer requires the candidate to match the final supplied row and rejects a missing or corrupted link.
+
+After successful offline verification, recheck the independently held start under the scope's publication lock, then archive the range, the start and the signed end. Advance the accepted boundary after archive confirmation. If a publication window is missed, capture again from the last accepted checkpoint. Publish successive verified ranges until caught up, including commits that appeared after the earlier snapshot. Retain each range and its checkpoint pair for historical receipt proofs after catch-up or key rotation.
 
 ## Health, failures and shutdown
 
