@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import type { Pool } from "pg";
-import { limits, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
+import { limits, memoryRoles, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
 import { normalizeEmbedding } from "@lucidllm/memory-core";
 import { staticCredentials, type AuthenticatedPrincipal, type CredentialRegistry, type Principal } from "./credentials.js";
 import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
@@ -19,6 +19,7 @@ const messages: Record<ErrorCode, string> = {
   revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",
+  forbidden: "This credential cannot perform the requested operation.",
   not_found: "The resource was not found.",
   idempotency_conflict: "The idempotency key already identifies a different request.",
   payload_too_large: "The request exceeds the size limit.",
@@ -213,7 +214,12 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
       }
 
       async function respond() {
-        const workspaceValue = (response.locals.principal as AuthenticatedPrincipal | undefined)?.workspace;
+        const authenticated = response.locals.principal as AuthenticatedPrincipal | undefined;
+        const workspaceValue = authenticated?.workspace;
+        if (operation.protected && authenticated?.role !== undefined &&
+            memoryRoles.indexOf(authenticated.role) < memoryRoles.indexOf(operation.permission)) {
+          throw new HttpError(403, "forbidden");
+        }
         const query = queryValues(request);
         if (!("query" in operation) && Object.keys(query).length) throw badRequest();
 

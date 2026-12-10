@@ -2876,11 +2876,13 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   delete fileEnv.MEMORY_WORKSPACE_ID;
   const overlapBearer = randomBytes(32).toString("hex");
   const expiredBearer = randomBytes(32).toString("hex");
+  const readerBearer = randomBytes(32).toString("hex");
   const credential = (key, workspaceId = workspace, principalId = "legacy") => ({
     key_sha256: createHash("sha256").update(key).digest("hex"), workspace_id: workspaceId, principal_id: principalId,
   });
   const oldCredential = credential(replacementBearer);
-  const newCredential = credential(overlapBearer);
+  const newCredential = { ...credential(overlapBearer), role: "write" };
+  const readerCredential = { ...credential(readerBearer), role: "read" };
   const expiredCredential = { ...credential(expiredBearer), not_after: "2000-01-01T00:00:00Z" };
   const otherCredential = credential(workspaceBKey, "fixture-workspace-b", "synthetic-other-host");
   const privateInvalidFile = "{synthetic-private-credential-file-marker";
@@ -2907,7 +2909,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     status(await request(service, "/ready"), 200, "Status");
   }
 
-  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential];
+  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential, readerCredential];
   const stillServing = Promise.all(Array.from({ length: 12 }, () => byId(service, replacementBearer, drainOwner, drainedReceipt.id)));
   void stillServing.catch(() => {});
   await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
@@ -2918,6 +2920,27 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await byId(service, workspaceBKey, drainOwner, drainedReceipt.id), 404, "not_found");
   error(await byId(service, overlapBearer, otherUser, drainedReceipt.id), 404, "not_found");
   error(await listing(service, workspaceBKey, pagingUser, 2, page1.next_cursor), 400, "invalid_cursor");
+  const reader = createMemoryClient({ baseUrl: service, apiKey: readerBearer });
+  const writer = createMemoryClient({ baseUrl: service, apiKey: overlapBearer });
+  const administrator = createMemoryClient({ baseUrl: service, apiKey: replacementBearer });
+  assert.deepEqual(status(await byId(service, readerBearer, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation);
+  error(await byId(service, readerBearer, otherUser, drainedReceipt.id), 404, "not_found");
+  await assert.rejects(reader.add({ userId: drainOwner, text: drainText }, { idempotencyKey: drainKey }),
+    (failure) => failure.code === "forbidden" && failure.status === 403 && !failure.retryable);
+  await assert.rejects(writer.applyEvidenceWithdrawal(withdrawalReplay.approval),
+    (failure) => failure.code === "forbidden" && failure.status === 403);
+  assert.deepEqual(await administrator.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
+  await assertDrainedCreate("Denied replay must preserve the original scoped record and receipt.");
+
+  const demoted = { ...newCredential, role: "read" };
+  const demotedSnapshot = [oldCredential, demoted, expiredCredential, otherCredential, readerCredential];
+  await reloadCredentials(JSON.stringify(demotedSnapshot), "credentials_reloaded");
+  status(await byId(service, overlapBearer, drainOwner, drainedReceipt.id), 200, "Memory");
+  error(await add(service, overlapBearer, drainOwner, drainKey, drainText), 403, "forbidden");
+  await reloadCredentials(JSON.stringify([{ ...newCredential, role: "synthetic-invalid-role" }]), "credentials_reload_failed");
+  error(await add(service, overlapBearer, drainOwner, drainKey, drainText), 403, "forbidden");
+  await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
+  assert.deepEqual(status(await add(service, overlapBearer, drainOwner, drainKey, drainText), 201, "Receipt"), drainedReceipt);
 
   await reloadCredentials(privateInvalidFile, "credentials_reload_failed");
   for (const key of [replacementBearer, overlapBearer]) {
@@ -2940,7 +2963,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const logged = logs.join("");
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));
-  const rotationPrivate = [overlapBearer, expiredBearer, keysFile, privateInvalidFile, otherCredential.principal_id,
+  const rotationPrivate = [overlapBearer, expiredBearer, readerBearer, keysFile, privateInvalidFile, otherCredential.principal_id,
+    "synthetic-invalid-role",
     ...overlapping.map(({ key_sha256 }) => key_sha256)];
   for (const privateValue of [...rotationPrivate, ...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
     connectionString, user, reference, exactRef, variantRef, filterText, ...unicodeUsers, ...unicodeTexts, unicodeKey,

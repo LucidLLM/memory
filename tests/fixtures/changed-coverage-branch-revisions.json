@@ -226,6 +226,63 @@
           ]
         }
       ]
+    },
+    "8e032a7b5ef3637a67466e11922bda4a60618317669225a7a2ba3a71af66f9b6": {
+      "reviews": [
+        {
+          "owners": [
+            194,
+            218,
+            219
+          ],
+          "anchors": {
+            "218": 1,
+            "219": 2,
+            "220": 1,
+            "222": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart."
+          ]
+        },
+        {
+          "owners": [
+            150,
+            186,
+            194,
+            205,
+            207,
+            212,
+            218,
+            219,
+            435,
+            437,
+            438
+          ],
+          "anchors": {
+            "151": 2,
+            "152": 1,
+            "189": 1,
+            "205": 3,
+            "207": 1,
+            "212": 2,
+            "218": 1,
+            "219": 2,
+            "220": 1,
+            "222": 1,
+            "435": 2,
+            "437": 1,
+            "438": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -265,6 +322,68 @@
             "credential registry preserves stable workspace principal across overlap, expiry and removal",
             "credential registry rejects invalid snapshots atomically with a fixed diagnostic",
             "server rejects invalid operator principals before accessing PostgreSQL"
+          ]
+        }
+      ]
+    },
+    "0ab55d7a1f40e87a800807445c8a24afc8ab9e6e65c4aad413b0b2cc7be0bfaa": {
+      "reviews": [
+        {
+          "owners": [
+            32,
+            34,
+            39
+          ],
+          "anchors": {
+            "32": 3,
+            "34": 2,
+            "39": 2
+          },
+          "checks": [
+            "overlapping credentials keep independent roles and stable principal identity",
+            "credential registry rejects invalid snapshots atomically with a fixed diagnostic",
+            "credential registry preserves stable workspace principal across overlap, expiry and removal"
+          ]
+        },
+        {
+          "owners": [
+            22,
+            23,
+            26,
+            27,
+            32,
+            34,
+            39,
+            47,
+            48,
+            58,
+            69,
+            72,
+            76,
+            86
+          ],
+          "anchors": {
+            "22": 2,
+            "23": 3,
+            "26": 2,
+            "27": 3,
+            "32": 3,
+            "34": 2,
+            "39": 2,
+            "48": 2,
+            "58": 3,
+            "69": 3,
+            "72": 3,
+            "73": 3,
+            "76": 3,
+            "77": 2,
+            "78": 3,
+            "86": 3
+          },
+          "checks": [
+            "overlapping credentials keep independent roles and stable principal identity",
+            "credential registry rejects invalid snapshots atomically with a fixed diagnostic",
+            "credential registry preserves stable workspace principal across overlap, expiry and removal"
           ]
         }
       ]

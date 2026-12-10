@@ -42,6 +42,20 @@ test("credential registry preserves stable workspace principal across overlap, e
   assert.equal(registry.authenticate(nextKey), undefined);
 });
 
+test("overlapping credentials keep independent roles and stable principal identity", () => {
+  const registry = createCredentialRegistry([{ ...oldEntry, role: "admin" }, { ...newEntry, role: "read" }], cursorSecret);
+  const admitted = registry.authenticate(oldKey);
+  const replacement = registry.authenticate(nextKey);
+  assert.equal(admitted.id, replacement.id);
+  assert.equal(admitted.workspace, replacement.workspace);
+  assert.equal(admitted.role, "admin");
+  assert.equal(replacement.role, "read");
+  registry.replace([{ ...oldEntry, role: "write" }, newEntry]);
+  assert.equal(admitted.role, "admin");
+  assert.equal(registry.authenticate(oldKey).role, "write");
+  assert.equal(registry.authenticate(nextKey).role, undefined);
+});
+
 test("credential registry rejects invalid snapshots atomically with a fixed diagnostic", () => {
   const registry = createCredentialRegistry([oldEntry], cursorSecret);
   for (const invalid of [
@@ -53,6 +67,8 @@ test("credential registry rejects invalid snapshots atomically with a fixed diag
     [{ ...newEntry, not_after: null }], [{ ...newEntry, not_after: "synthetic private invalid date" }],
     [{ ...newEntry, not_after: "2027-02-29T00:00:00Z" }], [{ ...newEntry, not_after: "2027-13-01T00:00:00Z" }],
     [{ ...newEntry, not_after: "2027-01-01T24:00:00Z" }],
+    [{ ...newEntry, role: "READ" }], [{ ...newEntry, role: null }],
+    [{ ...newEntry, role: ["read"] }], [{ ...newEntry, role: "__proto__" }],
   ]) {
     assert.throws(() => registry.replace(invalid), (failure) =>
       failure.message === "Invalid principal configuration." && !("cause" in failure));

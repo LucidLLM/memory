@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { createMemoryApp } from "@lucidllm/memory-server";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { operations } from "@lucidllm/memory-contracts";
+import { createCredentialRegistry, createMemoryApp } from "@lucidllm/memory-server";
+import { closeServer, error, listen, request } from "./integration/service-fixture.mjs";
 import { handleRequestError, requireAuthority } from "../packages/server/dist/app.js";
 
 test("server rejects invalid operator principals before accessing PostgreSQL", () => {
@@ -42,6 +46,69 @@ test("server requires resolved workspace authority for scoped operations", () =>
       failure.message === "A valid bearer credential is required." && !("cause" in failure),
     "Absent or invalid internal scope must have a fixed authority refusal.");
   }
+});
+
+test("every memory operation enforces its role before parsing inputs or accessing dependencies", async (t) => {
+  const expected = {
+    read: [
+      "listMemories", "searchMemories", "semanticIndexCoverage", "filteredSemanticIndexCoverage",
+      "discoverConsolidationCandidates", "previewConsolidation", "previewRetention", "lookupEvidence",
+      "previewEvidenceWithdrawal", "refreshProfile", "getMemory", "getPreviousMemory", "getMemoryHistory",
+    ],
+    write: ["addMemory", "indexMemory", "patchMemory", "deleteMemory"],
+    admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal"],
+  };
+  const roles = ["read", "write", "admin"];
+  const workspace = "synthetic-workspace";
+  const keyFor = (role) => `synthetic-${role}-${"a".repeat(32)}`;
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const entries = [...roles, "unscoped"].map((role) => ({
+    key_sha256: createHash("sha256").update(keyFor(role)).digest("hex"),
+    principal_id: "synthetic-host",
+    workspace_id: workspace,
+    ...(role === "unscoped" ? {} : { role }),
+  }));
+  const accesses = [];
+  const pool = new Proxy({}, {
+    get(_target, property) {
+      accesses.push(property);
+      throw new Error("This test must never access PostgreSQL.");
+    },
+  });
+  const server = createServer(createMemoryApp({
+    pool, cursorSecret, credentialRegistry: createCredentialRegistry(entries, cursorSecret),
+    accepting() {
+      accesses.push("readiness");
+      return false;
+    },
+  }));
+  const address = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const protectedOperations = operations.filter((operation) => operation.protected);
+  assert.deepEqual(protectedOperations.map(({ id }) => id).sort(), Object.values(expected).flat().sort());
+
+  for (const operation of operations) {
+    const method = operation.method.toUpperCase();
+    const path = operation.path.replace("{id}", "69c05955-a80a-449c-97da-ba08a2c907e8");
+    if (!operation.protected) {
+      assert.ok(!operation.errors.includes(403));
+      error(await request(address, path + "?malformed", { method }), 400, "validation_error");
+      continue;
+    }
+    const minimum = roles.findIndex((role) => expected[role].includes(operation.id));
+    assert.equal(operation.permission, roles[minimum], operation.id);
+    assert.ok(operation.errors.includes(403));
+    error(await request(address, path + "?malformed", { method }), 401, "unauthenticated");
+    for (const [index, role] of [...roles, "unscoped"].entries()) {
+      const response = await request(address, path + "?malformed", { method, key: keyFor(role) });
+      if (index < minimum) {
+        assert.equal(error(response, 403, "forbidden"), "This credential cannot perform the requested operation.");
+      } else {
+        error(response, 400, "validation_error");
+      }
+    }
+  }
+  assert.deepEqual(accesses, []);
 });
 
 test("server maps body dependency failures to exact correlated safe responses", () => {

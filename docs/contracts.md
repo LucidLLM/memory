@@ -33,7 +33,7 @@ The generated files are release artifacts checked into source after generation e
 
 | Area | Minimum coverage |
 | --- | --- |
-| Authentication and scope | Unauthenticated health and readiness. Missing and invalid Bearer credentials on v1. Every valid operation binds caller-derived workspace and explicit user. Same memory ID under another user or workspace produces the documented missing-resource result. |
+| Authentication and scope | Unauthenticated health and readiness. Missing and invalid Bearer credentials return `401`. A credential below the operation's required role returns `403 forbidden` before validation and replay. Every valid operation binds caller-derived workspace and explicit user. Same memory ID under another user or workspace produces the documented missing-resource result. |
 | Mapping and optionality | CamelCase TypeScript properties map to snake_case wire keys. Nested user metadata keys preserve exact case. Unicode text, absent versus null versus empty fields, invalid scalars, extra request keys, and unknown additive response keys have specified outcomes. |
 | Requests | All valid route/method combinations, URL encoding for user and path params, content-type validation, malformed JSON, bounds, and unsupported top-level fields. |
 | Responses | Success and pagination envelopes, empty collection, cursor round-trip and wrong-scope rejection, structured error with `code`, `message`, and `request_id`, matching `x-request-id` header, invalid JSON, invalid response field, and empty delete response. |

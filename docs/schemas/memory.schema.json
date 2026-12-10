@@ -1954,6 +1954,7 @@
                 "validation_error",
                 "invalid_cursor",
                 "unauthenticated",
+                "forbidden",
                 "not_found",
                 "idempotency_conflict",
                 "revision_conflict",

@@ -8,6 +8,18 @@ The Phase 1A service implements this v1 HTTP surface. The [runtime contracts and
 
 Use JSON for JSON requests, reject unknown request fields and validate responses in both SDKs. JSON object output metadata is present even when empty. An ID is a server-assigned UUID. Timestamps use UTC RFC 3339 with three fractional digits and a `Z` suffix. The database stores ordering timestamps at millisecond precision so a cursor can carry the exact value. UUID order breaks ties.
 
+### Credential roles
+
+File-mode credentials can select a role with the [standalone configuration](operations.md#rotate-bearers-with-a-credential-file). Roles are cumulative. The single-bearer bootstrap and file entries without a role have `admin` access within their own workspace.
+
+| Role | Operations granted |
+| --- | --- |
+| `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
+| `write` | All reads plus create, patch, delete and semantic indexing |
+| `admin` | All writes plus consolidation decisions, retention apply and evidence withdrawal apply |
+
+For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
+
 ## Routes
 
 | Method and path | Query or request body | Success |
@@ -323,6 +335,7 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | --- | --- | --- |
 | `400` | `validation_error`, `invalid_cursor` | Malformed JSON, malformed inputs or invalid pagination state |
 | `401` | `unauthenticated` | Missing or invalid Memory bearer |
+| `403` | `forbidden` | Authenticated credential lacks the role for the operation |
 | `404` | `not_found` | Unknown route or inaccessible record |
 | `409` | `idempotency_conflict` | Previously accepted key with changed input |
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |

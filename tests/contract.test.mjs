@@ -26,6 +26,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     const route = api.paths[op.path][op.method];
     assert.equal(route.operationId, op.id);
     assert.deepEqual(route.security, op.protected ? [{ bearer: [] }] : []);
+    assert.equal(route.description, op.protected ? `Minimum Memory credential role: ${op.permission}.` : undefined);
     assert.ok(route.responses[op.success].headers["X-Request-Id"]);
     assert.equal(Boolean(route.responses[op.success].content), Boolean(op.response));
     assert.deepEqual(Object.keys(route.responses).map(Number).sort(), [op.success, ...op.errors].sort());

@@ -545,7 +545,8 @@ test("safe error categories preserve bounded correlation without messages or inj
       attempts += 1;
       return response(vector.status, vector.body, vector.request_id, vector.content_type, vector.raw);
     } });
-    await assert.rejects(sdk.health(), (error) =>
+    const call = vector.code === "forbidden" ? sdk.add({ userId: user, text: "Synthetic denied add" }) : sdk.health();
+    await assert.rejects(call, (error) =>
       error instanceof MemoryApiError && error.kind === vector.kind && error.code === vector.code &&
       error.status === vector.status && error.requestId === (vector.request_id ?? fixture.request_id) &&
       error.retryable === Boolean(vector.retryable) && !String(error).includes("Synthetic"));

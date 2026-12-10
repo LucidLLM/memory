@@ -415,7 +415,10 @@ def test_safe_error_envelopes(vector):
                      media=vector.get("content_type", "application/json"), raw=vector.get("raw"))
     with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(MemoryApiError) as caught:
-            client.health()
+            if vector.get("code") == "forbidden":
+                client.add(user_id=_USER, text="Synthetic denied add")
+            else:
+                client.health()
     fault = caught.value
     assert fault.kind == vector["kind"]
     assert fault.status == vector["status"]

@@ -173,7 +173,7 @@ To rotate the cursor-signing secret separately, update `MEMORY_CURSOR_SECRET` an
 
 For a direct standalone Linux process, set `MEMORY_API_KEYS_FILE` to the absolute path of a private UTF-8 JSON file on local storage. Unset `MEMORY_API_KEY` when switching modes. File mode takes workspace IDs from the file and uses the same `MEMORY_CURSOR_SECRET` as the single-bearer mode. Switching modes takes one restart. The supplied Compose setup uses the single-bearer procedure above.
 
-The file contains an array of up to 128 entries within 64 KiB. Each entry has `key_sha256`, `principal_id`, and `workspace_id`, with optional `not_after`. Replace the illustrative digest in this example during provisioning.
+The file contains an array of up to 128 entries within 64 KiB. Each entry has `key_sha256`, `principal_id`, and `workspace_id`, with optional `role` and `not_after`. Replace the illustrative digest in this example during provisioning.
 
 ```json
 [
@@ -181,18 +181,20 @@ The file contains an array of up to 128 entries within 64 KiB. Each entry has `k
     "key_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
     "principal_id": "support-backend",
     "workspace_id": "example-office",
+    "role": "write",
     "not_after": "2027-06-01T12:00:00Z"
   }
 ]
 ```
 
 - Generate a high-entropy bearer from a cryptographically secure source. Use 32 to 512 ASCII letters, digits, or `._~-`. Supply the lowercase, 64-character SHA-256 hex digest of the exact bearer bytes. The digest cannot establish how much entropy the bearer has. Keep the raw bearer in the trusted callers' private configuration and keep the digest file under operator-only write control with restricted read access.
-- Use 1 to 128 ASCII letters, digits, or `._~-` for each identifier. Keep the same workspace and principal IDs across rotation for the same trusted application, including `legacy` as the principal ID when continuing the identity of an existing single-bearer configuration. Every accepted credential has full authority within its configured workspace. The trusted host supplies the authorized `user_id` for each end user.
+- Use 1 to 128 ASCII letters, digits, or `._~-` for each identifier. Keep the same workspace and principal IDs across rotation for the same trusted application, including `legacy` as the principal ID when continuing the identity of an existing single-bearer configuration. The trusted host supplies the authorized `user_id` for each end user.
+- Set `role` to `read`, `write`, or `admin` according to the [operation permissions](api.md#credential-roles). Omitting the field preserves full workspace authority for existing credential files. Legacy single-bearer deployments also have full workspace authority. An invalid role rejects the entire snapshot.
 - Use `YYYY-MM-DDTHH:MM:SSZ` or a UTC timestamp with one to three fractional second digits for `not_after`. New requests authenticated at or after that instant return `401 unauthenticated`. Duplicate digests, extra entry fields, and a digest equal to the cursor secret's digest are invalid. An empty array revokes every credential in the file.
 
 Write a complete replacement to a private temporary file in the same directory, then atomically rename it over the configured path. Once the service is listening, send `SIGHUP` to the running service process via its supervisor or `kill -HUP "$memory_pid"`. Wait for `credentials_reloaded` on that process before depending on the new snapshot. An invalid snapshot at startup prevents startup. An invalid live snapshot produces `credentials_reload_failed` and the last valid snapshot continues to serve. These events omit the path, identifiers, digests, and bearer values.
 
-Add the replacement alongside its predecessor with the same principal and workspace before moving callers. Verify an authorized scoped read, a prior list continuation, and a replay of an existing synthetic create with the replacement bearer. Move callers, remove the retired entry, and reload again. Requests authenticated after that reload receive `401 unauthenticated` with the retired credential. In-flight requests retain the authority established at authentication. Repeat verification and retirement on each process serving traffic. Keep the workspace, database, and cursor secret stable so existing receipts and continuations still resolve.
+Add the replacement alongside its predecessor with the same principal and workspace before moving callers. Use the same role when callers need uninterrupted access to the same operations. Verify an authorized scoped read and a prior list continuation. For a replacement with write access, replay an existing synthetic create and compare the receipts. Confirm that a restricted key receives `403 forbidden` on an operation above its role. Move callers, remove the retired entry, and reload again. Requests authenticated after that reload receive `401 unauthenticated` with the retired credential. In-flight requests retain the authority established at authentication. Repeat verification and retirement on each process serving traffic. Keep the workspace, database, and cursor secret stable so existing receipts and continuations still resolve.
 
 ## Backups, restores and retention
 

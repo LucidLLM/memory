@@ -156,6 +156,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: write.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -215,6 +216,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -330,6 +349,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "parameters": [
           {
             "name": "user_id",
@@ -419,6 +439,24 @@
               }
             }
           },
+          "403": {
+            "description": "The credential lacks permission for this operation",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "headers": {
@@ -466,6 +504,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -515,6 +554,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -632,6 +689,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: write.",
         "parameters": [
           {
             "name": "id",
@@ -693,6 +751,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -828,6 +904,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "parameters": [
           {
             "name": "user_id",
@@ -896,6 +973,24 @@
               }
             }
           },
+          "403": {
+            "description": "The credential lacks permission for this operation",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "headers": {
@@ -941,6 +1036,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -990,6 +1086,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -1089,6 +1203,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "parameters": [
           {
             "name": "user_id",
@@ -1157,6 +1272,24 @@
               }
             }
           },
+          "403": {
+            "description": "The credential lacks permission for this operation",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "headers": {
@@ -1204,6 +1337,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1253,6 +1387,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -1388,6 +1540,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: admin.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1437,6 +1590,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -1572,6 +1743,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: admin.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1621,6 +1793,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -1756,6 +1946,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1805,6 +1996,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -1904,6 +2113,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1953,6 +2163,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2052,6 +2280,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2101,6 +2330,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2218,6 +2465,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: admin.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2267,6 +2515,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2384,6 +2650,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2433,6 +2700,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2532,6 +2817,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "parameters": [
           {
             "name": "id",
@@ -2594,6 +2880,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2673,6 +2977,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: write.",
         "parameters": [
           {
             "name": "id",
@@ -2745,6 +3050,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2878,6 +3201,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: write.",
         "parameters": [
           {
             "name": "id",
@@ -2933,6 +3257,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -3014,6 +3356,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "parameters": [
           {
             "name": "id",
@@ -3076,6 +3419,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -3157,6 +3518,7 @@
             "bearer": []
           }
         ],
+        "description": "Minimum Memory credential role: read.",
         "parameters": [
           {
             "name": "id",
@@ -3219,6 +3581,24 @@
           },
           "401": {
             "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -5246,6 +5626,7 @@
                   "validation_error",
                   "invalid_cursor",
                   "unauthenticated",
+                  "forbidden",
                   "not_found",
                   "idempotency_conflict",
                   "revision_conflict",

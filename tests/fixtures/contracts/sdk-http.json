@@ -1030,6 +1030,19 @@
       "code": "unauthenticated"
     },
     {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "This credential cannot perform the requested operation.",
+          "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf"
+        }
+      },
+      "kind": "http",
+      "code": "forbidden",
+      "retryable": false
+    },
+    {
       "status": 404,
       "body": {
         "error": {
