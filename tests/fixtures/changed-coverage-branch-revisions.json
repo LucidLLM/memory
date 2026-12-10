@@ -2297,6 +2297,40 @@
           ]
         }
       ]
+    },
+    "b866d46bf9d95d91880c6a96e81646a7518672b9dd743867a19bb01737a969f8": {
+      "reviews": [
+        {
+          "owners": [
+            49,
+            69,
+            70,
+            83,
+            124,
+            125
+          ],
+          "anchors": {
+            "49": 2,
+            "69": 2,
+            "70": 2,
+            "83": 2,
+            "124": 2,
+            "125": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
+          ]
+        }
+      ]
     }
   },
   "services/memory/src/cli.ts": {

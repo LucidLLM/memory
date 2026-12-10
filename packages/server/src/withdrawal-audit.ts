@@ -25,13 +25,27 @@ type Mutation =
 
 const genesisHash = "0".repeat(64);
 
+class AuditParameters {
+  readonly values: (string | number | null)[] = [];
+
+  bind(value: string | number | null): string {
+    this.values.push(value);
+    return `$${this.values.length}`;
+  }
+
+  scopePredicate(scope: Scope, prefix: "" | "event."): string {
+    return `${prefix}workspace_id = ${this.bind(scope.workspace)} AND ${prefix}user_id = ${this.bind(scope.user)}`;
+  }
+}
+
 export async function readAuditEventHeader(pool: Pool, scope: Scope, sequence: string): Promise<AuditEventHeader | undefined> {
+  const parameters = new AuditParameters();
   const { rows: [row] } = await pool.query<Omit<AuditEventHeader, "occurred_at"> & { occurred_at: Date }>(`
     SELECT workspace_id, user_id, sequence::text, format_version, operation, occurred_at,
       principal_id, previous_hash, event_hash
     FROM lucid_memory.withdrawal_audit_events
-    WHERE workspace_id = $1 AND user_id = $2 AND sequence = $3::bigint
-  `, [scope.workspace, scope.user, sequence]);
+    WHERE ${parameters.scopePredicate(scope, "")} AND sequence = ${parameters.bind(sequence)}::bigint
+  `, parameters.values);
   if (!row) return undefined;
   const { workspace_id, user_id, format_version, operation, principal_id, previous_hash, event_hash } = row;
   return schemas.AuditEventHeader.parse({ workspace_id, user_id, sequence: row.sequence, format_version, operation,
@@ -47,20 +61,25 @@ async function appendAudit(
   // PostgreSQL's two-key lock space is separate from the single-key evidence lock space.
   await client.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1), pg_catalog.hashtext($2))",
     [workspace, user]);
+  const headParameters = new AuditParameters();
   const { rows: [previous] } = await client.query<{ sequence: string; event_hash: string }>(`
     SELECT event.sequence::text, event.event_hash FROM lucid_memory.withdrawal_audit_events AS event
-    WHERE event.workspace_id = $1 AND event.user_id = $2 ORDER BY event.sequence DESC LIMIT 1
-  `, [workspace, user]);
+    WHERE ${headParameters.scopePredicate({ workspace, user }, "event.")} ORDER BY event.sequence DESC LIMIT 1
+  `, headParameters.values);
   const sequence = (BigInt(previous?.sequence ?? "0") + 1n).toString();
   const previousHash = previous?.event_hash ?? genesisHash;
   const eventHash = createHash("sha256").update(JSON.stringify([
     "lucid-memory-audit", formatVersion, operation, workspace, user, sequence, previousHash, occurredAt, principalId, approvalDigest, effects,
   ])).digest("hex");
+  const insertParameters = new AuditParameters();
   const inserted = await client.query(`
     INSERT INTO lucid_memory.withdrawal_audit_events
       (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id, approval_digest, effects, previous_hash, event_hash)
-    VALUES ($1, $2, $3::bigint, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
-  `, [workspace, user, sequence, formatVersion, operation, occurredAt, principalId, approvalDigest, JSON.stringify(effects), previousHash, eventHash]);
+    VALUES (${insertParameters.bind(workspace)}, ${insertParameters.bind(user)}, ${insertParameters.bind(sequence)}::bigint,
+      ${insertParameters.bind(formatVersion)}, ${insertParameters.bind(operation)}, ${insertParameters.bind(occurredAt)},
+      ${insertParameters.bind(principalId)}, ${insertParameters.bind(approvalDigest)}, ${insertParameters.bind(JSON.stringify(effects))}::jsonb,
+      ${insertParameters.bind(previousHash)}, ${insertParameters.bind(eventHash)})
+  `, insertParameters.values);
   if (inserted.rowCount !== 1) throw new Error("The audit event could not be stored.");
   return sequence;
 }

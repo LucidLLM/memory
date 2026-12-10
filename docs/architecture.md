@@ -50,6 +50,8 @@ Use a dedicated Memory database. Use a small explicit namespace and a migrations
 
 Every operation accepts resolved scope and uses it in SQL. By-ID reads, updates and deletes use workspace, user and record ID in their predicate. Use parameterized SQL. Use new data-access paths with scoped access where they enter. Redaction and backup retention are separate lifecycle concerns.
 
+Audit ledger header and chain-head reads share a workspace and user predicate. Each of those reads and the event insert allocates placeholders alongside its bound values. The ledger keeps sequence values as decimal strings through the PostgreSQL `bigint` boundary to preserve exact ordering.
+
 The add path serializes competing transactions on the unique receipt key. A single transaction creates the canonical memory and result. A rollback leaves neither accepted receipt nor memory. After commit, a retry on the same canonical request returns the stored receipt. Use database arbitration and test two actual database connections under contention. Enforce a deterministic lock order when a later feature acquires more than one lock.
 
 Delete is an atomic scoped state transition. It removes text and metadata from the live system and preserves a bounded tombstone design. Physical remnants in indexes, MVCC, WAL and backups are operational retention matters. A receipt fingerprint and identifiers remain potentially sensitive. Retain receipts and tombstones for the Phase 1 database lifetime. Document a compatibility and retention policy before any future automated purge.
