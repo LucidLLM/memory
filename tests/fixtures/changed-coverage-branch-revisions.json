@@ -165,6 +165,109 @@
           ]
         }
       ]
+    },
+    "f1fe8519d6b08ae1c39c66744831d12f9b7c2733fd2adcde0af2ee134771cc9d": {
+      "reviews": [
+        {
+          "owners": [
+            149,
+            185,
+            193,
+            216
+          ],
+          "anchors": {
+            "150": 1,
+            "151": 1,
+            "188": 1,
+            "193": 1,
+            "216": 1
+          },
+          "checks": [
+            "server requires resolved workspace authority for scoped operations",
+            "credential registry preserves stable workspace principal across overlap, expiry and removal",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart."
+          ]
+        },
+        {
+          "owners": [
+            149,
+            185,
+            193,
+            204,
+            206,
+            211,
+            216,
+            429,
+            431,
+            432
+          ],
+          "anchors": {
+            "150": 1,
+            "151": 1,
+            "188": 1,
+            "193": 1,
+            "204": 3,
+            "206": 1,
+            "208": 1,
+            "210": 1,
+            "211": 2,
+            "216": 1,
+            "429": 2,
+            "431": 1,
+            "432": 1
+          },
+          "checks": [
+            "server requires resolved workspace authority for scoped operations",
+            "credential registry preserves stable workspace principal across overlap, expiry and removal",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart.",
+            "monitored HTTP readiness and memory requests are SQL-free gates and invalidate on storage failure"
+          ]
+        }
+      ]
+    }
+  },
+  "packages/server/src/credentials.ts": {
+    "e800436a112c7b5715086d5ac636d30ee2d75f2f7cf1511305c78e51de316909": {
+      "reviews": [
+        {
+          "owners": [
+            21,
+            22,
+            25,
+            26,
+            38,
+            39,
+            49,
+            60,
+            63,
+            67,
+            77
+          ],
+          "anchors": {
+            "21": 2,
+            "22": 3,
+            "25": 2,
+            "26": 3,
+            "38": 1,
+            "39": 2,
+            "49": 3,
+            "60": 3,
+            "63": 3,
+            "64": 3,
+            "67": 3,
+            "68": 2,
+            "69": 3,
+            "77": 3
+          },
+          "checks": [
+            "credential registry preserves stable workspace principal across overlap, expiry and removal",
+            "credential registry rejects invalid snapshots atomically with a fixed diagnostic",
+            "server rejects invalid operator principals before accessing PostgreSQL"
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/database.ts": {
@@ -323,6 +426,102 @@
           "checks": [
             "compiled service and migration commands use a real isolated PostgreSQL 16 database",
             "Standalone startup drain verified: liveness stayed available while initial validation held admission closed, then one signal drained the probe."
+          ]
+        }
+      ]
+    },
+    "00b8f21fae65e3cc36e19fc238a9012e396fd0d0a5e1fbbd9dac4c5cd581d901": {
+      "reviews": [
+        {
+          "owners": [
+            23,
+            102,
+            104,
+            105,
+            108
+          ],
+          "anchors": {
+            "28": 1,
+            "103": 1,
+            "108": 1,
+            "113": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart.",
+            "Credential file shutdown verified: SIGHUP left the draining snapshot alone."
+          ]
+        },
+        {
+          "owners": [
+            23,
+            102,
+            104,
+            105,
+            108,
+            115
+          ],
+          "anchors": {
+            "28": 1,
+            "103": 1,
+            "108": 1,
+            "113": 1,
+            "117": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart.",
+            "Credential file shutdown verified: SIGHUP left the draining snapshot alone.",
+            "Standalone startup drain verified: liveness stayed available while initial validation held admission closed, then one signal drained the probe."
+          ]
+        }
+      ]
+    }
+  },
+  "services/memory/src/config.ts": {
+    "7df763eba59392181206a45bacbd155fd8c47cb4b091b9b02b492b5aa826474c": {
+      "reviews": [
+        {
+          "owners": [
+            21,
+            23,
+            26,
+            28,
+            31,
+            39,
+            41,
+            44,
+            70,
+            73,
+            76,
+            77,
+            78,
+            81,
+            82
+          ],
+          "anchors": {
+            "23": 2,
+            "26": 1,
+            "28": 3,
+            "30": 1,
+            "31": 2,
+            "33": 1,
+            "41": 3,
+            "44": 1,
+            "70": 3,
+            "72": 2,
+            "73": 4,
+            "76": 1,
+            "77": 2,
+            "78": 1,
+            "80": 2,
+            "81": 4,
+            "82": 2
+          },
+          "checks": [
+            "standalone configuration is explicit, bounded and import-safe",
+            "standalone credential file mode is exclusive, bounded and redacts parse and I/O failures",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
           ]
         }
       ]

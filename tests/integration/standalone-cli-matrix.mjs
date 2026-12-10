@@ -19,7 +19,7 @@ async function observe(result, milliseconds, description) {
   }
 }
 
-async function proveStartupDrain(database, environment, service) {
+export async function proveStartupDrain(database, environment, service) {
   const lock = await database.connect();
   let child;
   let closed;
@@ -45,6 +45,12 @@ async function proveStartupDrain(database, environment, service) {
     assert.equal(child.kill("SIGTERM"), true);
     await until(() => output.includes('"event":"service_stopping"'), "shutdown to close admission while validation is held", 1_500);
     assert.equal(child.exitCode, null, "The host must drain the active probe before exiting.");
+    if (environment.MEMORY_API_KEYS_FILE) {
+      assert.equal(child.kill("SIGHUP"), true);
+      await pause(125);
+      assert.ok(!output.includes('"event":"credentials_reload'), "A draining service must ignore reload signals.");
+      console.log("Credential file shutdown verified: SIGHUP left the draining snapshot alone.");
+    }
     await lock.query("ROLLBACK");
     assert.deepEqual(await observe(closed, 7_500, "The service must exit after the held startup probe drains."), [0, null]);
     assert.ok(output.includes('"event":"service_stopped"'));

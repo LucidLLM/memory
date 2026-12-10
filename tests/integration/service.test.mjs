@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, request as socketRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
@@ -18,7 +20,7 @@ import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
 import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
 import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
-import { proveStandaloneCliMatrix } from "./standalone-cli-matrix.mjs";
+import { proveStandaloneCliMatrix, proveStartupDrain } from "./standalone-cli-matrix.mjs";
 import { unicodeCases } from "../fixtures/contracts/unicode-cases.mjs";
 
 import {
@@ -2865,11 +2867,82 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await assertDrainedCreate("Bearer rotation and replay must keep one linked record and receipt.");
   const continued = status(await listing(service, replacementBearer, pagingUser, 2, page1.next_cursor), 200, "ListResult");
   assert.ok(isDeepStrictEqual(continued, originalPage), "Bearer rotation keeps the exact old cursor continuation.");
+  const credentialsDirectory = await mkdtemp(join(tmpdir(), "memory-rotation-fixture-"));
+  t.after(() => rm(credentialsDirectory, { recursive: true, force: true }));
+  const keysFile = join(credentialsDirectory, "credentials.json");
+  const pendingKeysFile = join(credentialsDirectory, "credentials.next.json");
+  const fileEnv = { ...adminEnv, MEMORY_API_KEYS_FILE: keysFile };
+  delete fileEnv.MEMORY_API_KEY;
+  delete fileEnv.MEMORY_WORKSPACE_ID;
+  const overlapBearer = randomBytes(32).toString("hex");
+  const expiredBearer = randomBytes(32).toString("hex");
+  const credential = (key, workspaceId = workspace, principalId = "legacy") => ({
+    key_sha256: createHash("sha256").update(key).digest("hex"), workspace_id: workspaceId, principal_id: principalId,
+  });
+  const oldCredential = credential(replacementBearer);
+  const newCredential = credential(overlapBearer);
+  const expiredCredential = { ...credential(expiredBearer), not_after: "2000-01-01T00:00:00Z" };
+  const otherCredential = credential(workspaceBKey, "fixture-workspace-b", "synthetic-other-host");
+  const privateInvalidFile = "{synthetic-private-credential-file-marker";
+  async function installCredentials(contents) {
+    await writeFile(pendingKeysFile, contents, { mode: 0o600 });
+    await rename(pendingKeysFile, keysFile);
+  }
+  await installCredentials(privateInvalidFile);
+  await runCommand("start", 1, "Set MEMORY_API_KEYS_FILE to an absolute path to a valid credential file.", fileEnv);
+  await installCredentials(JSON.stringify([oldCredential, expiredCredential, otherCredential]));
+  await restartWith(fileEnv);
+  error(await byId(service, expiredBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
+  error(await byId(service, overlapBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
+  assert.ok(isDeepStrictEqual(status(await byId(service, replacementBearer, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation));
+
+  async function reloadCredentials(contents, event) {
+    const marker = `"event":"${event}"`;
+    const seen = () => logs.join("").split(marker).length;
+    const previousCount = seen();
+    await installCredentials(contents);
+    assert.equal(child.kill("SIGHUP"), true);
+    await until(() => seen() > previousCount, "expected safe credential reload result");
+    assert.equal(child.exitCode, null);
+    status(await request(service, "/ready"), 200, "Status");
+  }
+
+  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential];
+  const stillServing = Promise.all(Array.from({ length: 12 }, () => byId(service, replacementBearer, drainOwner, drainedReceipt.id)));
+  void stillServing.catch(() => {});
+  await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
+  assert.ok((await stillServing).every((result) => result.status === 200));
+  const overlappingReceipts = await Promise.all([replacementBearer, overlapBearer].map((key) =>
+    add(service, key, drainOwner, drainKey, drainText)));
+  assert.ok(overlappingReceipts.every((result) => isDeepStrictEqual(status(result, 201, "Receipt"), drainedReceipt)));
+  error(await byId(service, workspaceBKey, drainOwner, drainedReceipt.id), 404, "not_found");
+  error(await byId(service, overlapBearer, otherUser, drainedReceipt.id), 404, "not_found");
+  error(await listing(service, workspaceBKey, pagingUser, 2, page1.next_cursor), 400, "invalid_cursor");
+
+  await reloadCredentials(privateInvalidFile, "credentials_reload_failed");
+  for (const key of [replacementBearer, overlapBearer]) {
+    assert.ok(isDeepStrictEqual(status(await byId(service, key, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation));
+  }
+  await reloadCredentials(JSON.stringify(overlapping.slice(1)), "credentials_reloaded");
+  error(await byId(service, replacementBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
+  error(await add(service, replacementBearer, drainOwner, drainKey, drainText), 401, "unauthenticated");
+  assert.ok(isDeepStrictEqual(status(await listing(service, overlapBearer, pagingUser, 2, page1.next_cursor), 200, "ListResult"),
+    originalPage));
+  const retiredPid = child.pid;
+  await restartWith(fileEnv);
+  assert.notEqual(child.pid, retiredPid, "Persisted replacement is usable on a fresh start.");
+  assert.ok(isDeepStrictEqual(status(await add(service, overlapBearer, drainOwner, drainKey, drainText), 201, "Receipt"), drainedReceipt));
+  await assertDrainedCreate("File rotation, restart and replay must keep one linked record and receipt.");
+  assert.deepEqual((await database.query(bootQuery)).rows[0].started, databaseBeforeRotation);
+  console.log("Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart.");
   await stopStandalone(child);
+  await proveStartupDrain(database, fileEnv, service);
   const logged = logs.join("");
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));
-  for (const privateValue of [...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
+  const rotationPrivate = [overlapBearer, expiredBearer, keysFile, privateInvalidFile, otherCredential.principal_id,
+    ...overlapping.map(({ key_sha256 }) => key_sha256)];
+  for (const privateValue of [...rotationPrivate, ...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
     connectionString, user, reference, exactRef, variantRef, filterText, ...unicodeUsers, ...unicodeTexts, unicodeKey,
     ...unicodeUsers.map((owner) => new URLSearchParams({ user_id: owner }).toString()),
     startEdit.revision, winner.revision, edited.revision, historyId, lockEdit.text,

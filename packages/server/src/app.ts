@@ -1,8 +1,9 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { limits, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
 import { normalizeEmbedding } from "@lucidllm/memory-core";
+import { staticCredentials, type AuthenticatedPrincipal, type CredentialRegistry, type Principal } from "./credentials.js";
 import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
 import { databaseOperationAvailability, type ReadinessGate } from "./readiness.js";
@@ -93,7 +94,6 @@ function readJson(request: Request, response: Response): Promise<unknown> {
   });
 }
 
-export type Principal = { key: string; workspace: string };
 export type RequestEvent = { request_id: string; route: string; status: number; duration_ms: number; error_code?: ErrorCode };
 export type MemoryEmbeddingProvider = {
   identity: string;
@@ -109,6 +109,9 @@ export type MemoryAppOptions = {
   readiness?: ReadinessGate;
   log?: (event: RequestEvent) => void;
 };
+export type MemoryAppCredentialOptions = Omit<MemoryAppOptions, "principals"> & {
+  credentialRegistry: Pick<CredentialRegistry, "authenticate">;
+};
 
 async function embeddingFor(provider: MemoryEmbeddingProvider, text: string): Promise<number[]> {
   try {
@@ -120,14 +123,12 @@ async function embeddingFor(provider: MemoryEmbeddingProvider, text: string): Pr
   throw semanticUnavailable();
 }
 
-const hash = (key: string) => createHash("sha256").update(key, "utf8").digest();
-
 export function requireAuthority(value: unknown): string {
   if (typeof value !== "string" || !value) throw authFailure();
   return value;
 }
 
-export function createMemoryApp(options: MemoryAppOptions) {
+export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialOptions) {
   const app = express();
   const embedding = options.embedding;
   if (embedding && (!/^[a-f0-9]{64}$/.test(embedding.identity) || !Number.isInteger(embedding.dimensions) ||
@@ -145,27 +146,15 @@ export function createMemoryApp(options: MemoryAppOptions) {
   const cursors = listCursors(options.cursorSecret);
   const evidencePages = evidenceCursors(options.cursorSecret);
   const retentionPages = retentionCursors(options.cursorSecret);
-  const principals = new Map<string, string>();
-  for (const principal of options.principals) {
-    const fingerprint = hash(principal.key).toString("hex");
-    if (!principal.key || !principal.workspace || principals.has(fingerprint)) {
-      throw new Error("Invalid principal configuration.");
-    }
-    principals.set(fingerprint, principal.workspace);
-  }
-  const credentials = [...principals].map(([fingerprint, workspace]) => ({
-    digest: Buffer.from(fingerprint, "hex"), workspace,
-  }));
+  const authenticate = "credentialRegistry" in options
+    ? (key: string) => options.credentialRegistry.authenticate(key)
+    : staticCredentials(options.principals);
 
-  function workspace(request: Request): string {
+  function principal(request: Request): AuthenticatedPrincipal {
     const [authorization, ...extras] = headers(request, "authorization");
     const key = authorization?.match(/^Bearer ([A-Za-z0-9._~-]{1,512})$/i)?.[1];
     if (!key || extras.length) throw authFailure();
-    const digest = hash(key);
-    let match: string | undefined;
-    for (const entry of credentials) {
-      if (timingSafeEqual(digest, entry.digest)) match = entry.workspace;
-    }
+    const match = authenticate(key);
     if (!match) throw authFailure();
     return match;
   }
@@ -194,7 +183,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
   app.use("/v1/memories", (request: Request, response: Response, next: NextFunction) => {
     response.locals.route = "/v1/memories";
     try {
-      response.locals.workspace = workspace(request);
+      response.locals.principal = principal(request);
       next();
     } catch (error) {
       next(error);
@@ -224,7 +213,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
       }
 
       async function respond() {
-        const workspaceValue: unknown = response.locals.workspace;
+        const workspaceValue = (response.locals.principal as AuthenticatedPrincipal | undefined)?.workspace;
         const query = queryValues(request);
         if (!("query" in operation) && Object.keys(query).length) throw badRequest();
 

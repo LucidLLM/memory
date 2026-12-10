@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { ollamaEmbedding } from "./embedding.js";
 import { createMemoryApp, createReadinessMonitor, databaseStatus, migrate } from "@lucidllm/memory-server";
-import { databaseUrl, readSettings } from "./config.js";
+import { databaseUrl, loadCredentialFile, readSettings } from "./config.js";
 
 function log(event: object): void {
   process.stdout.write(JSON.stringify(event) + "\n");
@@ -17,6 +17,18 @@ function pool(connectionString: string) {
   });
   database.on("error", () => log({ event: "database_connection_lost" }));
   return database;
+}
+
+function serviceCredentials(settings: ReturnType<typeof readSettings>) {
+  if ("apiKeysFile" in settings) {
+    const { apiKeysFile, cursorSecret } = settings;
+    const registry = loadCredentialFile(apiKeysFile, cursorSecret);
+    return {
+      authority: { credentialRegistry: registry },
+      reload() { loadCredentialFile(apiKeysFile, cursorSecret, registry); },
+    };
+  }
+  return { authority: { principals: [{ key: settings.apiKey, workspace: settings.workspace }] } };
 }
 
 type ClosingServer = Pick<Server, "close" | "closeAllConnections">;
@@ -60,6 +72,7 @@ async function bind(server: Server, port: number, host: string) {
 
 async function serve() {
   const settings = readSettings(process.env);
+  const { authority, reload } = serviceCredentials(settings);
   const embedding = ollamaEmbedding(process.env);
   const database = pool(settings.connectionString);
   const readiness = createReadinessMonitor(database);
@@ -71,7 +84,7 @@ async function serve() {
     log, fail: () => { process.exitCode = 1; }, hardExit: () => process.exit(1),
   });
   const app = createMemoryApp({
-    pool: database, principals: [{ key: settings.apiKey, workspace: settings.workspace }],
+    pool: database, ...authority,
     cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log, embedding, readiness,
   });
   const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
@@ -86,6 +99,18 @@ async function serve() {
   }
   process.once("SIGTERM", signal);
   process.once("SIGINT", signal);
+  if (reload) {
+    process.on("SIGHUP", () => {
+      if (shutdown.accepting()) {
+        try {
+          reload();
+          log({ event: "credentials_reloaded" });
+        } catch {
+          log({ event: "credentials_reload_failed" });
+        }
+      }
+    });
+  }
   await readiness.start();
   if (!shutdown.accepting()) {
     return;

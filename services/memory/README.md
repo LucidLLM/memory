@@ -13,8 +13,9 @@ This workspace runs LucidLLM Memory as an independently deployable Node.js 24 ES
 | Setting | Purpose |
 | --- | --- |
 | `MEMORY_DATABASE_URL` | PostgreSQL connection for the Memory database. Use credentials with the minimum permissions needed for the operation. |
-| `MEMORY_API_KEY` | High-entropy service credential used only by trusted callers. |
-| `MEMORY_WORKSPACE_ID` | Trusted workspace mapped to the bootstrap service credential. Keep it stable across restarts. |
+| `MEMORY_API_KEY` | High-entropy service credential used by trusted callers in the default single-bearer mode. |
+| `MEMORY_API_KEYS_FILE` | Absolute path to a digest-only credential file for direct standalone Linux installs. Unset `MEMORY_API_KEY` to use this mode. [File format and rotation](../../docs/operations.md#rotate-bearers-with-a-credential-file) |
+| `MEMORY_WORKSPACE_ID` | Trusted workspace in single-bearer mode. File mode takes the workspace from each configured credential. |
 | `MEMORY_CURSOR_SECRET` | Stable high-entropy signing key for list cursors. |
 | `MEMORY_PORT` | HTTP port, default `8787` for the local service. |
 | `MEMORY_HOST` | Bind address, default `127.0.0.1`. |

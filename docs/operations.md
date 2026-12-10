@@ -16,7 +16,7 @@ Use an operator-selected dedicated PostgreSQL database. The database must use UT
 
 ## Configuration and startup
 
-1. Use the [service environment settings](../services/memory/README.md). Give each process its own environment and provide secrets through process or container secret injection. `MEMORY_DATABASE_URL` configures PostgreSQL, `MEMORY_WORKSPACE_ID` and `MEMORY_API_KEY` configure the bootstrap workspace and credential, `MEMORY_CURSOR_SECRET` protects cursors, and `MEMORY_PORT` selects the service port. Use a loopback bind by default and keep database connection details out of browser and public SDK settings. The initial bootstrap configures one workspace and one credential.
+1. Use the [service environment settings](../services/memory/README.md). Give each process its own environment and provide secrets through process or container secret injection. `MEMORY_DATABASE_URL` configures PostgreSQL, `MEMORY_WORKSPACE_ID` and `MEMORY_API_KEY` configure the default workspace and credential, `MEMORY_CURSOR_SECRET` protects cursors, and `MEMORY_PORT` selects the service port. Direct standalone Linux installs can use the [credential file](#rotate-bearers-with-a-credential-file). Use a loopback bind by default and keep database connection details out of browser and public SDK settings.
 2. Create or select the intended database and schema. Verify the database identity and privileges before any write. A local Compose configuration should use a named database volume and keep the PostgreSQL port unpublished by default. Use `pg_isready` to confirm database socket readiness and run the Memory migration separately. See [Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/).
 3. Run database status, inspect the available migrations, take a backup for an existing database, and apply migrations with the migration identity. Record the source and target schema revisions. Keep startup and package imports free of implicit migrations.
 4. Apply runtime grants after migration. Configure workspace API credentials, start the service with the runtime database identity, and check HTTP readiness. The process validates its configuration before serving requests and checks that the database schema is in the supported range. Bind client applications only to an explicitly configured API base URL.
@@ -155,7 +155,7 @@ A request with more than 256 compatible projections after filtering returns `409
 
 ### Rotate the standalone API bearer
 
-The standalone service loads one workspace bearer at startup. Schedule a brief traffic pause for the service and trusted callers. Stop the old service using the [drain procedure](#drain-and-restart). For Compose, stop the `service` container with `docker compose --env-file .env.compose stop service`.
+For a direct standalone Linux process, choose the [credential file](#rotate-bearers-with-a-credential-file) to overlap keys without restarting. The default single-bearer configuration and the supplied Compose setup use restart-based rotation. Schedule a brief traffic pause for the service and trusted callers. Stop the old service using the [drain procedure](#drain-and-restart). For Compose, stop the `service` container with `docker compose --env-file .env.compose stop service`.
 
 Set a new high-entropy `MEMORY_API_KEY` in private service configuration. Keep the database connection, runtime role, workspace, data volume and `MEMORY_CURSOR_SECRET` stable during bearer-only rotation. Install the replacement in trusted callers through their private configuration and rebuild clients that captured the old value. For the local demo, update `DEMO_MEMORY_API_KEY` in the host process and restart that host.
 
@@ -168,6 +168,31 @@ docker compose --env-file .env.compose up -d --no-build --no-deps --force-recrea
 Wait for readiness, then verify a protected scoped read and an idempotent replay of a synthetic create with the replacement key. Verify that the retired key returns `401 unauthenticated` and that an existing scoped list cursor can continue with the replacement. Confirm all processes using the old key are stopped before reopening traffic. Run both key probes through protected operator configuration. Keep bearer values and cursors out of command arguments, tracing and reports. Discard the temporary retired-key copy after the refusal check. If rotation followed exposure, use another new bearer for recovery.
 
 To rotate the cursor-signing secret separately, update `MEMORY_CURSOR_SECRET` and recreate the service. Earlier list continuations return `400 invalid_cursor` immediately. Verify the old continuation is rejected and a fresh continuation from page one works. PostgreSQL role passwords use their own rotation procedure. See the [bearer rotation check](quality-qa.md#bearer-rotation-across-restart).
+
+#### Rotate bearers with a credential file
+
+For a direct standalone Linux process, set `MEMORY_API_KEYS_FILE` to the absolute path of a private UTF-8 JSON file on local storage. Unset `MEMORY_API_KEY` when switching modes. File mode takes workspace IDs from the file and uses the same `MEMORY_CURSOR_SECRET` as the single-bearer mode. Switching modes takes one restart. The supplied Compose setup uses the single-bearer procedure above.
+
+The file contains an array of up to 128 entries within 64 KiB. Each entry has `key_sha256`, `principal_id`, and `workspace_id`, with optional `not_after`. Replace the illustrative digest in this example during provisioning.
+
+```json
+[
+  {
+    "key_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "principal_id": "support-backend",
+    "workspace_id": "example-office",
+    "not_after": "2027-06-01T12:00:00Z"
+  }
+]
+```
+
+- Generate a high-entropy bearer from a cryptographically secure source. Use 32 to 512 ASCII letters, digits, or `._~-`. Supply the lowercase, 64-character SHA-256 hex digest of the exact bearer bytes. The digest cannot establish how much entropy the bearer has. Keep the raw bearer in the trusted callers' private configuration and keep the digest file under operator-only write control with restricted read access.
+- Use 1 to 128 ASCII letters, digits, or `._~-` for each identifier. Keep the same workspace and principal IDs across rotation for the same trusted application, including `legacy` as the principal ID when continuing the identity of an existing single-bearer configuration. Every accepted credential has full authority within its configured workspace. The trusted host supplies the authorized `user_id` for each end user.
+- Use `YYYY-MM-DDTHH:MM:SSZ` or a UTC timestamp with one to three fractional second digits for `not_after`. New requests authenticated at or after that instant return `401 unauthenticated`. Duplicate digests, extra entry fields, and a digest equal to the cursor secret's digest are invalid. An empty array revokes every credential in the file.
+
+Write a complete replacement to a private temporary file in the same directory, then atomically rename it over the configured path. Once the service is listening, send `SIGHUP` to the running service process via its supervisor or `kill -HUP "$memory_pid"`. Wait for `credentials_reloaded` on that process before depending on the new snapshot. An invalid snapshot at startup prevents startup. An invalid live snapshot produces `credentials_reload_failed` and the last valid snapshot continues to serve. These events omit the path, identifiers, digests, and bearer values.
+
+Add the replacement alongside its predecessor with the same principal and workspace before moving callers. Verify an authorized scoped read, a prior list continuation, and a replay of an existing synthetic create with the replacement bearer. Move callers, remove the retired entry, and reload again. Requests authenticated after that reload receive `401 unauthenticated` with the retired credential. In-flight requests retain the authority established at authentication. Repeat verification and retirement on each process serving traffic. Keep the workspace, database, and cursor secret stable so existing receipts and continuations still resolve.
 
 ## Backups, restores and retention
 
