@@ -183,9 +183,10 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenc
       } }, options);
     },
     async applyEvidenceWithdrawal(input, options) {
-      fields(input, ["userId", "evidenceRef", "reviewToken", "items"]);
+      fields(input, ["userId", "evidenceRef", "reviewToken", "items", "actor"]);
       const body = validate(schemas.EvidenceWithdrawalApplyInput, {
         user_id: input.userId, evidence_ref: input.evidenceRef, items: input.items, review_token: input.reviewToken,
+        actor: input.actor,
       });
       const reviewed = new Set(body.items.map(({ id }) => id.toLowerCase()));
       return send("applyEvidenceWithdrawal", { body, decode(value) {

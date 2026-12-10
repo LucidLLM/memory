@@ -250,6 +250,9 @@ export const schemas = {
   EvidenceWithdrawalApplyInput: z.strictObject({
     ...evidenceWithdrawalScope,
     review_token: reviewToken,
+    actor: z.string().min(1).max(128).regex(/^[A-Za-z0-9._~:-]+(?![\s\S])/).optional().meta({
+      description: "Opaque actor ID asserted by the trusted host. It does not authenticate the actor or affect scope or replay.",
+    }),
     items: z.array(z.strictObject({ id: uuid, revision: uuid })).max(limits.maxPage)
       .refine((items) => distinctIds(items.map(({ id }) => id)))
       .meta({ description: "The complete reviewed set of ID and revision pairs. IDs must be distinct, ignoring case." }),

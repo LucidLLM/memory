@@ -121,9 +121,9 @@ Call `client.lookup_evidence(user_id=user_id, evidence_ref="Ticket.42", limit=10
 
 ### Review and withdraw an evidence ID
 
-Both clients expose `preview_evidence_withdrawal(user_id=user_id, evidence_ref=evidence_ref)` on schema 11. Review each item's `action`, `remaining_evidence_refs`, `retained_removed` and `retained_updated`. After approval, pass the complete list `[{"id": item.id, "revision": item.revision} for item in preview.items]` as `items` to `apply_evidence_withdrawal` with `review_token=preview.review_token`, the same user and the same evidence ID.
+Both clients expose `preview_evidence_withdrawal(user_id=user_id, evidence_ref=evidence_ref)` on schema 11 or later. Review each item's `action`, `remaining_evidence_refs`, `retained_removed` and `retained_updated`. After approval, pass the complete list `[{"id": item.id, "revision": item.revision} for item in preview.items]` as `items` to `apply_evidence_withdrawal` with `review_token=preview.review_token`, the same user and the same evidence ID.
 
-The SDK sends one approval attempt. On an interrupted response, explicitly replay the original approval. If the reviewed set no longer matches, handle `409 evidence_withdrawal_conflict` by preparing a fresh preview for review. Use a fresh evidence lookup, recall query and profile refresh to check what changed. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal)
+On schema 12, the trusted host may supply `actor="operator:reviewer-17"` in either client. Omit it when calling an older service. The SDK sends one approval attempt. On an interrupted response, explicitly replay the original approval. If the reviewed set no longer matches, handle `409 evidence_withdrawal_conflict` by preparing a fresh preview for review. Use a fresh evidence lookup, recall query and profile refresh to check what changed. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal)
 
 ## Inspect a previous version
 

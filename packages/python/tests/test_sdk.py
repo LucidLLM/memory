@@ -290,7 +290,7 @@ def test_evidence_withdrawal_rejects_invalid_fields_before_transport():
             missing_approval = (
                 vector["schema"] == "EvidenceWithdrawalApplyInput" and not {"review_token", "items"} <= fields.keys()
             )
-            if "workspace_id" in fields or missing_approval:
+            if "workspace_id" in fields or "principal_id" in fields or missing_approval:
                 with pytest.raises(TypeError):
                     operation(**fields)
             else:

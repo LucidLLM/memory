@@ -28,6 +28,7 @@ _KEY = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _PROFILE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
+_WITHDRAWAL_ACTOR = re.compile(r"[A-Za-z0-9._~:-]{1,128}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.IGNORECASE)
@@ -488,9 +489,14 @@ def preview_evidence_withdrawal(user_id: str, evidence_ref: str) -> RequestSpec[
 
 
 def apply_evidence_withdrawal(
-    user_id: str, evidence_ref: str, review_token: str, items: list[EvidenceWithdrawalTarget],
+    user_id: str, evidence_ref: str, review_token: str, items: list[EvidenceWithdrawalTarget], actor: str | Unset,
 ) -> RequestSpec[EvidenceWithdrawalReceipt]:
     targets, expected = _reviewed_targets(items, allow_empty=True)
+    body: JsonObject = {"user_id": _text(user_id, 256, user=True), "evidence_ref": _source_reference(evidence_ref),
+                        "review_token": _review_token(review_token), "items": targets}
+    if not isinstance(actor, Unset):
+        _require(isinstance(actor, str) and bool(_WITHDRAWAL_ACTOR.fullmatch(actor)))
+        body["actor"] = actor
 
     def decode(value: object) -> EvidenceWithdrawalReceipt:
         data = _object(value)
@@ -501,9 +507,7 @@ def apply_evidence_withdrawal(
         _require({id.lower() for id in (*deleted_ids, *kept_ids)} == expected)
         return EvidenceWithdrawalReceipt(deleted_ids, kept_ids)
 
-    return RequestSpec("POST", _WITHDRAWAL_PATH + "/apply", 200, decode,
-                       body={"user_id": _text(user_id, 256, user=True), "evidence_ref": _source_reference(evidence_ref),
-                             "review_token": _review_token(review_token), "items": targets})
+    return RequestSpec("POST", _WITHDRAWAL_PATH + "/apply", 200, decode, body=body)
 
 
 def preview_retention(

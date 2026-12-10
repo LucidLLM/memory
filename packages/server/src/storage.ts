@@ -391,7 +391,7 @@ export class MemoryStore {
       .digest("hex");
   }
 
-  async applyEvidenceWithdrawal(scope: Scope, input: EvidenceWithdrawalApplyInput):
+  async applyEvidenceWithdrawal(scope: Scope, principalId: string, input: EvidenceWithdrawalApplyInput):
       Promise<EvidenceWithdrawalReceipt | WithdrawalFailure> {
     const pairs = reviewedPairs(input.items);
     const reviewed = new Map(pairs);
@@ -430,9 +430,9 @@ export class MemoryStore {
       }
       const applied = await client.query(`
         INSERT INTO lucid_memory.evidence_withdrawals
-          (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids)
-        VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[])
-      `, [...key, reviewHash, deletedIds, keptIds]);
+          (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor)
+        VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7, $8)
+      `, [...key, reviewHash, deletedIds, keptIds, principalId, input.actor ?? null]);
       if (applied.rowCount !== 1) throw new Error("The evidence withdrawal receipt could not be stored.");
       return { deleted_ids: deletedIds, kept_ids: keptIds };
     });

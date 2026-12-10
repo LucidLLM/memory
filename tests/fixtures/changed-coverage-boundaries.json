@@ -88,5 +88,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Schema 10 memory state, embeddings and retention receipts survive upgrade. A scope-bound withdrawal receipt replays after restart.",
     "fault": "Suppress receipt insertion after curation and verify that PostgreSQL rolls back the entire withdrawal."
+  },
+  "packages/server/migrations/012_withdrawal_attribution.sql": {
+    "sha256": "e2dee91983324d955a919681675a2bad0487ddb82e8389618a2463e03105f566",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "A populated schema-11 ledger preserves the existing withdrawal receipt through upgrade and replay. Newly committed withdrawals bind the authenticated principal and optional actor.",
+    "fault": "Try to attach an asserted actor to a legacy receipt with no principal and verify PostgreSQL rejects the check. Suppress receipt insertion and observe rollback of attribution along with the entire withdrawal."
   }
 }

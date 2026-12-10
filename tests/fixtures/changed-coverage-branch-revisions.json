@@ -283,6 +283,65 @@
           ]
         }
       ]
+    },
+    "b411bb304f01d588bc64449d917241b42920b2c56c2d1cb8c794a97b2114b32c": {
+      "reviews": [
+        {
+          "owners": [
+            150,
+            186,
+            194,
+            205,
+            207,
+            212,
+            218,
+            219,
+            220,
+            233,
+            438,
+            440,
+            441
+          ],
+          "anchors": {
+            "151": 2,
+            "152": 1,
+            "189": 1,
+            "205": 3,
+            "207": 1,
+            "212": 2,
+            "218": 1,
+            "219": 1,
+            "220": 2,
+            "221": 1,
+            "223": 1,
+            "368": 1,
+            "438": 2,
+            "440": 1,
+            "441": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history."
+          ]
+        },
+        {
+          "owners": [
+            194,
+            219,
+            233
+          ],
+          "anchors": {
+            "219": 1,
+            "368": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -402,6 +461,22 @@
           "checks": [
             "database status checks the migration ledger and read capability on supported PostgreSQL",
             "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart."
+          ]
+        }
+      ]
+    },
+    "06e65bbc1732292fec833a91230137953d7efea0c1f296539f4686856854b0e1": {
+      "reviews": [
+        {
+          "owners": [
+            81
+          ],
+          "anchors": {
+            "105": 3
+          },
+          "checks": [
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "Withdrawal attribution verified: a schema-11 receipt replayed unchanged after migration."
           ]
         }
       ]
@@ -527,6 +602,21 @@
             "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
             "Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment.",
             "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart."
+          ]
+        }
+      ]
+    },
+    "db2f2b3974d6e072d796e2dec9a78832742bce15c925d719a405008711dbe23b": {
+      "reviews": [
+        {
+          "owners": [
+            435
+          ],
+          "anchors": {
+            "435": 2
+          },
+          "checks": [
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history."
           ]
         }
       ]

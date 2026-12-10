@@ -1,6 +1,6 @@
 # Monitor PostgreSQL readiness outside memory requests
 
-The standalone Memory host validates PostgreSQL at startup and refreshes that result in the background. HTTP `GET /ready` and each protected memory operation read the same in-process admission state. `GET /health` remains a process liveness check. This decision applies to PostgreSQL schema revision 11 and HTTP v1.
+The standalone Memory host validates PostgreSQL at startup and refreshes that result in the background. HTTP `GET /ready` and each protected memory operation read the same in-process admission state. `GET /health` remains a process liveness check. This decision applies to the migration ledger and table shape required by the running HTTP v1 service.
 
 ## Why
 

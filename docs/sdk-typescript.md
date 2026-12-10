@@ -106,9 +106,9 @@ Call `client.lookupEvidence({ userId, evidenceRef, limit, cursor })` through eit
 
 ### Review and withdraw an evidence ID
 
-Use `client.previewEvidenceWithdrawal({ userId, evidenceRef })` in a trusted host running against schema 11. Review each item's `action`, `remainingEvidenceRefs`, `retainedRemoved` and `retainedUpdated`. Read live details with the same scope if the reviewer needs context, and check each revision against the preview. When the reviewer approves, call `client.applyEvidenceWithdrawal({ userId, evidenceRef, items, reviewToken: preview.reviewToken })` using all the preview's `{id, revision}` pairs.
+Use `client.previewEvidenceWithdrawal({ userId, evidenceRef })` in a trusted host running against schema 11 or later. Review each item's `action`, `remainingEvidenceRefs`, `retainedRemoved` and `retainedUpdated`. Read live details with the same scope if the reviewer needs context, and check each revision against the preview. When the reviewer approves, call `client.applyEvidenceWithdrawal({ userId, evidenceRef, items, reviewToken: preview.reviewToken })` using all the preview's `{id, revision}` pairs.
 
-The SDK sends one approval attempt. On an interrupted response, repeat the original approval including its review token to retrieve the receipt. A `409 evidence_withdrawal_conflict` requires a fresh preview and review. Verify the outcome with fresh `lookupEvidence`, `search` and `refreshProfile` requests. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) · [Runnable example](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal)
+On schema 12, the trusted host may include `actor: "operator:reviewer-17"` in the approval. Omit it when calling an older service. The SDK sends one approval attempt. On an interrupted response, repeat the original approval including its review token to retrieve the receipt. A `409 evidence_withdrawal_conflict` requires a fresh preview and review. Verify the outcome with fresh `lookupEvidence`, `search` and `refreshProfile` requests. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) · [Runnable example](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal)
 
 ## Inspect a previous version
 

@@ -216,6 +216,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
       async function respond() {
         const authenticated = response.locals.principal as AuthenticatedPrincipal | undefined;
         const workspaceValue = authenticated?.workspace;
+        const principalId = authenticated?.id;
         if (operation.protected && authenticated?.role !== undefined &&
             memoryRoles.indexOf(authenticated.role) < memoryRoles.indexOf(operation.permission)) {
           throw new HttpError(403, "forbidden");
@@ -367,7 +368,9 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
           case "applyEvidenceWithdrawal": {
             const body = parse(schemas.EvidenceWithdrawalApplyInput, await readJson(request, response));
             await requireReady();
-            const result = await store.applyEvidenceWithdrawal({ workspace: authority, user: body.user_id }, body);
+            const result = await store.applyEvidenceWithdrawal(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), body,
+            );
             if (typeof result === "string") throw new HttpError(409, result);
             response.status(200).json(result);
             return;

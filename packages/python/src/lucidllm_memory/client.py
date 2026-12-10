@@ -162,9 +162,9 @@ class AsyncMemoryClient:
 
     async def apply_evidence_withdrawal(
         self, *, user_id: str, evidence_ref: str, review_token: str, items: builtins.list[EvidenceWithdrawalTarget],
-        timeout: float | None = None,
+        actor: str | Unset = UNSET, timeout: float | None = None,
     ) -> EvidenceWithdrawalReceipt:
-        return await self._request(wire.apply_evidence_withdrawal, user_id, evidence_ref, review_token, items,
+        return await self._request(wire.apply_evidence_withdrawal, user_id, evidence_ref, review_token, items, actor,
                                    timeout=timeout)
 
     async def preview_retention(
@@ -315,10 +315,10 @@ class MemoryClient:
 
     def apply_evidence_withdrawal(
         self, *, user_id: str, evidence_ref: str, review_token: str, items: builtins.list[EvidenceWithdrawalTarget],
-        timeout: float | None = None,
+        actor: str | Unset = UNSET, timeout: float | None = None,
     ) -> EvidenceWithdrawalReceipt:
         return self._run(self._async.apply_evidence_withdrawal, user_id=user_id, evidence_ref=evidence_ref,
-                         review_token=review_token, items=items, timeout=timeout)
+                         review_token=review_token, items=items, actor=actor, timeout=timeout)
 
     def preview_retention(
         self, *, user_id: str, created_through: str, limit: int | Unset = UNSET, cursor: str | None | Unset = UNSET,

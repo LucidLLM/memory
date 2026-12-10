@@ -49,6 +49,7 @@ export type EvidenceWithdrawalPreviewInput = UserScope & { evidenceRef: string }
 export type EvidenceWithdrawalApplyInput = EvidenceWithdrawalPreviewInput & {
   reviewToken: string;
   items: readonly { id: string; revision: string }[];
+  actor?: string;
 };
 export type EvidenceWithdrawalItem = {
   id: string; revision: string; action: "delete" | "keep"; remainingEvidenceRefs: string[];

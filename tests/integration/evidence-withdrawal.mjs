@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createMemoryClient } from "@lucidllm/memory";
-import { createMemoryApp } from "@lucidllm/memory-server";
+import { createCredentialRegistry, createMemoryApp } from "@lucidllm/memory-server";
 import { closeServer, listen } from "./service-fixture.mjs";
 
 const conflict = { status: 409, code: "evidence_withdrawal_conflict" };
@@ -43,7 +44,7 @@ async function exerciseWithdrawalExample(baseUrl, apiKey) {
   console.log("Evidence withdrawal example verified: printed its impact before accepting cancellation or approval.");
 }
 
-export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, workspaceBKey, cursorSecret }) {
+export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, workspaceBKey, cursorSecret, logs }) {
   const userId = "fixture-evidence-withdrawal";
   const evidenceRef = "Fixture.Withdrawn";
   const independent = "Fixture.Independent";
@@ -51,8 +52,20 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
   const target = { ...scope, evidenceRef };
   const otherScope = { userId: `${userId}-other` };
   const otherWorkspace = `${workspace}.withdrawal-other`;
+  const principalId = "fixture-withdrawal-host";
+  const actor = "operator:withdrawal-reviewer";
+  const digest = (value) => createHash("sha256").update(value).digest("hex");
+  const credentialRegistry = createCredentialRegistry([
+    { key_sha256: digest(apiKey), workspace_id: workspace, principal_id: principalId, role: "admin" },
+    { key_sha256: digest(workspaceBKey), workspace_id: otherWorkspace, principal_id: "fixture-other-withdrawal", role: "admin" },
+  ], cursorSecret);
+  const readAttribution = async (reference = evidenceRef) => (await database.query(`
+    SELECT principal_id, actor FROM lucid_memory.evidence_withdrawals
+    WHERE workspace_id = $1 AND user_id = $2 AND evidence_hash = $3
+  `, [workspace, userId, digest(reference)])).rows;
   const server = createServer(createMemoryApp({
-    pool: database, cursorSecret, principals: [{ key: apiKey, workspace }, { key: workspaceBKey, workspace: otherWorkspace }],
+    pool: database, cursorSecret, credentialRegistry,
+    log: (event) => logs.push(JSON.stringify(event)),
     embedding: {
       identity: "a".repeat(64), dimensions: 2,
       async embed(text) { return text.includes("crimson") ? [1, 0] : [0, 1]; },
@@ -127,7 +140,18 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     await assert.rejects(owner.applyEvidenceWithdrawal(approvalOf(target, firstPreview)), conflict);
     assert.deepEqual(await read(removed.id), changed);
     const preview = await owner.previewEvidenceWithdrawal(target);
-    const approval = approvalOf(target, preview);
+    const approval = { ...approvalOf(target, preview), actor };
+    const forged = await fetch(`${baseUrl}/v1/memories/evidence/withdrawal/apply`, {
+      method: "POST",
+      headers: { "authorization": `Bearer ${apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        user_id: userId, evidence_ref: evidenceRef, review_token: approval.reviewToken, items: approval.items,
+        actor, principal_id: "fixture-forged-principal",
+      }),
+    });
+    assert.equal(forged.status, 400);
+    assert.equal((await forged.json()).error.code, "validation_error");
+    assert.deepEqual(await readAttribution(), []);
     const late = await add("An additional matching record", [evidenceRef]);
     await assert.rejects(owner.applyEvidenceWithdrawal(approval), conflict);
     assert.deepEqual(await read(kept.id), current);
@@ -172,6 +196,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
         } finally {
           await database.query(`DROP TRIGGER reject_fixture_withdrawal ON lucid_memory.${table}`);
         }
+        assert.deepEqual(await readAttribution(), []);
         assert.deepEqual(await owner.previewEvidenceWithdrawal(target), preview);
         assert.deepEqual(await read(removed.id), changed);
         assert.deepEqual(await read(kept.id), current);
@@ -188,7 +213,11 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     ]);
     assert.deepEqual(receipt, { deletedIds: [removed.id], keptIds: [kept.id, historyOnly.id].sort() });
     assert.deepEqual(concurrentReceipt, receipt);
-    assert.deepEqual(await owner.applyEvidenceWithdrawal({ ...approval, items: [...approval.items].reverse() }), receipt);
+    assert.deepEqual(await owner.applyEvidenceWithdrawal({
+      ...approval, items: [...approval.items].reverse(), actor: "operator:fixture-replay",
+    }), receipt);
+    const firstAttribution = [{ principal_id: principalId, actor }];
+    assert.deepEqual(await readAttribution(), firstAttribution);
     const emptyAfter = await owner.previewEvidenceWithdrawal(target);
     assert.deepEqual(emptyAfter.items, []);
     await assert.rejects(owner.applyEvidenceWithdrawal(approvalOf(target, emptyAfter)), conflict);
@@ -227,6 +256,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     const unused = { ...scope, evidenceRef: "Fixture.WithdrawnUnused" };
     const unusedReview = await owner.previewEvidenceWithdrawal(unused);
     assert.deepEqual(await owner.applyEvidenceWithdrawal(approvalOf(unused, unusedReview)), { deletedIds: [], keptIds: [] });
+    assert.deepEqual(await readAttribution(unused.evidenceRef), [{ principal_id: principalId, actor: null }]);
     await assert.rejects(add("An unused withdrawn reference", [unused.evidenceRef]), revoked);
 
     const intended = { ...scope, evidenceRef: "Fixture.ReviewIntended" };
@@ -278,7 +308,10 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     }
     console.log("Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.");
     console.log("Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment.");
-    return { approval, receipt };
+    for (const marker of [actor, principalId, "fixture-forged-principal", "operator:fixture-replay"]) {
+      assert.ok(logs.every((entry) => !entry.includes(marker)), "Operational logs omit attribution and rejected assertions");
+    }
+    return { approval, receipt, readAttribution, firstAttribution };
   } finally {
     if (server.listening) await closeServer(server);
   }

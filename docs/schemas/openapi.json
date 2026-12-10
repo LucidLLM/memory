@@ -4583,6 +4583,13 @@
             "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
             "description": "Opaque preview token binding the evidence ID, authorized scope and reviewed revisions."
           },
+          "actor": {
+            "description": "Opaque actor ID asserted by the trusted host. It does not authenticate the actor or affect scope or replay.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._~:-]+(?![\\s\\S])"
+          },
           "items": {
             "maxItems": 100,
             "type": "array",

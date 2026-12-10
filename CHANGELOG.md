@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Standalone credential files can grant read, write or admin access. Insufficient operation permissions return `403 forbidden`. Existing credentials without a role retain full workspace authority. HTTP v1 and PostgreSQL schema 11 carry forward. [Credential roles](docs/api.md#credential-roles)
+- PostgreSQL schema revision 12 records the authenticated service principal and an optional caller-asserted actor on the first committed withdrawal. Earlier withdrawal receipts still replay. [Withdrawal attribution](docs/api.md#preview-and-apply-an-evidence-withdrawal)
+- Standalone credential files can grant read, write or admin access. Insufficient operation permissions return `403 forbidden`. Existing credentials without a role retain full workspace authority. HTTP v1 carries forward. [Credential roles](docs/api.md#credential-roles)
 - Direct standalone Linux installs can overlap and reload digest-only API credentials for the same workspace principal without restarting. Expired and retired credentials return `401`. See [credential file rotation](docs/operations.md#rotate-bearers-with-a-credential-file).
 - Enabled the 1C verification gate on ordinary pushes to `main`, including installed SDK, PostgreSQL, demo and browser checks. See [developer verification](docs/development.md#install-and-build).
 - The standalone service validates PostgreSQL in the background. Healthy memory requests issue zero readiness SQL statements. The host opens admission after validation and closes it when shutdown starts. See [operator readiness and failure behavior](docs/operations.md#health-failures-and-shutdown).
