@@ -104,7 +104,76 @@ The format-1 hash is lowercase SHA-256 over the UTF-8 bytes produced by ECMAScri
 
 The first event uses 64 zeroes as `previous_hash`. Each later event uses the preceding event hash. `approval_digest` is the receipt's `review_hash`, a SHA-256 digest of the UTF-8 bytes produced by `JSON.stringify([review_token, reviewed_pairs])`. Each reviewed pair contains a lowercase memory UUID and its lowercase reviewed revision UUID. Pairs are ordered by memory UUID. The scoped receipt link binds the sequence and digest to one event. Ledger fields omit raw evidence IDs, memory text, metadata, reasons, credentials, tokens and caller actor assertions. The original receipt holds the optional actor separately.
 
-Limit access to the ledger and its copies to authorized operators and keep row data out of logs. Use opaque workspace, user and principal identifiers. The supplied restricted runtime role can read and insert audit rows. Database administrators and backups remain inside the trust boundary for this slice. Independent checkpoints and offline verification remain [M2 acceptance criteria](roadmap.md#m2--make-a-source-withdrawal-independently-verifiable).
+Limit access to the ledger and its copies to authorized operators and keep row data out of logs. Use opaque workspace, user and principal identifiers. The supplied restricted runtime role can read and insert audit rows.
+
+#### Verify a withdrawal against an independently held checkpoint
+
+Use this procedure with schema 13, a PostgreSQL operator authorized for the exact workspace and user, and Node.js 24 on the offline verification host. The trusted host supplies those two expected identifiers. Start `psql` from a private working directory with the intended database and operator connection configured. Substitute the example scope.
+
+```sh
+umask 077
+PGCLIENTENCODING=UTF8 psql -XqAt --set=ON_ERROR_STOP=1 --set=workspace='audit-workspace' --set=subject='audit-user'
+```
+
+Capture the checkpoint while the ledger is trusted, after the withdrawal to be verified has committed. Run the following in that session. Transfer the result to an independently controlled location whose write access the database and its administrators lack. Independent verification starts once the checkpoint is under that separate custody. Use a new file for each capture and keep the timestamp and source deployment with the operator's private records. Database compromise before capture can compromise the checkpoint. An empty scope uses sequence `"0"` and a 64-zero hash.
+
+```sql
+\o candidate-checkpoint.json
+WITH head AS (
+  SELECT sequence, event_hash
+  FROM lucid_memory.withdrawal_audit_events
+  WHERE workspace_id = :'workspace' AND user_id = :'subject'
+  ORDER BY sequence DESC LIMIT 1
+)
+SELECT jsonb_build_object(
+  'workspace_id', :'workspace'::text, 'user_id', :'subject'::text,
+  'sequence', coalesce((SELECT sequence::text FROM head), '0'),
+  'event_hash', coalesce((SELECT event_hash FROM head), repeat('0', 64))
+);
+\o
+```
+
+When verifying, export the same scope from sequence 1 in ascending numeric order. Use a private file separate from the stored checkpoint. The query returns up to 1,001 events to detect an oversized scope. This verifier accepts at most 1,000 events and 32 MiB for the event file. It fails if the range exceeds either bound. Each checkpoint or receipt file has a 16 KiB limit.
+
+```sql
+\o events.json
+WITH scoped AS (
+  SELECT sequence, jsonb_build_object(
+    'workspace_id', workspace_id, 'user_id', user_id, 'sequence', sequence::text,
+    'format_version', format_version, 'operation', operation,
+    'occurred_at', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'principal_id', principal_id, 'approval_digest', approval_digest, 'effects', effects,
+    'previous_hash', previous_hash, 'event_hash', event_hash
+  ) AS event
+  FROM lucid_memory.withdrawal_audit_events
+  WHERE workspace_id = :'workspace' AND user_id = :'subject'
+  ORDER BY sequence ASC LIMIT 1001
+)
+SELECT coalesce(jsonb_agg(event ORDER BY sequence), '[]'::jsonb) FROM scoped;
+\o
+```
+
+For receipt verification, privately retain the approval digest calculated in the trusted host from the original preview and approval. Set `reviewedPairs` to the exact array of `[memoryId, reviewedRevision]` pairs from that approval with lowercase UUIDs, sorted by memory ID. Using Node.js, compute the digest with the same serialization as the service.
+
+```js
+import { createHash } from "node:crypto";
+
+const approval_digest = createHash("sha256")
+  .update(JSON.stringify([reviewToken, reviewedPairs]))
+  .digest("hex");
+```
+
+Write a private `receipt.json` object with exactly `approval_digest`, `deleted_ids` and `kept_ids`, using the ordered arrays returned in the HTTP receipt. The TypeScript SDK names those arrays `deletedIds` and `keptIds`. Keep the original review token and raw evidence ID out of the verifier files. Receipts committed before schema 13 have no corresponding audit event.
+
+Run from the source checkout with the independently retrieved checkpoint path. Omit the third input to verify the ledger alone.
+
+```sh
+node scripts/verify-withdrawal-audit.mjs /path/to/trusted/checkpoint.json /path/to/private/events.json /path/to/private/receipt.json
+```
+
+The command exits successfully and returns `anchored_through` and `supplied_through` as decimal strings, with the number of supplied events beyond the independent boundary in `pending_count`. Pending events passed the chain checks and lack an independent anchor. The verifier cannot establish whether any later entries were omitted. A receipt succeeds only when its digest identifies a single anchored event with the same ordered deletion and survival IDs. The `receipt` result gives the committed sequence and the authenticated `principal_id` recorded on first commit. Named credentials use a stable configured principal ID. Legacy credentials share the `legacy` principal label within the workspace. The separate actor field reflects the calling host's assertion and remains in the service receipt store. A verification failure exits nonzero with a fixed message and emits no receipt or ledger values.
+
+Record the anchored sequence and receipt sequence, the principal that authorized the withdrawal, and the effects the receipt confirms. The independent boundary and the transactional ledger link give evidence that those effects committed. Keep the checkpoint, export, and operator record private. This procedure uses manual checkpoints. Signing, checkpoint scheduling, and key rotation are covered by the later [checkpoint operations milestone](roadmap.md#m3--expand-accountable-writes-and-scoped-access).
 
 ## Health, failures and shutdown
 

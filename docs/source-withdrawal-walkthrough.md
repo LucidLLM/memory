@@ -58,3 +58,5 @@ Verified independently supported fact is still recalled with its remaining evide
 ```
 
 The example cleans up its synthetic records after either approval or cancellation. An approved withdrawal also leaves a durable marker scoped to the synthetic user, so run it on a disposable service. See the [TypeScript SDK reference](sdk-typescript.md) and the [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) for the full request and response behavior.
+
+For the schema-13 development service, use the [independently held checkpoint procedure](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) to verify an audit event against the original receipt.
