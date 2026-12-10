@@ -217,6 +217,23 @@ Use an isolated PostgreSQL 16 database for tests that create, migrate or remove 
 
 Use simple fixture terms and a documented text-search configuration so tests do not depend on stemming, locale or a changing provider. Record search query plan and timing only alongside corpus size, configuration and hardware when collecting local benchmark evidence.
 
+### Concurrent readiness benchmark
+
+Run from the repository root with Node.js 24.24.0, the locked dependencies and a local Docker socket. Use the same local PostgreSQL 16 image for both revisions. Each invocation creates and removes its own PostgreSQL container, binds the service and database on loopback, applies the real migration chain, and uses synthetic HTTP fixtures with lexical retrieval. The service source and the shared fixture must match the reported commit. Build the checkout just before measuring.
+
+```sh
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+npm run build
+LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
+  node tests/integration/readiness-benchmark.mjs > /tmp/lucid-readiness-baseline.json
+```
+
+For system Docker use `/var/run/docker.sock`. The corpus has 1,024 primary records and 64 neighboring records across two other scopes. Point reads rotate through known IDs. Lexical search returns eight of 32 eligible matches. Guarded edits give each client its own record and use the returned revision for the next edit. Withdrawal preview checks eight exact matches, four found only in retained revisions. All four workloads run at one and 16 closed-loop clients. Each of the three rounds has four unmeasured warmup requests per client and 1,024 measured attempts.
+
+The JSON identifies the Git revision, source tree, harness hash, machine, PostgreSQL image and settings. Save every round for both revisions. Latency is the client-observed time through reading and parsing the response, reported with nearest-rank percentiles. Throughput counts verified successes over elapsed wall time. Query histograms count client query submissions inside the HTTP request, including transaction control. The readiness histogram counts the engine, ledger, privilege and shape probes within those requests. Pool acquisition covers the time to receive a driver client, including initial connections. The queued subset records acquisitions that began with no idle client and the pool at its connection limit. Both service and load generator share the Node.js process, so compare runs on the same host under similar load.
+
+Keep the harness hash, fixture, PostgreSQL image and runtime constant for the before-and-after comparison. Use an idle reference host and separate JSON files for repeated invocations. Run the correctness tests separately from timing and establish latency ceilings, throughput floors and an error budget from the observed variance before evaluating a readiness change.
+
 ## Executable Gherkin
 
 Run the [service feature](../tests/acceptance/service.feature) after the locked npm install and workspace build. Use Node 24 and a local Docker Unix socket. Set `LUCID_TEST_DOCKER_SOCKET` to `/run/user/<uid>/docker.sock` for rootless Docker or `/var/run/docker.sock` for system Docker.
