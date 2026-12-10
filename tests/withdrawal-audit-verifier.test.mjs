@@ -327,6 +327,40 @@ test("guarded edit evidence continues a signed mixed checkpoint and rejects malf
   rejected(verify(newAnchor, [replaced], current.pub, undefined, start));
 });
 
+test("direct delete evidence preserves earlier signed anchors and rejects malformed effects", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const trusted = key("trusted");
+  const anchor = accepted(sign(checkpoint(first), [first], trusted.priv));
+  const deletion = {
+    format_version: 2, operation: "memory.deleted", approval_digest: null, effects: [[secondId, after]],
+  };
+  const deleted = makeEvent(2, first.event_hash, deletion);
+  const start = [anchor, trusted.pub];
+  const next = accepted(sign(checkpoint(deleted), [deleted], trusted.priv, start));
+  assert.equal(accepted(verify(next, [deleted], trusted.pub, undefined, start)).anchored_through, "2");
+  assert.equal(accepted(verify(anchor, [first, deleted], trusted.pub, receipt)).pending_count, 1);
+  assert.deepEqual(accepted(verify(next, [first, deleted], trusted.pub, receipt)).receipt,
+    { sequence: "1", principal_id: "operator.old" });
+
+  for (const invalid of [
+    { format_version: 1 },
+    { approval_digest: first.approval_digest },
+    { effects: [] },
+    { effects: [[secondId]] },
+    { effects: [[secondId, after, null]] },
+    { effects: [[secondId, after], [secondId, after]] },
+    { effects: [{ 0: secondId, 1: after }] },
+    { effects: [[secondId.toUpperCase(), after]] },
+    { effects: [[secondId, after.toUpperCase()]] },
+    { effects: [[secondId, null]] },
+  ]) {
+    const malformed = makeEvent(2, first.event_hash, { ...deletion, ...invalid });
+    rejected(verify(checkpoint(malformed), [first, malformed]));
+  }
+  const forged = makeEvent(2, first.event_hash, { ...deletion, effects: [[secondId, secondId]] });
+  rejected(verify(next, [forged], trusted.pub, undefined, start));
+});
+
 test("signed withdrawal verification rejects tampering, untrusted keys and mode switching", (t) => {
   const { key, sign, verify } = signedFixture(t);
   const trusted = key("trusted");

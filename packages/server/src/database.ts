@@ -7,6 +7,7 @@ const migrationFiles = [
   "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql",
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
   "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
+  "016_delete_audit.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;

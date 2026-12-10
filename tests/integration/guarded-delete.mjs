@@ -27,14 +27,25 @@ export async function assertDeleteUsesOneTimestamp({ database, workspace }) {
     await seed("fixture-delete-other-workspace", scope.user);
     assert.ok(prior?.updated_at instanceof Date, "the fixture pins the previous update before the first clock tick");
     const store = new MemoryStore({
-      query(sql, values) {
-        // Advance the clock on each use while executing the storage statement in real PostgreSQL.
-        const clock = "(transaction_timestamp() + nextval('pg_temp.fixture_delete_clock') * interval '1 millisecond')";
-        assert.ok(sql.includes("clock_timestamp()"), "the fixture observes the delete clock");
-        return connection.query(sql.replaceAll("clock_timestamp()", clock), values);
+      async connect() {
+        return {
+          query(sql, values) {
+            // Keep each service transaction inside the fixture's rolled-back transaction.
+            if (sql === "BEGIN ISOLATION LEVEL READ COMMITTED") return connection.query("SAVEPOINT fixture_delete");
+            if (sql === "COMMIT") return connection.query("RELEASE SAVEPOINT fixture_delete");
+            if (sql === "ROLLBACK") return connection.query("ROLLBACK TO SAVEPOINT fixture_delete");
+            // Advance the clock on each use while executing the storage statement in real PostgreSQL.
+            const clock = "(transaction_timestamp() + nextval('pg_temp.fixture_delete_clock') * interval '1 millisecond')";
+            return connection.query(sql.replaceAll("clock_timestamp()", clock), values);
+          },
+          on: connection.on.bind(connection),
+          off: connection.off.bind(connection),
+          release() {},
+        };
       },
     });
-    assert.equal(await store.delete(scope, id), true, "the scoped delete finds the intended record");
+    const remove = () => store.delete(scope, "fixture-delete-principal", id);
+    assert.equal(await remove(), true, "the scoped delete finds the intended record");
     async function readback() {
       const { rows: [row] } = await connection.query(`
         SELECT deleted_at, deleted_at = updated_at AS same_timestamp, deleted_at > $4::timestamptz AS advances,
@@ -47,14 +58,21 @@ export async function assertDeleteUsesOneTimestamp({ database, workspace }) {
       return row.deleted_at;
     }
     const firstTimestamp = await readback();
-    assert.equal(await store.delete(scope, id), true, "a repeated scoped delete still finds its tombstone");
+    assert.equal(await remove(), true, "a repeated scoped delete still finds its tombstone");
     assert.deepEqual(await readback(), firstTimestamp, "A repeated delete preserves the first timestamp");
     await connection.query(`
       UPDATE lucid_memory.memories SET updated_at = deleted_at + interval '1 millisecond'
       WHERE workspace_id = $1 AND user_id = $2 AND id = $3
     `, target);
-    assert.equal(await store.delete(scope, id), true);
+    assert.equal(await remove(), true);
     assert.deepEqual(await readback(), firstTimestamp, "A legacy split timestamp keeps the original deletion time");
+    const { rows: events } = await connection.query(`
+      SELECT operation, effects, principal_id, occurred_at
+      FROM lucid_memory.withdrawal_audit_events WHERE workspace_id = $1 AND user_id = $2
+    `, target.slice(0, 2));
+    assert.deepEqual(events, [{
+      operation: "memory.deleted", effects: [[id, id]], principal_id: "fixture-delete-principal", occurred_at: firstTimestamp,
+    }]);
     const { rows: [siblings] } = await connection.query(`
       SELECT count(*) = 2 AND bool_and(deleted_at IS NULL AND text = $4) AS intact
       FROM lucid_memory.memories WHERE id = $3 AND NOT (workspace_id = $1 AND user_id = $2)
@@ -192,17 +210,17 @@ export async function prepareGuardedDelete({ database, workspace, base, key, own
     if (first === "delete") {
       assert.equal(edit.status, 404, "DELETE-first guarded PATCH reports not_found");
       error(edit, 404, "not_found");
-      return saved.updated_at;
+      return saved;
     }
     const updated = status(edit, 200, "Memory");
     assert.ok(updated.id === receipt.id && updated.created_at === receipt.created_at &&
       typeof updated.revision === "string" && updated.revision !== saved.revision && updated.text === editedText &&
       updated.source_ref === original.source && isDeepStrictEqual(updated.metadata, saved.metadata),
       "PATCH-first commits the guarded edit before deletion");
-    return updated.updated_at;
+    return updated;
   }
 
-  async function assertDeleted(lastWrite) {
+  async function assertDeleted(lastLive) {
     const tombstone = async () => {
       const { rows } = await database.query(`
         SELECT id, deleted_at, created_at = $3::timestamptz AS original_time,
@@ -211,7 +229,7 @@ export async function prepareGuardedDelete({ database, workspace, base, key, own
           edit_revision IS NULL AND previous_revision IS NULL AND previous_text IS NULL AND
           previous_metadata IS NULL AND previous_updated_at IS NULL AS scrubbed
         FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2
-      `, [...scope, receipt.created_at, lastWrite]);
+      `, [...scope, receipt.created_at, lastLive.updated_at]);
       assert.ok(rows.length === 1 && rows[0].id === receipt.id && rows[0].deleted_at &&
         rows[0].original_time && rows[0].scrubbed, "the sole guarded-delete tombstone is content-free");
       assert.equal(rows[0].same_timestamp, true, "Guarded delete assigns identical tombstone and update times");
@@ -219,11 +237,22 @@ export async function prepareGuardedDelete({ database, workspace, base, key, own
       return rows[0];
     };
     const deleted = await tombstone();
+    const deletionEvents = async () => (await database.query(`
+      SELECT sequence, occurred_at, approval_digest, effects
+      FROM lucid_memory.withdrawal_audit_events
+      WHERE workspace_id = $1 AND user_id = $2 AND operation = 'memory.deleted'
+    `, scope)).rows;
+    const expectedEvents = [{
+      sequence: lastLive.revision === saved.revision ? "3" : "4",
+      occurred_at: deleted.deleted_at, approval_digest: null, effects: [[receipt.id, lastLive.revision]],
+    }];
+    assert.deepEqual(await deletionEvents(), expectedEvents, "Delete withdraws the last committed live revision.");
     assert.ok(isDeepStrictEqual(await storedReceipt(), previousReceipt), "the guarded-delete receipt is unchanged");
     const replay = status(await submit(), 201, "Receipt");
     assert.ok(Object.keys(replay).sort().join(",") === "created_at,id" && replay.id === receipt.id &&
       replay.created_at === receipt.created_at, "replay returns the original content-free create receipt");
     status(await memory("DELETE"), 204);
+    assert.deepEqual(await deletionEvents(), expectedEvents, "Repeating DELETE adds no event.");
     assert.ok(isDeepStrictEqual(await tombstone(), deleted), "replay and repeated deletion preserve the tombstone and timestamps");
     assert.ok(isDeepStrictEqual(await storedReceipt(), previousReceipt), "replay preserves the original receipt row");
     error(await memory(), 404, "not_found");

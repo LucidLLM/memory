@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The current service on PostgreSQL schema revision 15 records a content-free audit event for each committed PATCH. The event identifies the authenticated principal and the previous and resulting revisions. Retrying an unguarded edit after a successful commit creates a separate revision and event. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- PostgreSQL schema revision 16 records one content-free audit event with the first committed direct DELETE of a live memory. It records the authenticated principal and deleted revision. Repeating DELETE preserves the tombstone and adds no event. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- The current service records a content-free audit event for each committed PATCH. The event identifies the authenticated principal and the previous and resulting revisions. Retrying an unguarded edit after a successful commit creates a separate revision and event. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
 
 - Documented scoped PostgreSQL capture of bounded withdrawal ranges, with snapshot lag reporting and recovery from missed checkpoint publication. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)
 - Documented which mutations have ledger evidence and how their committed actions, retries and no-ops affect audit coverage. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)

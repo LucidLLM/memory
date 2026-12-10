@@ -424,7 +424,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             const patch = operation.id === "patchMemory" ? parse(schemas.Patch, await readJson(request, response)) : undefined;
             await requireReady();
             if (operation.id === "deleteMemory") {
-              if (!await store.delete(scope, id)) throw missing();
+              if (!await store.delete(scope, requireAuthority(principalId), id)) throw missing();
               response.status(204).end();
               return;
             }

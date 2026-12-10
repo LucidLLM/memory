@@ -47,6 +47,8 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?,retain_history?,change_reason?,evidence_refs?}` with text, metadata or evidence | `200`, updated Memory record |
 | `DELETE /v1/memories/{id}` | Query `user_id` | `204`, empty response |
 
+From schema revision 16, the first successful direct DELETE of a live record commits a [content-free audit event](operations.md#mutation-audit-coverage) together with the tombstone. If the ledger write fails, the record, retained history and semantic projection remain intact. An authorized repeat against a tombstone returns `204` without appending an event.
+
 Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
 
 A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when supplied at creation or inherited through an approved consolidation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
@@ -165,7 +167,7 @@ Use the `revision` from the live record you are editing as `if_revision` in PATC
 
 A scoped live record with a different revision returns `409 revision_conflict` without writing data. Get the record again and let the user review the latest values before submitting another edit. The error does not return either revision or record content. Missing, deleted and out-of-scope records share the existing `404 not_found` behavior. Add receipts stay unchanged. Treat the revision token as an opaque precondition for the inspected record. The bearer credential and user scope continue to govern authorization.
 
-In the current service build on schema revision 15, each successful PATCH commits its [content-free revision transition](operations.md#mutation-audit-coverage) in the same transaction as the edit. If the ledger write fails, the edit and its effects on history and semantic indexing roll back together.
+In the current service build, each successful PATCH commits its [content-free revision transition](operations.md#mutation-audit-coverage) in the same transaction as the edit. If the ledger write fails, the edit and its effects on history and semantic indexing roll back together.
 
 Unguarded PATCH applies the edit to the live revision when the write takes its lock. After an ambiguous outcome, read the current record before deciding whether to send another edit. Repeating an unguarded request after it committed creates another revision and audit event, even when the values match.
 

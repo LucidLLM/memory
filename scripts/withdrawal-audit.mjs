@@ -105,10 +105,10 @@ function validEffects(effects) {
     effects.every((effect, index) => validEffect(effect) && (index === 0 || effects[index - 1][0] < effect[0]));
 }
 
-function validCreateEffect(effects) {
+function validSingleRevisionEffect(effects, operation) {
   if (!Array.isArray(effects) || effects.length !== 1 || !Array.isArray(effects[0]) || effects[0].length !== 2) return false;
   const [id, revision] = effects[0];
-  return matches(id, uuid) && id === revision;
+  return matches(id, uuid) && (operation === "memory.created" ? id === revision : matches(revision, uuid));
 }
 
 function validPatchEffect(effects) {
@@ -120,7 +120,7 @@ function validPatchEffect(effects) {
 function validMutation(format, operation, digest, effects) {
   if (format === 1 && operation === "evidence.withdrawn") return matches(digest, hash) && validEffects(effects);
   if (format !== 2 || digest !== null) return false;
-  if (operation === "memory.created") return validCreateEffect(effects);
+  if (operation === "memory.created" || operation === "memory.deleted") return validSingleRevisionEffect(effects, operation);
   return operation === "memory.patched" && validPatchEffect(effects);
 }
 

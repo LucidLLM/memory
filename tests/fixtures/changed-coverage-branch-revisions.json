@@ -467,6 +467,74 @@
           ]
         }
       ]
+    },
+    "4394f7a46811805cb6ba70dd60fe2aeb08ba24392991d3d8cabbf0dddde43e77": {
+      "reviews": [
+        {
+          "owners": [
+            150,
+            186,
+            194,
+            205,
+            207,
+            212,
+            218,
+            219,
+            220,
+            233,
+            426,
+            427,
+            431,
+            442,
+            444,
+            445
+          ],
+          "anchors": {
+            "151": 2,
+            "152": 1,
+            "189": 1,
+            "205": 3,
+            "207": 1,
+            "212": 2,
+            "218": 1,
+            "219": 1,
+            "220": 2,
+            "221": 1,
+            "223": 1,
+            "236": 2,
+            "370": 1,
+            "426": 1,
+            "427": 3,
+            "432": 4,
+            "433": 2,
+            "442": 2,
+            "444": 1,
+            "445": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."
+          ]
+        },
+        {
+          "owners": [
+            194,
+            233,
+            426,
+            427
+          ],
+          "anchors": {
+            "426": 1,
+            "427": 3
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -673,6 +741,30 @@
             "database status checks the PostgreSQL engine before reading migration rows",
             "database status checks the migration ledger and read capability on supported PostgreSQL",
             "Audit migration verified: schema-14 checkpoint, retained revisions and receipts survive the upgrade.",
+            "Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener."
+          ]
+        }
+      ]
+    },
+    "f6e9ca2459ccaba778d842e2cde28555a448b609999e92e62ef4536ca8d378dd": {
+      "reviews": [
+        {
+          "owners": [
+            82
+          ],
+          "anchors": {
+            "86": 1,
+            "87": 2,
+            "88": 2,
+            "90": 2,
+            "91": 2,
+            "108": 3,
+            "124": 1
+          },
+          "checks": [
+            "database status checks the PostgreSQL engine before reading migration rows",
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade.",
             "Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener."
           ]
         }
@@ -996,6 +1088,84 @@
           ]
         }
       ]
+    },
+    "a961e325a9144d753f16e1e0ef3b676a8b06a3dd21fcbcf880da41d1e2a4214a": {
+      "reviews": [
+        {
+          "owners": [
+            172,
+            178,
+            269,
+            276,
+            430,
+            433,
+            434,
+            435,
+            443,
+            462,
+            508,
+            620,
+            626,
+            631,
+            639,
+            640
+          ],
+          "anchors": {
+            "172": 1,
+            "178": 3,
+            "182": 1,
+            "276": 2,
+            "430": 1,
+            "433": 1,
+            "434": 3,
+            "435": 2,
+            "437": 2,
+            "443": 2,
+            "462": 2,
+            "508": 1,
+            "620": 2,
+            "626": 2,
+            "631": 2,
+            "639": 2,
+            "640": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Mutation audit verified: unguarded contenders recorded distinct ordered revisions.",
+            "Delete timestamp verified: one clock sample sets both timestamps and a repeated delete preserves them.",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."
+          ]
+        },
+        {
+          "owners": [
+            269,
+            276,
+            430,
+            508,
+            639,
+            640
+          ],
+          "anchors": {
+            "276": 2,
+            "430": 1,
+            "508": 1,
+            "639": 2,
+            "640": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Mutation audit verified: unguarded contenders recorded distinct ordered revisions.",
+            "Delete timestamp verified: one clock sample sets both timestamps and a repeated delete preserves them.",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
@@ -1071,6 +1241,27 @@
             "compiled service and migration commands use a real isolated PostgreSQL 16 database",
             "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
             "Audit migration verified: schema-14 checkpoint, retained revisions and receipts survive the upgrade."
+          ]
+        }
+      ]
+    },
+    "e5ac626902c3521910aff10287f312d7d86020ccd98ccf124a6018cbd2647f72": {
+      "reviews": [
+        {
+          "owners": [
+            33,
+            34,
+            43
+          ],
+          "anchors": {
+            "33": 2,
+            "34": 2,
+            "43": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade."
           ]
         }
       ]

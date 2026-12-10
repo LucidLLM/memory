@@ -405,6 +405,8 @@ Run `bash scripts/autodev-verify E02` from the repository root. It retains 1D an
 - Retain the current token across a service restart and Compose restore. Clear the stored token on deletion. Verify independent post-restore edits produce different revisions.
 - Exercise matched and stale writes through installed SDKs. Two Chromium contexts verify that a competing session can change the record and that a stale draft survives until explicit review and resubmission.
 
+The [PostgreSQL service suite](../tests/integration/service.test.mjs) also verifies direct deletion auditing. It upgrades a populated schema-15 ledger with an existing tombstone, verifies its earlier withdrawal checkpoint and appends a new direct delete. It checks concurrent deletes, both orderings of a racing guarded edit and delete, denied requests, and suppressed deletes and audit inserts. Those assertions verify the committed revision, original receipt, tombstone timestamp and rollback of history and the semantic projection. The [offline verifier tests](../tests/withdrawal-audit-verifier.test.mjs) check signed ranges with direct delete events and reject malformed or replaced effects.
+
 ## E03 previous-version acceptance
 
 Run `bash scripts/autodev-verify E03` from the repository root. The gate retains 1D, E01 and E02 and requires these additional checks.

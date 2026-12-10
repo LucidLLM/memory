@@ -176,6 +176,17 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     const late = await add("An additional matching record", [evidenceRef]);
     await assert.rejects(owner.applyEvidenceWithdrawal(approval), conflict);
     assert.deepEqual(await read(kept.id), current);
+    const beforeDelete = await readAudit();
+    const deleteLate = () => owner.delete({ ...scope, id: late.id });
+    for (const [client, targetScope, denied] of [
+      [reader, scope, { status: 403, code: "forbidden" }],
+      [foreign, scope, { status: 404, code: "not_found" }],
+      [owner, otherScope, { status: 404, code: "not_found" }],
+    ]) {
+      await assert.rejects(client.delete({ ...targetScope, id: late.id }), denied);
+    }
+    assert.deepEqual(await readAudit(), beforeDelete, "Denied deletions leave no audit event in the original scope.");
+    assert.deepEqual(await Promise.all([deleteLate(), deleteLate()]), [undefined, undefined]);
     const prefixEvents = await readAudit();
     const created = ({ id }) => ["memory.created", [[id, id]]];
     const patched = (previous, updated) => ["memory.patched", [[updated.id, previous, updated.revision]]];
@@ -183,6 +194,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
       created(fallback), created(removed), created(kept),
       patched(oldest.revision, shared), patched(shared.revision, intermediate), patched(intermediate.revision, current),
       created(historyOnly), patched(historyOnly.id, historyOnlyBefore), patched(before.revision, changed), created(late),
+      ["memory.deleted", [[late.id, late.id]]],
     ]);
     const createEvent = prefixEvents[1];
     assert.equal(createEvent.principal_id, principalId);
@@ -190,8 +202,17 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     assert.equal(createEvent.approval_digest, null);
     const createCanaries = [withdrawnInput.text, "obsoleteFlag", evidenceRef, addOptions.idempotencyKey, apiKey];
     for (const canary of createCanaries) assert.ok(!JSON.stringify(createEvent).includes(canary));
+    const deletion = prefixEvents.at(-1);
+    const { rows: [lateTombstone] } = await database.query(`
+      SELECT deleted_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+    `, [workspace, userId, late.id]);
+    assert.equal(deletion.principal_id, principalId);
+    assert.equal(deletion.approval_digest, null);
+    assert.deepEqual(deletion.occurred_at, lateTombstone.deleted_at);
+    for (const canary of [...createCanaries, "An additional matching record"]) {
+      assert.ok(!JSON.stringify(deletion).includes(canary));
+    }
     const head = prefixEvents.length;
-    await owner.delete({ ...scope, id: late.id });
 
     for (const record of [changed, current]) {
       await owner.indexMemory({ ...scope, id: record.id, ifRevision: record.revision });
@@ -249,7 +270,11 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
           if (action !== "create") {
             await assert.rejects(owner.applyEvidenceWithdrawal(approval), { status: 500, code: "internal_error" });
           }
+          if (action === "delete") {
+            await assert.rejects(owner.delete({ ...scope, id: kept.id }), { status: 404, code: "not_found" });
+          }
           if (action === "audit") {
+            await assert.rejects(owner.delete({ ...scope, id: kept.id }), { status: 500, code: "internal_error" });
             await assert.rejects(edit(kept.id, {
               text: "Synthetic guarded edit rollback", retainHistory: true, changeReason: "Synthetic rollback reason",
             }), { status: 500, code: "internal_error" });

@@ -4,7 +4,7 @@ import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecis
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
-import { appendCreateAudit, appendPatchAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+import { appendCreateAudit, appendDeleteAudit, appendPatchAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -273,7 +273,7 @@ export class MemoryStore {
           revision, ...(replacement.source_ref === undefined ? {} : { sourceRef: replacement.source_ref }),
           consolidatedFrom: { id: removeId, revision: removeRevision },
         });
-        if (!survivor || (await this.deleteMemories(client, scope, [removeId])) !== 1) {
+        if (!survivor || (await this.deleteMemories(client, scope, [removeId])).length !== 1) {
           throw new Error("The locked consolidation records could not be updated.");
         }
       }
@@ -427,7 +427,7 @@ export class MemoryStore {
       const deletedIds = plans.filter(({ item }) => item.action === "delete").map(({ item }) => item.id);
       const keptIds = [];
       const effects: WithdrawalEffect[] = [];
-      if (await this.deleteMemories(client, scope, deletedIds) !== deletedIds.length) {
+      if ((await this.deleteMemories(client, scope, deletedIds)).length !== deletedIds.length) {
         throw new Error("The reviewed evidence records could not be deleted.");
       }
       for (const { item, history } of plans) {
@@ -505,7 +505,7 @@ export class MemoryStore {
       if (rows.some(({ id, revision }) => revisions.get(id) !== revision)) return "revision_conflict";
       if (rows.some(({ eligible }) => eligible !== true)) return "retention_conflict";
 
-      if (await this.deleteMemories(client, scope, deletedIds) !== deletedIds.length) {
+      if ((await this.deleteMemories(client, scope, deletedIds)).length !== deletedIds.length) {
         throw new Error("The locked retention records could not be deleted.");
       }
       const applied = await client.query(`
@@ -633,20 +633,28 @@ export class MemoryStore {
     });
   }
 
-  async delete(scope: Scope, id: string): Promise<boolean> {
-    return (await this.deleteMemories(this.pool, scope, [id])) === 1;
+  async delete(scope: Scope, principalId: string, id: string): Promise<boolean> {
+    return transaction(this.pool, async (client) => {
+      const [deleted] = await this.deleteMemories(client, scope, [id]);
+      if (!deleted) return false;
+      if (deleted.live_revision !== null) {
+        await appendDeleteAudit(client, scope, principalId, deleted.id, deleted.live_revision, deleted.deleted_at);
+      }
+      return true;
+    });
   }
 
-  private async deleteMemories(connection: Pool | PoolClient, scope: Scope, ids: string[]): Promise<number | null> {
-    const { rowCount } = await connection.query(`
+  private async deleteMemories(client: PoolClient, scope: Scope, ids: string[]) {
+    const { rows } = await client.query<{ id: string; live_revision: string | null; deleted_at: Date }>(`
       WITH locked_memory AS MATERIALIZED (
-        SELECT workspace_id, user_id, id, deleted_at, updated_at
+        SELECT workspace_id, user_id, id, deleted_at, updated_at,
+          CASE WHEN deleted_at IS NULL THEN coalesce(edit_revision, id) END AS live_revision
         FROM lucid_memory.memories
         WHERE ${scopedIds}
         ORDER BY id FOR NO KEY UPDATE
       ),
       deletion_time AS MATERIALIZED (
-        SELECT workspace_id, user_id, id,
+        SELECT workspace_id, user_id, id, live_revision,
           coalesce(deleted_at, greatest(clock_timestamp()::timestamptz(3), updated_at)) AS stamp
         FROM locked_memory
       )
@@ -659,7 +667,8 @@ export class MemoryStore {
       FROM deletion_time
       WHERE target.workspace_id = deletion_time.workspace_id AND target.user_id = deletion_time.user_id
         AND target.id = deletion_time.id
+      RETURNING target.id, deletion_time.live_revision, target.deleted_at
     `, [scope.workspace, scope.user, ids]);
-    return rowCount;
+    return rows;
   }
 }

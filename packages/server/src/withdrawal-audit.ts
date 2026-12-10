@@ -12,7 +12,8 @@ type PatchEffect = [id: string, previousRevision: string, resultingRevision: str
 type Mutation =
   | [format: 1, operation: "evidence.withdrawn", digest: string, effects: WithdrawalEffect[]]
   | [format: 2, operation: "memory.created", digest: null, effects: [[id: string, revision: string]]]
-  | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]];
+  | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]]
+  | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]];
 
 const genesisHash = "0".repeat(64);
 
@@ -60,4 +61,10 @@ export function appendPatchAudit(
   return appendAudit(client, scope, principalId, updated.updated_at, [
     2, "memory.patched", null, [[updated.id, previousRevision, updated.revision]],
   ]);
+}
+
+export function appendDeleteAudit(
+  client: PoolClient, scope: Scope, principalId: string, id: string, previousRevision: string, deletedAt: Date,
+): Promise<string> {
+  return appendAudit(client, scope, principalId, deletedAt.toISOString(), [2, "memory.deleted", null, [[id, previousRevision]]]);
 }
