@@ -34,7 +34,7 @@ Run the fast contributor gate from the repository root.
 bash scripts/autodev-verify quality
 ```
 
-The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only PR workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
+The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only browser verification workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C on pull requests and pushes to `main` or `automation/lucid-memory-subscription`, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
 
 For a behavior change, record the oldest supported caller or stored state, add a matching regression or acceptance check, and include the focused and cumulative results against the tested commit. Record coverage for changed executable code and name the test that proves each changed critical branch. Preserve first-failure evidence before retrying and record the reason for any exclusion and its compensating check.
 

@@ -7,13 +7,17 @@ import test from "node:test";
 import { createMemoryApp, createReadinessMonitor } from "@lucidllm/memory-server";
 import { closeServer, endpoint, listen, request, status, error } from "./integration/service-fixture.mjs";
 
-async function probeFixture(t) {
+async function migrationLedger() {
   const migrations = new URL("../packages/server/migrations/", import.meta.url);
   const files = (await readdir(migrations)).sort();
-  const ledger = await Promise.all(files.map(async (file, index) => ({
+  return Promise.all(files.map(async (file, index) => ({
     version: index + 1,
     checksum: createHash("sha256").update(await readFile(new URL(file, migrations))).digest("hex"),
   })));
+}
+
+async function probeFixture(t) {
+  const ledger = await migrationLedger();
   let elapsed = 0;
   t.mock.method(performance, "now", () => elapsed);
   t.mock.timers.enable({ apis: ["setInterval"] });
@@ -241,4 +245,82 @@ test("monitored HTTP readiness and memory requests are SQL-free gates and invali
   error(await list(), 503, "unavailable");
   status(await request(base, "/health"), 200, "Status");
   assert.deepEqual(queries, Array(8 + invalidatingFailures.length).fill(productQuery));
+});
+
+test("legacy HTTP hosts probe PostgreSQL before every ready check and scoped operation", async (t) => {
+  const ledger = await migrationLedger();
+  const calls = [];
+  let usable = true;
+  const pool = {
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.startsWith("SELECT to_regclass(")) {
+        return { rows: [{ present: true, version: 160_016, encoding: "UTF8" }] };
+      }
+      if (sql.startsWith("SELECT version, checksum")) return { rows: ledger };
+      if (sql.startsWith("SELECT current_setting('transaction_read_only')")) return { rows: [{ usable }] };
+      return { rows: [] };
+    },
+  };
+  const key = "synthetic-legacy-key";
+  const workspace = "synthetic-legacy-workspace";
+  const user = "synthetic-legacy-user";
+  const server = createServer(createMemoryApp({
+    pool, cursorSecret: "synthetic-legacy-secret", principals: [{ key, workspace }],
+  }));
+  t.after(() => closeServer(server));
+  const base = `http://127.0.0.1:${await listen(server)}`;
+  const list = () => request(base, `${endpoint}?user_id=${user}&limit=2`, { key });
+
+  status(await request(base, "/ready"), 200, "Status");
+  assert.equal(calls.length, 8);
+  assert.ok(calls.every(({ params }) => params === undefined));
+  const probe = calls.splice(0);
+
+  const result = status(await list(), 200, "ListResult");
+  assert.deepEqual(result, { items: [], next_cursor: null });
+  assert.deepEqual(calls.slice(0, -1), probe);
+  assert.match(calls.at(-1).sql, /WHERE workspace_id = \$1 AND user_id = \$2/);
+  assert.deepEqual(calls.at(-1).params, [workspace, user, null, null, 3]);
+  calls.length = 0;
+
+  usable = false;
+  error(await list(), 503, "unavailable");
+  assert.deepEqual(calls, probe.slice(0, 3), "A lost database privilege stops legacy admission before scoped SQL.");
+});
+
+test("malformed HTTP requests fail before consulting readiness or accessing storage", async (t) => {
+  const key = "synthetic-validation-key";
+  let readinessChecks = 0;
+  let storageQueries = 0;
+  const pool = { query() { storageQueries += 1; throw new Error("Unexpected storage query."); } };
+  const readiness = {
+    isReady() { readinessChecks += 1; return false; },
+    invalidate() { assert.fail("Validation does not invalidate readiness."); },
+  };
+  const server = createServer(createMemoryApp({
+    pool, readiness, cursorSecret: "synthetic-validation-secret", principals: [{ key, workspace: "synthetic-workspace" }],
+  }));
+  t.after(() => closeServer(server));
+  const base = `http://127.0.0.1:${await listen(server)}`;
+
+  error(await request(base, endpoint + "?user_id=synthetic-user", { key: "synthetic-unknown-key" }), 401, "unauthenticated");
+  for (const query of ["?", "?user_id", "?user_id=synthetic&user_id=duplicate", "?user_id=%FF", "?user_id=synthetic&limit=0"]) {
+    error(await request(base, endpoint + query, { key }), 400, "validation_error");
+  }
+  error(await request(base, endpoint + "?user_id=synthetic&cursor=synthetic-invalid-cursor", { key }), 400, "invalid_cursor");
+  error(await request(base, "/ready?unexpected=yes"), 400, "validation_error");
+
+  const create = { key, method: "POST", body: { user_id: "synthetic-user", text: "synthetic text" } };
+  error(await request(base, endpoint, create), 400, "validation_error");
+  const replay = "synthetic-validation-replay";
+  error(await request(base, endpoint, { ...create, replay, headers: { "content-type": "text/plain" } }), 415,
+    "unsupported_media_type");
+  error(await request(base, endpoint, { ...create, replay, headers: { "content-encoding": "gzip" } }), 415,
+    "unsupported_media_type");
+  error(await request(base, endpoint, {
+    ...create, replay, raw: true, body: "{", headers: { "content-encoding": "identity" },
+  }), 400, "validation_error");
+  assert.equal(readinessChecks, 0);
+  assert.equal(storageQueries, 0);
 });

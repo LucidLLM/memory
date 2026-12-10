@@ -3,7 +3,7 @@ name: LucidLLM Memory browser verification
 on:
   pull_request:
   push:
-    branches: [automation/lucid-memory-subscription]
+    branches: [main, automation/lucid-memory-subscription]
 
 permissions:
   contents: read
