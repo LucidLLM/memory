@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { schemas } from "@lucidllm/memory-contracts";
-import { captureChildCoverage, closeServer, listen, request, status } from "./service-fixture.mjs";
+import { captureChildCoverage, closeServer, error, listen, request, status, until } from "./service-fixture.mjs";
 
 async function observe(result, milliseconds, description) {
   const timer = new AbortController();
@@ -17,6 +17,46 @@ async function observe(result, milliseconds, description) {
   } finally {
     timer.abort();
   }
+}
+
+async function proveStartupDrain(database, environment, service) {
+  const lock = await database.connect();
+  let child;
+  let closed;
+  try {
+    await lock.query("BEGIN");
+    await lock.query("LOCK TABLE lucid_memory.schema_migrations IN ACCESS EXCLUSIVE MODE");
+
+    child = spawn(process.execPath, ["services/memory/dist/cli.js", "start"], {
+      env: captureChildCoverage(environment), stdio: ["ignore", "pipe", "ignore"],
+    });
+    closed = once(child, "close");
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk.toString(); });
+    await until(async () => {
+      const { rows: [witness] } = await database.query(`
+        SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND query LIKE 'SELECT version, checksum FROM lucid_memory.schema_migrations%') AS held
+      `);
+      return witness.held;
+    }, "initial readiness probe to be held on the owned migration ledger", 2_000);
+    status(await request(service, "/health"), 200, "Status");
+    error(await request(service, "/ready"), 503, "unavailable");
+    assert.equal(child.kill("SIGTERM"), true);
+    await until(() => output.includes('"event":"service_stopping"'), "shutdown to close admission while validation is held", 1_500);
+    assert.equal(child.exitCode, null, "The host must drain the active probe before exiting.");
+    await lock.query("ROLLBACK");
+    assert.deepEqual(await observe(closed, 7_500, "The service must exit after the held startup probe drains."), [0, null]);
+    assert.ok(output.includes('"event":"service_stopped"'));
+    assert.ok(!output.includes('"event":"service_listening"'), "Shutdown during initial validation suppresses the startup event.");
+  } finally {
+    lock.release(true);
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await observe(closed, 3_000, "The owned startup fixture child must be reaped.");
+    }
+  }
+  console.log("Standalone startup drain verified: liveness stayed available while initial validation held admission closed, then one signal drained the probe.");
 }
 
 export async function proveStandaloneCliMatrix({ database, connectionString, adminEnv, incompatibleUrl, service }) {
@@ -99,6 +139,7 @@ export async function proveStandaloneCliMatrix({ database, connectionString, adm
           (SELECT count(*)::integer FROM lucid_memory.add_receipts) AS receipts`);
       assert.deepEqual(state, { versions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], memories: 0, receipts: 0 },
         "Repeated migration and status must leave the exact durable ledger and no writes.");
+      await proveStartupDrain(inspection, env, service);
     } finally {
       await inspection.end();
     }

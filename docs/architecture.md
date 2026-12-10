@@ -59,10 +59,10 @@ Delete is an atomic scoped state transition. It removes text and metadata from t
 1. Validate configuration explicitly and construct dependencies.
 2. Run migrations as an independently authorized operator action.
 3. Start HTTP and store the resources the process owns.
-4. Return readiness only when the DB and its migrations meet this build's requirements.
+4. Validate PostgreSQL and its migrations independently of HTTP work. Use the freshness-bounded [readiness monitor](decisions/0001-monitor-database-readiness.md) to admit traffic.
 5. Log safe, bounded diagnostics and honor shutdown. Clear readiness, drain requests, then close resources.
 
-Packages remain inert when loaded. The host chooses when to start timers, connect storage or run the service. Phase 1 work is synchronous. A later worker is a separate explicit lifecycle that preserves scope and owns its leases and shutdown.
+Packages remain inert when loaded. The host chooses when to start timers, connect storage or run the service. Phase 1 memory operations run within their requests. The host owns the background validation timer. A later worker is a separate explicit lifecycle that preserves scope and owns its leases and shutdown.
 
 ## Identity
 

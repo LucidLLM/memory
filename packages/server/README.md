@@ -1,6 +1,6 @@
 # @lucidllm/memory-server
 
-The package exports `createMemoryApp`, `migrate` and `databaseStatus`. Pass the app an operator-owned PostgreSQL pool, trusted workspace principals and a separate cursor secret. The `serverState` scaffold export remains available. See [workspace verification](../../docs/development.md#install-and-build).
+The package exports `createMemoryApp`, `createReadinessMonitor`, `migrate` and `databaseStatus`. Pass the app an operator-owned PostgreSQL pool, trusted workspace principals and a separate cursor secret. The `serverState` scaffold export remains available. See [workspace verification](../../docs/development.md#install-and-build).
 
 Embeddable TypeScript server library for hosting the Memory v1 HTTP service. The first-party standalone host composes it from `services/memory`. The dashboard BFF connects through the public [HTTP client](../client/README.md) so it exercises the same boundary as customer applications.
 
@@ -19,7 +19,8 @@ Depend on [contracts](../contracts/README.md) and [core](../core/README.md). Kee
 1. Supply validated service configuration, trusted credential resolution, and an explicit PostgreSQL pool or connection configuration.
 2. Apply the documented migrations with the administrative command and confirm the schema.
 3. Construct the service, mount its Express router, and expose liveness and readiness at the documented host paths. Keep route configuration coherent with the public SDK base URL.
-4. Stop accepting traffic, drain bounded work and close owned resources on host shutdown. Injected pools remain the responsibility of the host unless ownership was transferred explicitly.
+4. To run background readiness validation, construct `createReadinessMonitor(pool)`, pass it as `readiness`, and call `start()` during host startup. The app stays unready until the first successful probe. Wire the pool's idle-client error handler to `invalidate()` alongside the host's safe logging. Existing code that omits `readiness` keeps using on-demand validation.
+5. On shutdown, stop accepting traffic and call the monitor's `stop()` to clear readiness and future probes. Drain admitted work and await `stop()` before ending the owned pool.
 
 ## Verification and packaging
 

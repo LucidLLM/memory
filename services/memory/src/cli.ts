@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { ollamaEmbedding } from "./embedding.js";
-import { createMemoryApp, databaseStatus, migrate } from "@lucidllm/memory-server";
+import { createMemoryApp, createReadinessMonitor, databaseStatus, migrate } from "@lucidllm/memory-server";
 import { databaseUrl, readSettings } from "./config.js";
 
 function log(event: object): void {
@@ -62,12 +62,17 @@ async function serve() {
   const settings = readSettings(process.env);
   const embedding = ollamaEmbedding(process.env);
   const database = pool(settings.connectionString);
-  const shutdown = createShutdown(database, {
+  const readiness = createReadinessMonitor(database);
+  database.on("error", readiness.invalidate);
+  const shutdown = createShutdown({ end: async () => {
+    await readiness.stop();
+    await database.end();
+  } }, {
     log, fail: () => { process.exitCode = 1; }, hardExit: () => process.exit(1),
   });
   const app = createMemoryApp({
     pool: database, principals: [{ key: settings.apiKey, workspace: settings.workspace }],
-    cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log, embedding,
+    cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log, embedding, readiness,
   });
   const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
   const listening = await bind(server, settings.port, settings.host).then(() => true, () => false);
@@ -76,10 +81,15 @@ async function serve() {
     throw new Error("Service could not bind the configured address.");
   }
   function signal() {
+    void readiness.stop();
     void shutdown.stop(server);
   }
   process.once("SIGTERM", signal);
   process.once("SIGINT", signal);
+  await readiness.start();
+  if (!shutdown.accepting()) {
+    return;
+  }
   log({ event: "service_listening", port: settings.port });
 }
 

@@ -1,6 +1,6 @@
 import { contractState, schemas, type Add, type ScaffoldState } from "@lucidllm/memory-contracts";
 import { addFingerprint, coreState } from "@lucidllm/memory-core";
-import { createMemoryApp, serverState, type MemoryAppOptions } from "@lucidllm/memory-server";
+import { createMemoryApp, createReadinessMonitor, serverState, type MemoryAppOptions, type ReadinessGate } from "@lucidllm/memory-server";
 import { clientState, createMemoryClient, type EvidenceLookupPage, type EvidenceWithdrawalPreview,
   type EvidenceWithdrawalReceipt } from "@lucidllm/memory";
 import { browserClientState, createHostMemoryClient, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type SemanticIndexReceipt, type HostMemoryClient } from "@lucidllm/memory/browser";
@@ -18,6 +18,12 @@ export const states: ScaffoldState[] = [
 export const typedAdd: Add = schemas.Add.parse({ user_id: "fixture", text: "synthetic" });
 export const typedFingerprint: string = addFingerprint(typedAdd);
 export const buildApp: (options: MemoryAppOptions) => ReturnType<typeof createMemoryApp> = createMemoryApp;
+export function buildReadiness(pool: MemoryAppOptions["pool"]): ReadinessGate & {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+} {
+  return createReadinessMonitor(pool);
+}
 
 const browser = createHostMemoryClient({ basePath: "/api/memory" });
 export const browserConsumer: HostMemoryClient = browser;

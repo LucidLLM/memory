@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The standalone service validates PostgreSQL in the background. Healthy memory requests issue zero readiness SQL statements. The host opens admission after validation and closes it when shutdown starts. See [operator readiness and failure behavior](docs/operations.md#health-failures-and-shutdown).
+- In a disposable PostgreSQL 16 benchmark with 16 clients, median round point-read latency fell from 70.05 to 23.84 ms at p50 and from 126.25 to 36.83 ms at p95 across three 1,024-request rounds, and every measured candidate round met the frozen comparison budgets. [Concurrent readiness benchmark](docs/testing.md#concurrent-readiness-benchmark)
+
 ## 1.1.1
 
 - Corrected the supported schema revision to 11 across the operator and test guides, and clarified the Compose upgrade sequence. HTTP v1 and PostgreSQL schema revision 11 carry forward from 1.1.0.

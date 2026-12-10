@@ -5,6 +5,7 @@ import { limits, operations, schemas, type ErrorCode } from "@lucidllm/memory-co
 import { normalizeEmbedding } from "@lucidllm/memory-core";
 import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
+import { databaseOperationAvailability, type ReadinessGate } from "./readiness.js";
 import { MemoryStore } from "./storage.js";
 
 const messages: Record<ErrorCode, string> = {
@@ -105,6 +106,7 @@ export type MemoryAppOptions = {
   cursorSecret: string;
   embedding?: MemoryEmbeddingProvider | undefined;
   accepting?: () => boolean;
+  readiness?: ReadinessGate;
   log?: (event: RequestEvent) => void;
 };
 
@@ -168,10 +170,6 @@ export function createMemoryApp(options: MemoryAppOptions) {
     return match;
   }
 
-  async function requireReady() {
-    if (options.accepting?.() === false || await databaseStatus(options.pool) !== "ready") throw unavailable();
-  }
-
   app.disable("x-powered-by");
   app.disable("etag");
   app.enable("case sensitive routing");
@@ -211,6 +209,20 @@ export function createMemoryApp(options: MemoryAppOptions) {
         return;
       }
       response.locals.route = operation.path;
+      let admitted = false;
+
+      async function requireReady() {
+        if (options.accepting?.() === false) throw unavailable();
+        let ready: boolean;
+        if (options.readiness) {
+          ready = options.readiness.isReady();
+        } else {
+          ready = await databaseStatus(options.pool) === "ready";
+        }
+        if (!ready) throw unavailable();
+        admitted = operation.id !== "ready";
+      }
+
       async function respond() {
         const workspaceValue: unknown = response.locals.workspace;
         const query = queryValues(request);
@@ -424,7 +436,17 @@ export function createMemoryApp(options: MemoryAppOptions) {
           }
         }
       }
-      void respond().catch(next);
+      void respond().catch((error: unknown) => {
+        if (admitted && options.readiness) {
+          const availability = databaseOperationAvailability(error);
+          if (availability === "invalidate") options.readiness.invalidate();
+          if (availability) {
+            next(unavailable());
+            return;
+          }
+        }
+        next(error);
+      });
     });
   }
   app.use((_request: Request, _response: Response, next: NextFunction) => next(missing()));

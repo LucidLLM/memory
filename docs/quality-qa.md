@@ -214,13 +214,13 @@ The harness drops the constraint, retries using the original key and checks one 
 
 ## Readiness request methods
 
-Run the [live PostgreSQL suite](testing.md#service-and-postgresql-tests). On the same healthy loopback HTTP v1 application, expect HEAD /ready to return a correlated 404 with no-store and an empty body. It must start zero database probes. GET /ready must return a correlated 200 with no-store and the ready JSON body after all started PostgreSQL probes complete. The fixture closes its listener and removes its owned database.
+Run the [live PostgreSQL suite](testing.md#service-and-postgresql-tests). On a healthy embedded loopback HTTP v1 application using on-demand validation, expect HEAD /ready to return a correlated 404 with no-store and an empty body. It must start zero database probes. GET /ready must return a correlated 200 with no-store and the ready JSON body after all started PostgreSQL probes complete. The fixture closes its listener and removes its owned database.
 
 In a disposable compiled app, omit only the explicit method guard. The same HEAD request must fail at `HEAD readiness must return HTTP 404` with HTTP 200. Retain the fixed assertion and fixture cleanup.
 
 ## Server startup and request guards
 
-Run the native server app tests after the workspace build. Empty or duplicate principal settings fail before pool access or diagnostics. The internal error adapter checks safe correlated responses for ordinary body dependency errors and delegates a fixed error when a response has already started. The public server entry still exposes the same API.
+Run the native server app tests after the workspace build. Empty or duplicate principal settings fail before pool access or diagnostics. The internal error adapter checks safe correlated responses for ordinary body dependency errors and delegates a fixed error when a response has already started. The public server entry also exports the optional readiness monitor.
 
 Run the [live PostgreSQL suite](testing.md#service-and-postgresql-tests). A missing query value and a JSON request without a body return correlated 400 errors before PostgreSQL. Send a scoped GET with no `limit` and compare the first 20 ordered records. Continue with the issued cursor and no `limit`. The response contains the one remaining record and a null cursor. Neighboring scopes stay out of the page. The fixture removes all seeded rows and checks zero corresponding receipts.
 
@@ -292,7 +292,7 @@ The [TypeScript mutation scope](testing.md#bounded-mutation-checks) removes only
 
 ## Database connection loss during create
 
-Run the [focused PostgreSQL suite](testing.md#service-and-postgresql-tests) and the cumulative E12 gate. The isolated PostgreSQL 16.16 fixture stages the row and verifies the exact linked receipt in the same transaction before blocking the memory INSERT. An independent fixture connection locates the sole session waiting on its advisory lock and ends that session. Expect a generic correlated HTTP 503, then check health and readiness on the same standalone process. PostgreSQL must have zero rows and receipts for the fixture scope before retry. Retry with the original key and verify the public row, the exact replayed receipt and one linked pair in PostgreSQL.
+Run the [focused PostgreSQL suite](testing.md#service-and-postgresql-tests) and the cumulative E12 gate. The isolated PostgreSQL 16.16 fixture stages the row and verifies the exact linked receipt in the same transaction before blocking the memory INSERT. An independent fixture connection locates the sole session waiting on its advisory lock and ends that session. Expect a generic correlated HTTP 503. Health remains available and readiness drops immediately on the same standalone process. Wait for successful background validation before retrying. PostgreSQL must have zero rows and receipts for the fixture scope before retry. Retry with the original key and verify the public row, the exact replayed receipt and one linked pair in PostgreSQL.
 
 Use `bash scripts/autodev-verify mutation typescript` to check the exact native assertions for a missing client error listener, a listener that handles only the first error, and a listener retained after release. To reproduce the original HTTP failure, use an isolated source copy and remove the checkout listener registration while keeping the live regression. The fixture must reach the PostgreSQL connection-loss observation, and `interrupted create must return HTTP 503` must fail. Retain the fixed observation and assertion, command exit and verified fixture cleanup.
 

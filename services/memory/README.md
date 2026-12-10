@@ -21,7 +21,7 @@ This workspace runs LucidLLM Memory as an independently deployable Node.js 24 ES
 
 The local default binds to loopback. Wider deployment uses TLS at the ingress and an explicit network binding. The environment table gives the configuration names for source installs. Inject secrets through the operator's process environment.
 
-Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. Readiness and memory operations require PostgreSQL 16, the expected migration checksum, the required database grants, and writable sessions. Migrations run through an explicit command. On shutdown, readiness drops first, HTTP work drains within a bounded timeout, then the pool closes. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
+Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. The host checks PostgreSQL 16, the expected migration checksum, runtime grants and writable sessions before admitting memory operations, and refreshes readiness in the background. Migrations run through an explicit command. On shutdown, readiness drops first, the refresh timer stops, then the host drains HTTP work and the active probe before closing the pool. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
 
 The standalone service owns Memory data. The [full demo](../../docs/demo.md) uses it over HTTP and keeps application identity and presentation state in its own boundary.
 

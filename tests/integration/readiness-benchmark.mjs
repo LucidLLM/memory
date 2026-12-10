@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { availableParallelism, cpus, release, totalmem } from "node:os";
 import pg from "pg";
-import { createMemoryApp } from "@lucidllm/memory-server";
+import * as memoryServer from "@lucidllm/memory-server";
 import {
   byId, closeServer, createServiceFixture, endpoint, error, listen, request, sandboxDocker, search, status,
 } from "./service-fixture.mjs";
@@ -36,7 +36,10 @@ function isReadinessProbe(text) {
 class MeasuredPool extends pg.Pool {
   connect(callback) {
     const sample = requestSample.getStore();
-    if (!sample) return super.connect(callback);
+    if (!sample) {
+      // Pool callbacks dispatched by a releasing request must still attribute probe work to the monitor.
+      return callback ? super.connect((...args) => requestSample.run(undefined, () => callback(...args))) : super.connect();
+    }
     const started = performance.now();
     const queued = this.idleCount === 0 && this.totalCount >= poolSettings.max;
     const record = () => sample.acquisitions.push({ ms: performance.now() - started, queued });
@@ -196,6 +199,7 @@ async function benchmark() {
   const harnessSha256 = createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
   const fixture = createServiceFixture();
   let pool;
+  let readiness;
   let server;
   let capture;
   let phase = "disposable database setup";
@@ -213,8 +217,15 @@ async function benchmark() {
       "SELECT datcollate AS collation, datctype AS ctype FROM pg_database WHERE datname = current_database()",
     );
     pool = measuredPool(environment.connectionString);
-    const app = createMemoryApp({
-      pool, cursorSecret: environment.cursorSecret,
+    // Use one harness for both the historical app and the monitor-enabled host.
+    readiness = memoryServer.createReadinessMonitor?.(pool);
+    if (readiness) {
+      pool.on("error", readiness.invalidate);
+      await readiness.start();
+      assert.equal(readiness.isReady(), true);
+    }
+    const app = memoryServer.createMemoryApp({
+      pool, cursorSecret: environment.cursorSecret, readiness,
       principals: [
         { key: environment.apiKey, workspace: environment.workspace },
         { key: environment.workspaceBKey, workspace: "benchmark-other-workspace" },
@@ -278,6 +289,7 @@ async function benchmark() {
       if (server?.listening) await closeServer(server);
     } finally {
       try {
+        await readiness?.stop();
         if (pool) await pool.end();
       } finally {
         await fixture.close();

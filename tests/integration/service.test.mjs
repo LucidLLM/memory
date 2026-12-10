@@ -981,6 +981,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const { database, container, dbPassword, apiKey, workspaceBKey, cursorSecret, logs, connectionString,
     mapping, version, service, workspace, adminEnv } = await fixture.initialize();
   const { start, runCommand } = fixture;
+  const stopStandalone = async (child) => {
+    const closed = once(child, "close", { signal: AbortSignal.timeout(8_000) });
+    void closed.catch(() => {}); // Preserve the signal assertion if the child has already exited.
+    assert.equal(child.kill("SIGTERM"), true);
+    assert.deepEqual(await closed, [0, null]);
+  };
   report(`loopback PostgreSQL ${version.version.split(" ")[0]}`);
 
   const user = "fixture-user-a";
@@ -1003,6 +1009,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       "SELECT current_setting('server_encoding') AS encoding, to_regnamespace('lucid_memory') IS NULL AS no_schema",
     );
     assert.deepEqual(rows, [{ encoding: "LATIN1", no_schema: true }], "Refused LATIN1 migration leaves no application schema");
+    const incompatibleHost = await start(incompatibleEnv);
+    try {
+      status(await request(service, "/health"), 200, "Status");
+      error(await request(service, "/ready"), 503, "unavailable");
+      error(await listing(service, apiKey, user), 503, "unavailable");
+    } finally {
+      await stopStandalone(incompatibleHost);
+    }
     await proveStandaloneCliMatrix({ database, connectionString, adminEnv, incompatibleUrl, service });
     const { rows: afterMatrix } = await incompatibleDatabase.query(
       "SELECT current_setting('server_encoding') AS encoding, to_regnamespace('lucid_memory') IS NULL AS no_schema",
@@ -1023,6 +1037,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
   console.log("Standalone startup verified: occupied loopback port failed cleanly with the bounded bind diagnostic.");
   await runCommand("status", 1, '"status":"unmigrated"');
+  const readinessStatus = async (expected, description) => {
+    let reply;
+    await until(async () => {
+      reply = await request(service, "/ready");
+      return reply.status === expected;
+    }, description, 10_750);
+    if (expected === 200) status(reply, 200, "Status");
+    else error(reply, 503, "unavailable");
+  };
   let child = await start();
   status(await request(service, "/health"), 200, "Status");
   error(await request(service, "/health?extra=yes"), 400, "validation_error");
@@ -1032,7 +1055,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("migrate", 0, '"status":"ready"');
   await runCommand("migrate", 0, '"status":"ready"');
   await runCommand("status", 0, '"status":"ready"');
-  status(await request(service, "/ready"), 200, "Status");
+  await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
   assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   report("fresh and repeat migrations, readiness and invalid startup");
@@ -2487,13 +2510,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
 
   const { rows: [applied] } = await database.query("SELECT checksum FROM lucid_memory.schema_migrations WHERE version=1");
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum='fixture-checksum-mismatch' WHERE version=1");
-  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(503, "readiness to detect the incompatible checksum");
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum=$1 WHERE version=1", [applied.checksum]);
+  await readinessStatus(200, "readiness to recover after repairing the checksum");
   const { rows: [ahead] } = await database.query(`
     INSERT INTO lucid_memory.schema_migrations (version, checksum)
     SELECT max(version) + 1, 'fixture-incompatible' FROM lucid_memory.schema_migrations RETURNING version
   `);
-  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(503, "readiness to detect the future schema revision");
   error(await listing(service, apiKey, user), 503, "unavailable");
   await runCommand("status", 1, '"status":"incompatible"');
   await runCommand("migrate", 1, "Migration failed");
@@ -2504,7 +2528,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const roleUrl = new URL(connectionString);
   roleUrl.searchParams.set("options", "-c role=phase1a_read_only");
   await runCommand("status", 1, '"status":"unavailable"', { ...adminEnv, MEMORY_DATABASE_URL: roleUrl.toString() });
-  status(await request(service, "/ready"), 200, "Status");
+  await readinessStatus(200, "readiness to recover after removing the future schema revision");
 
   const interruptedOwner = "fixture-backend-loss";
   const interruptedKey = "backend-loss-create-key";
@@ -2578,7 +2602,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(Object.keys(unavailableCreate.body), ["error"]);
   assert.deepEqual(Object.keys(unavailableCreate.body.error).sort(), ["code", "message", "request_id"]);
   status(await request(service, "/health"), 200, "Status");
-  status(await request(service, "/ready"), 200, "Status");
+  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(200, "the same service to revalidate after backend termination");
   assert.equal(child.exitCode, null, "the standalone process stays alive after backend loss");
   assert.equal(child.signalCode, null, "backend loss does not signal the standalone process");
 
@@ -2652,14 +2677,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await observer.end();
   }
   console.log("Read-only fixture observed: PostgreSQL read-only transactions with all required runtime grants.");
-  const stopStandalone = async () => {
-    const closed = once(child, "close", { signal: AbortSignal.timeout(8_000) });
-    void closed.catch(() => {}); // Preserve the signal assertion if the child has already exited.
-    assert.equal(child.kill("SIGTERM"), true);
-    assert.deepEqual(await closed, [0, null]);
-  };
   const restartWith = async (environment) => {
-    await stopStandalone();
+    await stopStandalone(child);
     child = await start(environment);
   };
   await restartWith(readOnlyEnv);
@@ -2701,17 +2720,29 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await database.query("GRANT INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring consolidation decision grants");
   assert.deepEqual(await restartedClient.applyRetention(retentionReplay.approval), retentionReplay.receipt);
   await database.query("REVOKE INSERT ON lucid_memory.retention_batches FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await database.query("GRANT INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring retention batch grants");
   console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   assert.deepEqual(await restartedClient.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
   await database.query("REVOKE INSERT ON lucid_memory.evidence_withdrawals FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await readinessStatus(503, "background validation to detect revoked withdrawal grants without a write");
+  assertUnavailable(await listing(service, apiKey, readOnlyOwner));
   await database.query("GRANT INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring withdrawal grants");
+  await database.query("REVOKE SELECT ON lucid_memory.memories FROM phase1a_runtime_grants");
+  status(await request(service, "/ready"), 200, "Status");
+  assertUnavailable(await listing(service, apiKey, readOnlyOwner));
+  assertUnavailable(await request(service, "/ready"));
+  await database.query("GRANT SELECT ON lucid_memory.memories TO phase1a_runtime_grants");
+  await readinessStatus(200, "the restricted service to revalidate after an actual memory query failed");
+  console.log("Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener.");
   console.log("Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   const writableReceipt = status(await submitReadOnly(), 201, "Receipt");
   assert.deepEqual(Object.keys(writableReceipt).sort(), ["created_at", "id"]);
@@ -2728,9 +2759,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const installed = process.env.LUCID_TEST_SDK_ARTIFACTS;
   sandboxDocker("stop", "--time", "1", container);
   status(await request(service, "/health"), 200, "Status");
-  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(503, "readiness to detect the PostgreSQL outage");
   if (installed) await exerciseExportUnavailable(installed, service, apiKey);
   await runCommand("status", 1, '"status":"unavailable"');
+  await stopStandalone(child);
+  child = await start();
+  status(await request(service, "/health"), 200, "Status");
+  error(await request(service, "/ready"), 503, "unavailable");
+  error(await listing(service, apiKey, user), 503, "unavailable");
   sandboxDocker("start", container);
   assert.equal(sandboxDocker("port", container, "5432/tcp"), mapping);
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after database recovery");
@@ -2829,7 +2865,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await assertDrainedCreate("Bearer rotation and replay must keep one linked record and receipt.");
   const continued = status(await listing(service, replacementBearer, pagingUser, 2, page1.next_cursor), 200, "ListResult");
   assert.ok(isDeepStrictEqual(continued, originalPage), "Bearer rotation keeps the exact old cursor continuation.");
-  await stopStandalone();
+  await stopStandalone(child);
   const logged = logs.join("");
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));

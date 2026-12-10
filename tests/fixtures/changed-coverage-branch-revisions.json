@@ -111,6 +111,34 @@
     }
   },
   "packages/server/src/app.ts": {
+    "e4e946810c2f632e5f33746d7f6b88997d6ce4f74ce4212d8eecfb5c73904727": {
+      "reviews": [
+        {
+          "owners": [
+            204,
+            215,
+            217,
+            222,
+            440,
+            442,
+            443
+          ],
+          "anchors": {
+            "204": 1,
+            "215": 2,
+            "221": 1,
+            "222": 2,
+            "440": 2,
+            "442": 1,
+            "443": 1
+          },
+          "checks": [
+            "monitored HTTP readiness and memory requests are SQL-free gates and invalidate on storage failure",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "3e5e5327f9ee0a2f7b420c1e2cc869d00c76d47549539cc52da3b640fae02841": {
       "reviews": [
         {
@@ -152,6 +180,43 @@
           "checks": [
             "database status checks the migration ledger and read capability on supported PostgreSQL",
             "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart."
+          ]
+        }
+      ]
+    }
+  },
+  "packages/server/src/readiness.ts": {
+    "4a352c778ea9ce9a25312ddb1ef4ca97d6b0e81804cbc5cdba580bd4c00f79f6": {
+      "reviews": [
+        {
+          "owners": [
+            20,
+            25,
+            32,
+            39,
+            44,
+            52,
+            53,
+            54,
+            58,
+            61,
+            62
+          ],
+          "anchors": {
+            "20": 2,
+            "25": 3,
+            "32": 4,
+            "39": 1,
+            "44": 1,
+            "52": 2,
+            "54": 1,
+            "58": 1,
+            "63": 1
+          },
+          "checks": [
+            "readiness waits for validation, expires from probe start and skips overlapping probes",
+            "readiness invalidation discards an older probe and shutdown drains without publishing it",
+            "monitored HTTP readiness and memory requests are SQL-free gates and invalidate on storage failure"
           ]
         }
       ]
@@ -240,6 +305,24 @@
             "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
             "Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment.",
             "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart."
+          ]
+        }
+      ]
+    }
+  },
+  "services/memory/src/cli.ts": {
+    "44a2d1f71bd2082d31c259eac0f591de20a8cded1a1229c73752fb9dbb0a7248": {
+      "reviews": [
+        {
+          "owners": [
+            90
+          ],
+          "anchors": {
+            "92": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Standalone startup drain verified: liveness stayed available while initial validation held admission closed, then one signal drained the probe."
           ]
         }
       ]

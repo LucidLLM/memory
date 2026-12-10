@@ -94,10 +94,12 @@ For rollback to a binary that requires an earlier schema, restore the pre-upgrad
 | Signal | Meaning | Operator check |
 | --- | --- | --- |
 | `GET /health` | Process can serve a bounded local HTTP probe | Process logs, listen address and supervisor state |
-| `GET /ready` | Configuration and writable PostgreSQL sessions with a compatible schema allow API traffic, with `503` when unavailable | Database network and credentials, schema compatibility, runtime permissions and transaction mode |
+| `GET /ready` | The current database validation permits API traffic, with `503` during startup, unavailability or shutdown | Database network and credentials, schema compatibility, runtime permissions and transaction mode |
 | Scoped synthetic smoke | An authorized caller can exercise persistence and search | Verified workspace identity, committed writes, lexical search and cleanup |
 | Durable mutation replay | A repeated request key resolves using its recorded outcome | Preserve the original request, scope and key and validate the documented receipt response |
 | External-provider acceptance | A configured optional feature works against an actual provider | Explicit opt-in, access and measured latency, errors and quotas |
+
+The standalone service probes PostgreSQL at startup and every five seconds. Readiness and authenticated memory operations require a successful validation whose probe started less than ten seconds ago. HTTP requests check this state without issuing database readiness queries. A failed scheduled probe, a database connection loss or an operation that encounters a compatibility or permission failure closes the gate. The next fresh successful validation reopens it. For a fresh diagnosis after changing grants or schema, run `db:status` as the runtime role. See the [readiness decision](decisions/0001-monitor-database-readiness.md).
 
 ### Diagnose startup and storage
 
