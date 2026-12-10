@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, sign, verify as verifySignature } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { parseArgs } from "node:util";
 
 const maxEvents = 1_000;
 const maxEffects = 100;
@@ -10,7 +11,8 @@ const genesisHash = "0".repeat(64);
 const hash = /^[0-9a-f]{64}(?![\s\S])/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/;
 const principal = /^[A-Za-z0-9._~-]{1,128}(?![\s\S])/;
-const sequence = /^(?:0|[1-9][0-9]{0,3})(?![\s\S])/;
+const sequence = /^(?:0|[1-9][0-9]{0,18})(?![\s\S])/;
+const maxSequence = 9_223_372_036_854_775_807n;
 const timestamp = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z(?![\s\S])/;
 const checkpointFields = ["workspace_id", "user_id", "sequence", "event_hash"];
 const eventFields = [
@@ -44,6 +46,29 @@ function readFile(path, maxBytes) {
 
 export function readJson(path, maxBytes) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFile(path, maxBytes)));
+}
+
+export function parseAuditArgs(args, options = {}) {
+  // The genesis commands treated their path arguments literally, even when a path started with a dash.
+  if (!args.some((value) => /^--from(?:-public-key)?(?:=|$)/.test(value))) {
+    const [flag, publicKey, ...positionals] = args;
+    if (options["public-key"] && flag === "--public-key") {
+      return publicKey ? { values: { "public-key": publicKey }, positionals } : { values: {}, positionals: [] };
+    }
+    return { values: {}, positionals: args };
+  }
+  try {
+    const { values, positionals, tokens } = parseArgs({
+      args, options: { from: { type: "string" }, "from-public-key": { type: "string" }, ...options },
+      allowPositionals: true, tokens: true,
+    });
+    const flags = tokens.filter((token) => token.kind === "option").map((token) => token.name);
+    if (new Set(flags).size === flags.length && flags.every((name) => values[name]) &&
+        (!values["from-public-key"] || values.from)) return { values, positionals };
+  } catch {
+    // Treat invalid command-line options as a usage error.
+  }
+  return { values: {}, positionals: [] };
 }
 
 function exactFields(value, fields) {
@@ -80,11 +105,11 @@ function validEffects(effects) {
     effects.every((effect, index) => validEffect(effect) && (index === 0 || effects[index - 1][0] < effect[0]));
 }
 
-function verifyEvent(event, checkpoint, index, previousHash) {
+function verifyEvent(event, checkpoint, expectedSequence, previousHash) {
   requireAudit(exactFields(event, eventFields));
   const { workspace_id, user_id, format_version, operation, occurred_at, principal_id, approval_digest, effects } = event;
   requireAudit(workspace_id === checkpoint.workspace_id && user_id === checkpoint.user_id &&
-    event.sequence === String(index + 1) && event.previous_hash === previousHash &&
+    event.sequence === String(expectedSequence) && event.previous_hash === previousHash &&
     format_version === 1 && operation === "evidence.withdrawn" && validTime(occurred_at) &&
     matches(principal_id, principal) && matches(approval_digest, hash) && validEffects(effects));
   const expected = createHash("sha256").update(JSON.stringify([
@@ -115,18 +140,36 @@ export function verifyReceipt(receipt, events, anchored) {
   return { sequence: event.sequence, principal_id: event.principal_id };
 }
 
-export function verifyChain(checkpoint, events) {
+function checkpointSequence(checkpoint) {
   requireAudit(exactFields(checkpoint, checkpointFields) && storageString(checkpoint.workspace_id) && validUser(checkpoint.user_id) &&
     matches(checkpoint.sequence, sequence) && matches(checkpoint.event_hash, hash));
-  const anchored = Number(checkpoint.sequence);
-  requireAudit(Array.isArray(events) && events.length <= maxEvents && anchored <= events.length);
-  let previousHash = genesisHash;
-  for (const [index, event] of events.entries()) {
-    previousHash = verifyEvent(event, checkpoint, index, previousHash);
+  const value = BigInt(checkpoint.sequence);
+  requireAudit(value <= maxSequence && (value !== 0n || checkpoint.event_hash === genesisHash));
+  return value;
+}
+
+export function verifyChain(checkpoint, events, from) {
+  const end = checkpointSequence(checkpoint);
+  const start = from === undefined ? 0n : checkpointSequence(from);
+  if (from !== undefined) {
+    requireAudit(start < end && from.workspace_id === checkpoint.workspace_id && from.user_id === checkpoint.user_id);
   }
+  requireAudit(Array.isArray(events) && events.length <= maxEvents && end - start <= BigInt(events.length));
+  const supplied = start + BigInt(events.length);
+  requireAudit(supplied <= maxSequence);
+  let previousHash = from?.event_hash ?? genesisHash;
+  let nextSequence = start + 1n;
+  for (const event of events) {
+    previousHash = verifyEvent(event, checkpoint, nextSequence, previousHash);
+    nextSequence += 1n;
+  }
+  const anchored = Number(end - start);
   const anchoredHash = anchored === 0 ? genesisHash : events[anchored - 1].event_hash;
   requireAudit(checkpoint.event_hash === anchoredHash);
-  return { anchored_through: checkpoint.sequence, supplied_through: String(events.length), pending_count: events.length - anchored };
+  return {
+    ...(from === undefined ? {} : { from_exclusive: from.sequence }),
+    anchored_through: checkpoint.sequence, supplied_through: String(supplied), pending_count: events.length - anchored,
+  };
 }
 
 const envelopeFields = ["version", "key_id", "signed_at", "checkpoint", "signature"];
@@ -155,8 +198,8 @@ function checkpointMessage({ version, key_id, signed_at, checkpoint }) {
   ]));
 }
 
-export function signCheckpoint(checkpoint, events, privateKeyPath) {
-  const { pending_count } = verifyChain(checkpoint, events);
+export function signCheckpoint(checkpoint, events, privateKeyPath, from) {
+  const { pending_count } = verifyChain(checkpoint, events, from);
   requireAudit(pending_count === 0);
   const privateKey = readKey(privateKeyPath, "PRIVATE KEY", "pkcs8", createPrivateKey);
   const envelope = {
@@ -165,7 +208,7 @@ export function signCheckpoint(checkpoint, events, privateKeyPath) {
   return { ...envelope, signature: sign(null, checkpointMessage(envelope), privateKey).toString("base64url") };
 }
 
-export function verifySignedCheckpoint(envelope, events, publicKeyPath) {
+function authenticateCheckpoint(envelope, publicKeyPath) {
   requireAudit(exactFields(envelope, envelopeFields));
   const { version, key_id, signed_at, checkpoint, signature } = envelope;
   requireAudit(version === 1 && matches(key_id, hash) && validTime(signed_at) &&
@@ -174,6 +217,17 @@ export function verifySignedCheckpoint(envelope, events, publicKeyPath) {
   requireAudit(bytes.length === 64 && bytes.toString("base64url") === signature);
   const key = readKey(publicKeyPath, "PUBLIC KEY", "spki", createPublicKey);
   requireAudit(key_id === publicKeyId(key) && verifySignature(null, checkpointMessage(envelope), key, bytes));
+  return checkpoint;
+}
+
+export function readStartingCheckpoint(path, publicKeyPath) {
+  if (path === undefined) return undefined;
+  if (publicKeyPath === undefined) return readJson(path, maxSmallFileBytes);
+  return authenticateCheckpoint(readJson(path, maxSignedCheckpointBytes), publicKeyPath);
+}
+
+export function verifySignedCheckpoint(envelope, events, publicKeyPath, from) {
+  const checkpoint = authenticateCheckpoint(envelope, publicKeyPath);
   const { workspace_id, user_id } = checkpoint;
-  return { ...verifyChain(checkpoint, events), workspace_id, user_id, key_id, signed_at };
+  return { ...verifyChain(checkpoint, events, from), workspace_id, user_id, key_id: envelope.key_id, signed_at: envelope.signed_at };
 }

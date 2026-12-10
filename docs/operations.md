@@ -123,7 +123,7 @@ Use this matrix to determine which schema-13 actions have ledger evidence. The s
 
 For a new audited operation, verify that the service commits the content-free event in the same transaction as the state change and any receipt. Denial, conflict, rollback and requests that leave durable state unchanged add no event. Test concurrent submissions, authorized replay after restart or rotation where the operation supports replay, and scope isolation. Preserve existing receipts without creating retroactive audit history. Preview and profile refresh are reads. An independent checkpoint confirms ledger evidence only through its anchored sequence.
 
-Before adding create events to the withdrawal chain, extend verification and signing to accept a bounded range after an independently trusted checkpoint. The current workflow reads from sequence 1 and accepts at most 1,000 events and 32 MiB per export. Frequent writes would make new withdrawals beyond either limit ineligible for a receipt proof with that workflow. Earlier receipt proofs remain available with the retained checkpoint and matching export. Preserve existing format-1 checkpoints and receipt proofs when adding continuation.
+The offline [bounded checkpoint workflow](#continue-from-a-trusted-checkpoint) accepts up to 1,000 events and 32 MiB per export after an independently trusted checkpoint. It preserves existing format-1 checkpoints and receipt proofs. Verify the bounded PostgreSQL capture and catch-up workflow before adding create events to the withdrawal chain.
 
 #### Verify a withdrawal against an independently held checkpoint
 
@@ -198,6 +198,8 @@ Record the anchored sequence and receipt sequence, the principal that authorized
 
 Use a separate operator host or account for signing and an independently controlled archive with append-only custody for published checkpoints. Give the PostgreSQL capture operator access to the authorized scope. Use a dedicated Ed25519 signing key per deployment and give only the signer access to the private key. Use a restricted, owner-readable PKCS#8 PEM key file on the signing host. Configure audit verifiers with the matching public key in SPKI PEM through an authenticated channel separate from the evidence bundle. Record each trusted key fingerprint, deployment, authorized scope and signing period. The fingerprint is lowercase SHA-256 over the DER-encoded SPKI public key.
 
+This procedure uses a full export from genesis. To verify or sign a suffix with a separately trusted start, [continue from a trusted checkpoint](#continue-from-a-trusted-checkpoint).
+
 1. Set an hourly publication target for each monitored scope and alert on missed captures or publication. Use an operator-managed scheduler or a manual drill. Record the independently approved source deployment, workspace and user. Confirm the capture connection targets that deployment and compare the candidate checkpoint's workspace and user with those expected values before signing. Run both [capture queries](#verify-a-withdrawal-against-an-independently-held-checkpoint) in the same `psql` session, inside `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;` and `COMMIT;`. That gives the candidate head and export a common snapshot. Use private files in a new capture directory and transfer them to the signer as one batch.
 2. Before signing after the first checkpoint, retrieve the last independently accepted checkpoint and verify it against the **same** event file the signer will receive. Use its historical key if signed, or the original manual verification command if independently held unsigned. Match the deployment and scope against the private archive record. This checks that the candidate export extends the last accepted range. Reject an invalid or shortened range and investigate before publishing; recover the old boundary from independent custody.
 3. Run the signer from the source checkout. Redirect its standard output to a new private file and keep each successful checkpoint as a separate artifact. The signing command requires the candidate to match the head of the supplied, validated export, including an empty genesis. An unsuccessful command exits nonzero with a fixed message. Treat any file from a failed command as unusable.
@@ -217,15 +219,37 @@ Use a separate operator host or account for signing and an independently control
 
 The verifier returns the authenticated `signed_at` from the signing host's clock. Use independent capture and archive records to check freshness and select the latest expected checkpoint. An old signed checkpoint can still verify successfully against its original range. Compare the last successful archival time to the hourly target and inspect `pending_count` against a fresh export to measure sequence lag. Pending entries run from the sequence after `anchored_through` through `supplied_through`, inclusive. A zero pending count describes only the supplied export. When a fresh export is unavailable, report lag as unknown and keep the previous anchored sequence visible.
 
-If capture, transfer, signing or archival fails, keep the last accepted checkpoint and report the interruption. Service withdrawals continue to commit and any entries beyond the last accepted boundary are pending. On recovery, take a fresh snapshot, verify extension of the last accepted range, and publish the validated replacement. The hourly target measures operations and depends on the independent scheduler and storage. The existing limits apply to signed verification and signing. If a scope exceeds 1,000 events or 32 MiB, retain its accepted checkpoint and report it beyond the supported range for this tool. Each key file has a 16 KiB limit. Signed checkpoints have a 17 KiB limit to allow for the envelope.
+If capture, transfer, signing or archival fails, keep the last accepted checkpoint and report the interruption. Service withdrawals continue to commit and any entries beyond the last accepted boundary are pending. On recovery, take a fresh snapshot, verify extension of the last accepted range, and publish the validated replacement. The hourly target measures operations and depends on the independent scheduler and storage. If a full export exceeds 1,000 events or 32 MiB, continue from the last accepted checkpoint with a [bounded export](#continue-from-a-trusted-checkpoint). Each key file has a 16 KiB limit. Signed checkpoints have a 17 KiB limit to allow for the envelope.
 
-For planned rotation, install the successor public key and fingerprint through the independent channel before switching the signer. Verify both the last old-key checkpoint and the first new-key checkpoint against the same export, using their respective trusted keys. Retain retired public keys for their historical signing periods and retire private keys under operator policy. If a key is suspected compromised, consult the separate archive and mark the affected signing period untrusted until reconciled. A signature authenticates what the signer saw at capture. Independently controlled history protects the previously accepted range.
+For planned rotation, install the successor public key and fingerprint through the independent channel before switching the signer. When using a full export from genesis, verify both the last old-key checkpoint and the first new-key checkpoint against that export, using their respective trusted keys. Retain retired public keys for their historical signing periods and retire private keys under operator policy. If a key is suspected compromised, consult the separate archive and mark the affected signing period untrusted until reconciled. A signature authenticates what the signer saw at capture. Independently controlled history protects the previously accepted range.
 
 The version-1 JSON envelope has exactly `version`, `key_id`, `signed_at`, `checkpoint` and `signature`. The nested checkpoint is the four-field capture object above. The signature is 64-byte Ed25519 in unpadded base64url over the UTF-8 bytes of ECMAScript `JSON.stringify` for this array. `signed_at` uses UTC ISO 8601 with three fractional digits and a trailing `Z`. The public key comes from the verifier's trust configuration.
 
 ```text
 ["lucid-memory-withdrawal-checkpoint", 1, key_id, signed_at, workspace_id, user_id, sequence, event_hash]
 ```
+
+#### Continue from a trusted checkpoint
+
+Use `--from` on both offline commands to supply the previous independently accepted checkpoint. For a signed start, also supply `--from-public-key` with the historical SPKI key from independent trust configuration. For an unsigned start, retrieve its original four-field checkpoint from independent custody and use `--from` alone. Verify that the archived checkpoint belongs to the expected deployment and scope. Keep archival and publication serialized for that scope.
+
+Prepare a bounded event file containing the same workspace and user, starting at the next sequence after the trusted checkpoint. Use the event fields in the [genesis export](#verify-a-withdrawal-against-an-independently-held-checkpoint), in ascending sequence order. For signing, choose an inclusive end sequence within both the 1,000-event and 32 MiB limits. Read the scoped rows and the end row in one read-only repeatable-read snapshot. Construct the unsigned candidate from the final row's workspace, user, sequence and event hash. An empty or unchanged scope has no range to sign. The genesis capture above selects the full export and needs a separate bounded selection for this workflow.
+
+For a signed previous checkpoint and a new signing key, supply the old public key to both commands and the new public key to the verifier. Use the same `--from` arguments with an unchanged signing key if no rotation occurred. When starting from an independently held unsigned checkpoint, omit `--from-public-key` from both commands and still supply `--public-key` for the signed ending checkpoint.
+
+```sh
+umask 077
+node scripts/sign-withdrawal-checkpoint.mjs \
+  --from /path/to/archive/start.json --from-public-key /path/to/trust/old.spki.pem \
+  /path/to/private/candidate.json /path/to/private/range.json /path/to/signing/new.pkcs8.pem \
+  > new-signed-checkpoint.json
+node scripts/verify-withdrawal-audit.mjs \
+  --from /path/to/archive/start.json --from-public-key /path/to/trust/old.spki.pem \
+  --public-key /path/to/trust/new.spki.pem \
+  ./new-signed-checkpoint.json /path/to/private/range.json /path/to/private/receipt.json
+```
+
+The verifier reports `from_exclusive`, `anchored_through` and `supplied_through` as decimal strings. Match both trusted boundaries to the archive record. A receipt can be verified for an anchored event after `from_exclusive` through `anchored_through`. Use the corresponding archived checkpoint pair and export for an earlier receipt. The verifier accepts contiguous rows after the ending checkpoint as pending evidence within the same limits. `pending_count` describes only the rows supplied. The signer requires the candidate to match the final supplied row. If a publication window is missed, resume from the last archived checkpoint and publish successive verified ranges. Retain each range with its starting and ending checkpoints so a receipt remains provable after key rotation or later publication.
 
 ## Health, failures and shutdown
 

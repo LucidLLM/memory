@@ -66,7 +66,9 @@ function runCommand(folder, command, files) {
   const stdoutFd = openSync(stdout, "w");
   const stderrFd = openSync(stderr, "w");
   try {
-    const result = spawnSync(process.execPath, [command, ...files], { timeout: 5_000, stdio: ["ignore", stdoutFd, stderrFd] });
+    const result = spawnSync(process.execPath, [command, ...files], {
+      cwd: folder, timeout: 5_000, stdio: ["ignore", stdoutFd, stderrFd],
+    });
     assert.ifError(result.error);
     return { status: result.status, stdout: readFileSync(stdout, "utf8"), stderr: readFileSync(stderr, "utf8") };
   } finally {
@@ -175,13 +177,22 @@ function signedFixture(t) {
     writeFileSync(file, JSON.stringify(value));
     return file;
   }
+  function rangeArgs(from) {
+    if (from === undefined) return [];
+    const [checkpoint, pub] = from;
+    const args = ["--from", writeJson("from", checkpoint)];
+    if (pub !== undefined) args.push("--from-public-key", pub);
+    return args;
+  }
   return {
     key,
-    sign: (anchor, rows, priv) => runCommand(folder, signer, [
-      writeJson("head", anchor), writeJson("events", rows), priv,
+    writeJson,
+    invoke: (command, args) => runCommand(folder, command, args),
+    sign: (anchor, rows, priv, from) => runCommand(folder, signer, [
+      ...rangeArgs(from), writeJson("head", anchor), writeJson("events", rows), priv,
     ]),
-    verify: (anchor, rows, pub, proof) => {
-      const paths = [writeJson("anchor", anchor), writeJson("events", rows)];
+    verify: (anchor, rows, pub, proof, from) => {
+      const paths = [...rangeArgs(from), writeJson("anchor", anchor), writeJson("events", rows)];
       if (proof !== undefined) paths.push(writeJson("receipt", proof));
       return runCommand(folder, cli, pub === undefined ? paths : ["--public-key", pub, ...paths]);
     },
@@ -287,4 +298,121 @@ test("checkpoint signer requires a complete valid scoped chain and a bounded Ed2
   signingRejected(sign(checkpoint(), [], trusted.priv));
   truncateSync(trusted.pub, 16_385);
   rejected(verify(empty, [], trusted.pub));
+});
+
+test("bounded checkpoints extend a 1,000-event chain and preserve archived receipt proofs across rotation", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const older = key("older");
+  const newer = key("newer");
+  const prefix = [first];
+  for (let seq = 2; seq <= 1_000; seq++) {
+    prefix.push(makeEvent(seq, prefix.at(-1).event_hash, { effects: [] }));
+  }
+  const oldAnchor = accepted(sign(checkpoint(prefix.at(-1)), prefix, older.priv));
+  const from = [oldAnchor, older.pub];
+  const added = makeEvent(1_001, prefix.at(-1).event_hash);
+  const anchored = makeEvent(1_002, added.event_hash, { effects: [], principal_id: "operator.new" });
+  const pending = makeEvent(1_003, anchored.event_hash, { effects: [] });
+  const range = [added, anchored];
+  const withPending = [...range, pending];
+  const recentReceipt = { ...receipt, approval_digest: added.approval_digest };
+  signingRejected(sign(checkpoint(anchored), withPending, newer.priv, from));
+  signingRejected(sign(checkpoint(anchored), range, newer.priv + ".unavailable", from));
+  assert.equal(accepted(verify(oldAnchor, prefix, older.pub, receipt)).receipt.sequence, "1");
+  const newAnchor = accepted(sign(checkpoint(anchored), range, newer.priv, from));
+  assert.deepEqual(accepted(verify(newAnchor, withPending, newer.pub, recentReceipt, from)), {
+    from_exclusive: "1000", anchored_through: "1002", supplied_through: "1003", pending_count: 1,
+    ...scope, key_id: newer.id, signed_at: newAnchor.signed_at,
+    receipt: { sequence: "1001", principal_id: "operator.old" },
+  });
+  const emptyReceipt = { approval_digest: anchored.approval_digest, deleted_ids: [], kept_ids: [] };
+  assert.equal(accepted(verify(newAnchor, withPending, newer.pub, emptyReceipt, from)).receipt.sequence, "1002");
+  rejected(verify(newAnchor, withPending, newer.pub, { ...emptyReceipt, approval_digest: pending.approval_digest }, from));
+  rejected(verify(newAnchor, withPending, newer.pub, receipt, from));
+  rejected(verify(newAnchor, withPending, newer.pub, recentReceipt));
+  rejected(verify(newAnchor, withPending, older.pub, recentReceipt, from));
+  rejected(verify(newAnchor, withPending, newer.pub, recentReceipt, [oldAnchor, newer.pub]));
+  rejected(verify(newAnchor, withPending, newer.pub, recentReceipt, [oldAnchor]));
+  signingRejected(sign(checkpoint(anchored), range, newer.priv, [oldAnchor]));
+  signingRejected(sign(checkpoint(anchored), range, newer.priv, [oldAnchor, newer.pub]));
+  signingRejected(sign(checkpoint(anchored), range, newer.priv, [oldAnchor.checkpoint, older.pub]));
+  rejected(verify(oldAnchor, [...prefix, added], older.pub));
+});
+
+test("genesis commands still accept dash-prefixed relative checkpoint, event and key paths", (t) => {
+  const { key, writeJson, invoke } = signedFixture(t);
+  const current = key("-key");
+  writeJson("-checkpoint", checkpoint(first));
+  writeJson("-events", [first]);
+  const signed = accepted(invoke(signer, ["-checkpoint.json", "-events.json", "-key.pem"]));
+  writeJson("-signed", signed);
+  assert.equal(accepted(invoke(cli, ["-checkpoint.json", "-events.json"])).anchored_through, "1");
+  const proof = accepted(invoke(cli, ["--public-key", "-key.pub.pem", "-signed.json", "-events.json"]));
+  assert.equal(proof.key_id, current.id);
+  assert.equal(proof.anchored_through, "1");
+});
+
+test("continuation commands reject orphaned, duplicate and empty flags", (t) => {
+  const { invoke } = signedFixture(t);
+  for (const [command, paths] of [[signer, ["candidate.json", "events.json", "private.pem"]],
+    [cli, ["end.json", "events.json"]]]) {
+    for (const flags of [["--from-public-key", "old.pem"], ["--from", ""], ["--from="],
+      ["--from", "old.json", "--from=alternate.json"], ["--from", "old.json", "--from-public-key="],
+      ["--from", "old.json", "--from-public-key", "old.pem", "--from-public-key=alternate.pem"]]) {
+      const result = invoke(command, [...flags, ...paths]);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /^Usage:/);
+    }
+  }
+  const duplicateEndKey = invoke(cli, ["--from", "old.json", "--public-key", "end.pem", "--public-key=alternate.pem",
+    "end.json", "events.json"]);
+  assert.equal(duplicateEndKey.status, 1);
+  assert.equal(duplicateEndKey.stdout, "");
+  assert.match(duplicateEndKey.stderr, /^Usage:/);
+});
+
+test("bounded verifier and signer reject empty, malformed, disconnected and wrong-scope windows", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const current = key("current");
+  const from = [checkpoint(first)];
+  const end = checkpoint(third);
+  const rows = [second, third];
+  const signedEnd = accepted(sign(end, rows, current.priv, from));
+  assert.equal(accepted(verify(signedEnd, rows, current.pub, undefined, from)).from_exclusive, "1");
+  for (const wrongRows of [[], [second], [third], [third, second], [second, second],
+    [{ ...second, principal_id: "synthetic.changed" }, third], Array(1_001).fill(second)]) {
+    rejected(verify(end, wrongRows, undefined, undefined, from));
+    signingRejected(sign(end, wrongRows, current.priv, from));
+  }
+  for (const wrongFrom of [checkpoint(third), { ...checkpoint(first), sequence: "01" },
+    { ...checkpoint(first), event_hash: zero }, { ...checkpoint(), event_hash: first.event_hash },
+    { ...checkpoint(first), workspace_id: "synthetic-other-workspace" },
+    { ...checkpoint(first), user_id: "synthetic-other-user" }]) {
+    rejected(verify(signedEnd, rows, current.pub, undefined, [wrongFrom]));
+    signingRejected(sign(end, rows, current.priv, [wrongFrom]));
+  }
+  rejected(verify(checkpoint(first), [], undefined, undefined, from));
+  rejected(verify(end, rows, undefined, undefined, [null]));
+  rejected(verify(end, rows, undefined, undefined, [{ ...checkpoint(first), sequence: "2" }]));
+});
+
+test("bounded verifier and signer preserve exact bigint sequences and reject overflow", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const current = key("current");
+  const from = [{ ...checkpoint(first), sequence: "9223372036854775805" }];
+  const firstRow = makeEvent("9223372036854775806", from[0].event_hash);
+  const lastRow = makeEvent("9223372036854775807", firstRow.event_hash);
+  const overflow = makeEvent("9223372036854775808", lastRow.event_hash);
+  const range = [firstRow, lastRow];
+  const end = checkpoint(lastRow);
+  const signedEnd = accepted(sign(end, range, current.priv, from));
+  const lastReceipt = { ...receipt, approval_digest: lastRow.approval_digest };
+  assert.deepEqual(accepted(verify(signedEnd, range, current.pub, lastReceipt, from)).receipt, {
+    sequence: "9223372036854775807", principal_id: "operator.old",
+  });
+  rejected(verify(signedEnd, [...range, overflow], current.pub, undefined, from));
+  rejected(verify(checkpoint(overflow), [...range, overflow], undefined, undefined, from));
+  signingRejected(sign(checkpoint(overflow), [...range, overflow], current.priv, from));
+  rejected(verify(end, range, undefined, undefined, [checkpoint(overflow)]));
 });
