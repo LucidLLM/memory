@@ -6,7 +6,7 @@ const migrationFiles = [
   "001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql",
   "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql",
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
-  "012_withdrawal_attribution.sql",
+  "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -100,7 +100,9 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
              has_table_privilege('lucid_memory.retention_batches', 'INSERT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
-             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AS usable
+             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AS usable
     `);
     if (!capability[0]?.usable) return "unavailable";
     await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,
@@ -113,8 +115,10 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
     await pool.query(`SELECT workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision,
                       reviewed_remove_revision, decision, keep_revision FROM lucid_memory.consolidation_decisions LIMIT 0`);
     await pool.query("SELECT workspace_id, user_id, batch FROM lucid_memory.retention_batches LIMIT 0");
-    await pool.query(`SELECT workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor
+    await pool.query(`SELECT workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor, audit_sequence
                       FROM lucid_memory.evidence_withdrawals LIMIT 0`);
+    await pool.query(`SELECT workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                             approval_digest, effects, previous_hash, event_hash FROM lucid_memory.withdrawal_audit_events LIMIT 0`);
     return "ready";
   } catch {
     return "unavailable";

@@ -94,5 +94,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "A populated schema-11 ledger preserves the existing withdrawal receipt through upgrade and replay. Newly committed withdrawals bind the authenticated principal and optional actor.",
     "fault": "Try to attach an asserted actor to a legacy receipt with no principal and verify PostgreSQL rejects the check. Suppress receipt insertion and observe rollback of attribution along with the entire withdrawal."
+  },
+  "packages/server/migrations/013_withdrawal_audit.sql": {
+    "sha256": "e6a1c3e437452f08b724a1ab378e0e924270ae1192e5050948db163358cbc07a",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Populated schema-11 and schema-12 receipts replay without retroactive audit. New approvals bind one scoped receipt to a content-free event with contiguous numeric sequence.",
+    "fault": "Reject audit and receipt inserts separately and check that all effects roll back. Try to rebind a receipt to another approval digest and try to link two receipts to the same event."
   }
 }

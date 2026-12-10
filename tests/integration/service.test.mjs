@@ -1059,7 +1059,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1249,7 +1249,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1277,7 +1277,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -1302,6 +1302,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["009_semantic_index.sql", "cca1d5c5cf8ea87dc59130a4a5c78f15100cd3aa0ab948d826e77d3da8b7f8f7"],
         ["010_retention_batches.sql", "a6258166efd987386d586c374564ab65703eb20704be346a6aa43afa54d00c74"],
         ["011_evidence_withdrawals.sql", "fe0c8d588e20bce5666ac4d5516865278ec9e55b52583e735e753ba2d5bb36df"],
+        ["012_withdrawal_attribution.sql", "e2dee91983324d955a919681675a2bad0487ddb82e8389618a2463e03105f566"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1376,12 +1377,17 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         workspace_id: workspace, user_id: owner, evidence_hash: digest(evidenceRef),
         review_hash: digest(JSON.stringify([reviewToken, reviewed])), deleted_ids: [fixtures[1].id], kept_ids: [],
       };
-      if (baselineVersion === 11) {
+      const principalId = baselineVersion === 12 ? "fixture-pre-audit-principal" : null;
+      const actor = baselineVersion === 12 ? "operator:pre-audit-review" : null;
+      if (baselineVersion >= 11) {
         await previous.query(`
           INSERT INTO lucid_memory.evidence_withdrawals
             (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids)
           VALUES ($1, $2, $3, $4, $5, $6)
         `, Object.values(withdrawn));
+        if (baselineVersion === 12) {
+          await previous.query("UPDATE lucid_memory.evidence_withdrawals SET principal_id = $1, actor = $2", [principalId, actor]);
+        }
       }
       const before = (await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
       const ledgerBefore = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
@@ -1391,25 +1397,28 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
           baselineVersion >= 10 ? [retainedBatch] : []);
-        if (baselineVersion === 11) {
+        if (baselineVersion >= 11) {
           const previousClient = createMemoryClient({ baseUrl: previousBase, apiKey });
           const replay = await previousClient.applyEvidenceWithdrawal({
             userId: owner, evidenceRef, reviewToken, actor: "service:fixture-replay",
             items: reviewed.map(([id, revision]) => ({ id, revision })),
           });
           assert.deepEqual(replay, { deletedIds: withdrawn.deleted_ids, keptIds: [] });
-          await assert.rejects(previous.query("UPDATE lucid_memory.evidence_withdrawals SET actor = $1", ["service:fixture"]), {
-            code: "23514", constraint: "evidence_withdrawal_attribution_format",
-          });
+          if (baselineVersion === 11) {
+            await assert.rejects(previous.query("UPDATE lucid_memory.evidence_withdrawals SET actor = $1", ["service:fixture"]), {
+              code: "23514", constraint: "evidence_withdrawal_attribution_format",
+            });
+          }
           assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, [
-            { ...withdrawn, principal_id: null, actor: null },
+            { ...withdrawn, principal_id: principalId, actor, audit_sequence: null },
           ]);
-          console.log("Withdrawal attribution verified: a schema-11 receipt replayed unchanged after migration.");
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events")).rows, []);
+          console.log(`Withdrawal audit migration verified: a schema-${baselineVersion} receipt replayed without an audit backfill.`);
         } else {
           assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, []);
         }
@@ -2681,6 +2690,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.withdrawal_audit_events TO phase1a_runtime_grants;
   `);
   const writableUrl = new URL(connectionString);
   writableUrl.searchParams.set("options", "-c role=phase1a_runtime_grants");
@@ -2705,7 +2715,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
              has_table_privilege('lucid_memory.retention_batches', 'INSERT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
-             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AS has_grants
+             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
+             NOT has_table_privilege('lucid_memory.withdrawal_audit_events', 'UPDATE,DELETE,TRUNCATE') AS has_grants
     `);
     assert.deepEqual(witness, { role: "phase1a_runtime_grants", mode: "on", has_grants: true });
   } finally {
@@ -2765,6 +2778,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   assert.deepEqual(await restartedClient.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
   assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
+  await withdrawalReplay.assertAuditReplay();
   const legacyWithdrawalScope = { userId: "fixture-legacy-withdrawal-principal", evidenceRef: "Fixture.Unused.Legacy" };
   const legacyPreview = await restartedClient.previewEvidenceWithdrawal(legacyWithdrawalScope);
   assert.deepEqual(await restartedClient.applyEvidenceWithdrawal({
@@ -2780,6 +2794,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await database.query("GRANT INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
   await readinessStatus(200, "the restricted service to revalidate after restoring withdrawal grants");
+  await database.query("REVOKE INSERT ON lucid_memory.withdrawal_audit_events FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await readinessStatus(503, "background validation to detect revoked audit grants without a write");
+  await database.query("GRANT INSERT ON lucid_memory.withdrawal_audit_events TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring audit grants");
   await database.query("REVOKE SELECT ON lucid_memory.memories FROM phase1a_runtime_grants");
   status(await request(service, "/ready"), 200, "Status");
   assertUnavailable(await listing(service, apiKey, readOnlyOwner));
@@ -2974,6 +2994,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const changedAssertion = { ...withdrawalReplay.approval, actor: "service:fixture-rotated-assertion" };
   assert.deepEqual(await administrator.applyEvidenceWithdrawal(changedAssertion), withdrawalReplay.receipt);
   assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
+  await withdrawalReplay.assertAuditReplay();
   await assertDrainedCreate("Denied replay must preserve the original scoped record and receipt.");
 
   const demoted = { ...newCredential, role: "read" };

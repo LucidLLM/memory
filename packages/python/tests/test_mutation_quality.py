@@ -490,6 +490,31 @@ def test_pristine_emitted_files_are_restored_after_interruption(tmp_path):
     assert [target.read_text() for target in outputs] == [target.name for target in outputs]
 
 
+def test_lock_timeout_fallback_restores_source_and_emitted_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source, emitted = RUNNER["TS_APP"], RUNNER["TS_APP_EMITTED"]
+    source.parent.mkdir(parents=True)
+    emitted.parent.mkdir(parents=True)
+    original = 'error.code === "55P03" || checkCode();\n'
+    source.write_text(original)
+    outputs = (emitted, emitted.with_suffix(".js.map"), emitted.with_suffix(".d.ts"))
+    for output in outputs:
+        output.write_text(output.name)
+
+    with pytest.raises(KeyboardInterrupt), RUNNER["mutate_lock_timeout_fallback"](TS) as companion:
+        assert companion[0] == emitted
+        assert source.read_text() == "checkCode();\n"
+        for output in outputs:
+            output.write_text("mutated")
+        raise KeyboardInterrupt
+    assert source.read_text() == original
+    assert [output.read_text() for output in outputs] == [output.name for output in outputs]
+
+    with RUNNER["mutate_lock_timeout_fallback"](RUNNER["TS_MUTANTS"][1]) as companion:
+        assert companion is None
+        assert source.read_text() == original
+
+
 def test_failed_source_restoration_stops_the_next_scope(tmp_path, monkeypatch):
     source = tmp_path / "fixture.py"
     source.write_text("alpha\n")
@@ -541,20 +566,30 @@ def test_failed_emitted_restoration_stops_the_scope(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("scope", ["guarded", "focused"])
 def test_identical_emitted_target_is_a_tool_error(tmp_path, monkeypatch, capsys, scope):
-    source = tmp_path / "src" / "app.ts"
-    emitted = tmp_path / "dist" / "app.js"
+    module = "readiness" if scope == "guarded" else "fixture"
+    source = tmp_path / "src" / f"{module}.ts"
+    emitted = tmp_path / "dist" / f"{module}.js"
     for directory in (source.parent, emitted.parent):
         directory.mkdir()
-    source.write_text(TS.original + "false\n" if scope == "guarded" else "alpha\n")
+    source.write_text(TS.original + "  }\n" if scope == "guarded" else "alpha\n")
     for output in (emitted, emitted.with_suffix(".js.map"), emitted.with_suffix(".d.ts")):
         output.write_text(output.name)
     monkeypatch.setitem(GLOBALS, "compile_typescript", lambda _: None)
     monkeypatch.setattr(RUNNER["runpy"], "run_path", lambda _: {
-        "read_node_lcov": lambda *_args, **_kwargs: {source.as_posix(): ({}, {1: 1}, {(1, 0, 0): 1, (1, 0, 1): 1})},
+        "read_node_lcov": lambda *_args, **_kwargs: {
+            source.as_posix(): ({}, {1: 1}, {(1, 4, 0): 1, (2, 5, 0): 1, (2, 8, 0): 0}),
+        },
     })
     if scope == "guarded":
-        monkeypatch.setitem(GLOBALS, "TYPESCRIPT", source)
-        monkeypatch.setitem(GLOBALS, "EMITTED", emitted)
+        fallback_source = source.with_name("app.ts")
+        fallback_source.write_text('error.code === "55P03" || checkCode();\n')
+        fallback_emitted = emitted.with_name("app.js")
+        for output in (fallback_emitted, fallback_emitted.with_suffix(".js.map"), fallback_emitted.with_suffix(".d.ts")):
+            output.write_text(output.name)
+        monkeypatch.setitem(GLOBALS, "TS_AVAILABILITY", source)
+        monkeypatch.setitem(GLOBALS, "TS_AVAILABILITY_EMITTED", emitted)
+        monkeypatch.setitem(GLOBALS, "TS_APP", fallback_source)
+        monkeypatch.setitem(GLOBALS, "TS_APP_EMITTED", fallback_emitted)
         monkeypatch.setitem(GLOBALS, "run_service", lambda *_: Attempt(0, 1, tap(passed=True)))
         assert not RUNNER["measure_guarded_write"](tmp_path, "/fixture.sock")
         selects = len(RUNNER["TS_MUTANTS"])

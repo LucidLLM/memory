@@ -273,7 +273,7 @@ test("legacy HTTP hosts probe PostgreSQL before every ready check and scoped ope
   const list = () => request(base, `${endpoint}?user_id=${user}&limit=2`, { key });
 
   status(await request(base, "/ready"), 200, "Status");
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
   assert.ok(calls.every(({ params }) => params === undefined));
   const probe = calls.splice(0);
 

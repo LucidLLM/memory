@@ -12,7 +12,7 @@ const expectedName = (name) => name === "client" ? "@lucidllm/memory" : "@lucidl
 const packageModules = {
   contracts: ["schema", "operations"],
   core: ["canonical", "consolidation", "semantic"],
-  server: ["app", "credentials", "cursor", "database", "readiness", "storage"],
+  server: ["app", "credentials", "cursor", "database", "readiness", "storage", "withdrawal-audit"],
   client: ["browser", "client", "transport", "types"],
   react: [],
 };

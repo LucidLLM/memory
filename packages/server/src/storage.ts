@@ -4,6 +4,7 @@ import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecis
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
+import { appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -420,19 +421,21 @@ export class MemoryStore {
 
       const deletedIds = plans.filter(({ item }) => item.action === "delete").map(({ item }) => item.id);
       const keptIds = [];
+      const effects: WithdrawalEffect[] = [];
       if (await this.deleteMemories(client, scope, deletedIds) !== deletedIds.length) {
         throw new Error("The reviewed evidence records could not be deleted.");
       }
       for (const { item, history } of plans) {
-        if (item.action === "delete") continue;
-        await this.keepAfterWithdrawal(client, scope, item, history);
-        keptIds.push(item.id);
+        const resultingRevision = item.action === "keep" ? await this.keepAfterWithdrawal(client, scope, item, history) : null;
+        if (resultingRevision !== null) keptIds.push(item.id);
+        effects.push([item.id, item.revision, resultingRevision, item.retained_removed, item.retained_updated]);
       }
+      const auditSequence = await appendWithdrawalAudit(client, scope, principalId, reviewHash, effects);
       const applied = await client.query(`
         INSERT INTO lucid_memory.evidence_withdrawals
-          (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor)
-        VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7, $8)
-      `, [...key, reviewHash, deletedIds, keptIds, principalId, input.actor ?? null]);
+          (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor, audit_sequence)
+        VALUES ($1, $2, $3, $4, $5::uuid[], $6::uuid[], $7, $8, $9::bigint)
+      `, [...key, reviewHash, deletedIds, keptIds, principalId, input.actor ?? null, auditSequence]);
       if (applied.rowCount !== 1) throw new Error("The evidence withdrawal receipt could not be stored.");
       return { deleted_ids: deletedIds, kept_ids: keptIds };
     });
@@ -440,6 +443,7 @@ export class MemoryStore {
 
   private async keepAfterWithdrawal(client: PoolClient, scope: Scope, item: EvidenceWithdrawalItem, history: HistoryVersion[]) {
     const [previous, ...older] = history;
+    const revision = randomUUID();
     // Text and metadata are unchanged. Rebind an existing vector to the new
     // revision and preserve updated_at so profile winner ordering stays stable.
     const { rowCount } = await client.query(`
@@ -450,11 +454,12 @@ export class MemoryStore {
         previous_evidence_refs = $11::text[], older_versions = $12::jsonb,
         previous_consolidated_id = $13::uuid, previous_consolidated_revision = $14::uuid
       WHERE ${scopedId} AND deleted_at IS NULL AND coalesce(edit_revision, id) = $15::uuid
-    `, [scope.workspace, scope.user, item.id, randomUUID(), item.remaining_evidence_refs, previous?.revision ?? null,
+    `, [scope.workspace, scope.user, item.id, revision, item.remaining_evidence_refs, previous?.revision ?? null,
       previous?.text ?? null, previous ? canonicalJson(previous.metadata) : null, previous?.updated_at ?? null,
       previous?.change_reason ?? null, previous?.evidence_refs ?? null, older.length ? JSON.stringify(older) : null,
       previous?.consolidated_from?.id ?? null, previous?.consolidated_from?.revision ?? null, item.revision]);
     if (rowCount !== 1) throw new Error("The reviewed evidence record could not be updated.");
+    return revision;
   }
 
   async previewRetention(scope: Scope, input: RetentionPreviewInput, after?: Position): Promise<RetentionPreview> {

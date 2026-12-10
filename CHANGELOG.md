@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 13 records one scoped, content-free audit event in the transaction that first commits a reviewed evidence withdrawal. HTTP v1 keeps the existing receipt and replay behavior. [Withdrawal audit ledger](docs/operations.md#withdrawal-audit-ledger)
 - PostgreSQL schema revision 12 records the authenticated service principal and an optional caller-asserted actor on the first committed withdrawal. Earlier withdrawal receipts still replay. [Withdrawal attribution](docs/api.md#preview-and-apply-an-evidence-withdrawal)
 - Standalone credential files can grant read, write or admin access. Insufficient operation permissions return `403 forbidden`. Existing credentials without a role retain full workspace authority. HTTP v1 carries forward. [Credential roles](docs/api.md#credential-roles)
 - Direct standalone Linux installs can overlap and reload digest-only API credentials for the same workspace principal without restarting. Expired and retired credentials return `401`. See [credential file rotation](docs/operations.md#rotate-bearers-with-a-credential-file).

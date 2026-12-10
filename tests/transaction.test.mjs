@@ -199,7 +199,7 @@ test("database status checks the migration ledger and read capability on support
     { name: "wrong checksum", rows: [{ ...first, checksum: "f".repeat(64) }], expected: "incompatible", probes: 2 },
     { name: "valid prefix", rows: [first], expected: "unmigrated", probes: 2 },
     { name: "read-only session", rows: ledger, usable: false, expected: "unavailable", probes: 3 },
-    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 8 },
+    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 9 },
   ];
   for (const { name, rows, usable, expected, probes } of cases) {
     const planned = [
@@ -211,6 +211,7 @@ test("database status checks the migration ledger and read capability on support
       [/FROM lucid_memory\.consolidation_decisions LIMIT 0$/, []],
       [/FROM lucid_memory\.retention_batches LIMIT 0$/, []],
       [/FROM lucid_memory\.evidence_withdrawals LIMIT 0$/, []],
+      [/FROM lucid_memory\.withdrawal_audit_events LIMIT 0$/, []],
     ].slice(0, probes);
     const commands = [];
     const pool = {
