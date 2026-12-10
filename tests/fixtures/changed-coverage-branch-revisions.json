@@ -535,6 +535,76 @@
           ]
         }
       ]
+    },
+    "14fc56284b40576da0ba9de0e89c1c3410b1ad0b5cd9c3c5fa29ee90fa7866f2": {
+      "reviews": [
+        {
+          "owners": [
+            150,
+            186,
+            194,
+            205,
+            207,
+            212,
+            218,
+            219,
+            220,
+            233,
+            428,
+            429,
+            433,
+            444,
+            446,
+            447
+          ],
+          "anchors": {
+            "151": 2,
+            "152": 1,
+            "189": 1,
+            "205": 3,
+            "207": 1,
+            "212": 2,
+            "218": 1,
+            "219": 1,
+            "220": 2,
+            "221": 1,
+            "223": 1,
+            "236": 2,
+            "297": 2,
+            "298": 2,
+            "372": 1,
+            "428": 1,
+            "429": 3,
+            "434": 4,
+            "435": 2,
+            "444": 2,
+            "446": 1,
+            "447": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event."
+          ]
+        },
+        {
+          "owners": [
+            194,
+            233
+          ],
+          "anchors": {
+            "297": 2,
+            "298": 2
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -747,6 +817,30 @@
       ]
     },
     "f6e9ca2459ccaba778d842e2cde28555a448b609999e92e62ef4536ca8d378dd": {
+      "reviews": [
+        {
+          "owners": [
+            82
+          ],
+          "anchors": {
+            "86": 1,
+            "87": 2,
+            "88": 2,
+            "90": 2,
+            "91": 2,
+            "108": 3,
+            "124": 1
+          },
+          "checks": [
+            "database status checks the PostgreSQL engine before reading migration rows",
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade.",
+            "Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener."
+          ]
+        }
+      ]
+    },
+    "f157932b25fe0e29a5c4e85a12d4b3007bd7b28a7bd9f3afce300cd90377bcb3": {
       "reviews": [
         {
           "owners": [
@@ -1166,6 +1260,97 @@
           ]
         }
       ]
+    },
+    "9e68c8f96427a0f91fd40365288ecc9819013bedcf3ace8018dc5a25d16765b8": {
+      "reviews": [
+        {
+          "owners": [
+            172,
+            178,
+            269,
+            276,
+            430,
+            433,
+            434,
+            435,
+            443,
+            462,
+            508,
+            580,
+            581,
+            583,
+            591,
+            638,
+            644,
+            649,
+            657,
+            658
+          ],
+          "anchors": {
+            "172": 1,
+            "178": 3,
+            "182": 1,
+            "276": 2,
+            "430": 1,
+            "433": 1,
+            "434": 3,
+            "435": 2,
+            "437": 2,
+            "443": 2,
+            "462": 2,
+            "508": 1,
+            "580": 2,
+            "581": 2,
+            "583": 3,
+            "591": 3,
+            "638": 2,
+            "644": 2,
+            "649": 2,
+            "657": 2,
+            "658": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Mutation audit verified: unguarded contenders recorded distinct ordered revisions.",
+            "Delete timestamp verified: one clock sample sets both timestamps and a repeated delete preserves them.",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit rollback verified: suppressed projection UPDATE or audit INSERT committed neither write.",
+            "Semantic audit retries verified: six concurrent requests commit one event and an equal normalized vector leaves the tuple unchanged.",
+            "Semantic audit replacement verified: changing only identity or only vector adds one event.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event."
+          ]
+        },
+        {
+          "owners": [
+            580,
+            581,
+            583,
+            591
+          ],
+          "anchors": {
+            "580": 2,
+            "581": 2,
+            "583": 3,
+            "591": 3
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Mutation audit verified: unguarded contenders recorded distinct ordered revisions.",
+            "Delete timestamp verified: one clock sample sets both timestamps and a repeated delete preserves them.",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit rollback verified: suppressed projection UPDATE or audit INSERT committed neither write.",
+            "Semantic audit retries verified: six concurrent requests commit one event and an equal normalized vector leaves the tuple unchanged.",
+            "Semantic audit replacement verified: changing only identity or only vector adds one event.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
@@ -1257,6 +1442,27 @@
             "33": 2,
             "34": 2,
             "43": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade."
+          ]
+        }
+      ]
+    },
+    "11e4a9122d1cbcdf3e356cccf518ea97851bbf71ba88eb555289dce32a7302ab": {
+      "reviews": [
+        {
+          "owners": [
+            34,
+            35,
+            44
+          ],
+          "anchors": {
+            "34": 2,
+            "35": 2,
+            "44": 2
           },
           "checks": [
             "compiled service and migration commands use a real isolated PostgreSQL 16 database",

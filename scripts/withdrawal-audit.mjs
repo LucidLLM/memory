@@ -120,7 +120,9 @@ function validPatchEffect(effects) {
 function validMutation(format, operation, digest, effects) {
   if (format === 1 && operation === "evidence.withdrawn") return matches(digest, hash) && validEffects(effects);
   if (format !== 2 || digest !== null) return false;
-  if (operation === "memory.created" || operation === "memory.deleted") return validSingleRevisionEffect(effects, operation);
+  if (operation === "memory.created" || operation === "memory.deleted" || operation === "memory.indexed") {
+    return validSingleRevisionEffect(effects, operation);
+  }
   return operation === "memory.patched" && validPatchEffect(effects);
 }
 

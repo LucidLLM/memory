@@ -1060,7 +1060,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1250,7 +1250,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1278,16 +1278,18 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
     previousUrl.pathname = "/" + dbName;
     const previousEnv = { ...adminEnv, MEMORY_DATABASE_URL: previousUrl.toString() };
     const previous = new pg.Pool({ connectionString: previousUrl.toString() });
+    const embeddingIdentity = "9".repeat(64);
     const previousHost = createServer(createMemoryApp({
       pool: previous, principals: [{ key: apiKey, workspace }], cursorSecret,
       log: (event) => logs.push(JSON.stringify(event)),
+      embedding: { identity: embeddingIdentity, dimensions: 2, async embed() { return [1, 0]; } },
     }));
     try {
       const path = "packages/server/migrations/";
@@ -1307,6 +1309,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["013_withdrawal_audit.sql", "e6a1c3e437452f08b724a1ab378e0e924270ae1192e5050948db163358cbc07a"],
         ["014_create_audit.sql", "8559dd70e0cb35ccf77e04b18c822d5781c51712baadc0c530441beda01797bd"],
         ["015_guarded_patch_audit.sql", "f84b8de4149b1a8de729cb1a138f4959f6a76db1fb03b22f2bae2064db80df91"],
+        ["016_delete_audit.sql", "1f300c28f5b8898bc02d70c05b7d2402dae35844705fb0bd2f77524fc606cc58"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1360,7 +1363,6 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         await previous.query("UPDATE lucid_memory.memories SET evidence_refs=$2, previous_evidence_refs=$3 WHERE id=$1",
           [fixtures[0].id, currentEvidence, previousEvidence]);
       }
-      const embeddingIdentity = "9".repeat(64);
       if (baselineVersion >= 9) {
         await previous.query(`
           UPDATE lucid_memory.memories SET embedding_revision=edit_revision, embedding_identity=$2, embedding=ARRAY[1, 0]
@@ -1440,6 +1442,25 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
           historicalEvents.push(event);
         }
+        if (baselineVersion >= 16) {
+          const id = randomUUID();
+          const effects = [[id, id]];
+          const previousHash = historicalEvents.at(-1).event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "memory.deleted", workspace, owner, "4", previousHash, time, principalId, null, effects,
+          ]));
+          await previous.query(`
+            INSERT INTO lucid_memory.memories (workspace_id, user_id, id, created_at, updated_at, deleted_at)
+            VALUES ($1, $2, $3, $4, $4, $4)
+          `, [workspace, owner, id, time]);
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 4, 2, 'memory.deleted', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+        }
       }
       if (historicalEvents.length) {
         const { sequence, event_hash } = historicalEvents.at(-1);
@@ -1453,7 +1474,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
@@ -1483,6 +1504,16 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           SELECT embedding_revision, embedding_identity, embedding FROM lucid_memory.memories WHERE id=$1
         `, [fixtures[0].id]);
         assert.deepEqual(rows, [{ embedding_revision: existingToken, embedding_identity: embeddingIdentity, embedding: [1, 0] }]);
+      }
+      if (baselineVersion === 16) {
+        const [{ id }] = fixtures;
+        const existing = createMemoryClient({ baseUrl: previousBase, apiKey });
+        assert.deepEqual(await existing.indexMemory({ userId: owner, id, ifRevision: existingToken }), {
+          id, revision: existingToken,
+        });
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
+          historicalEvents);
+        console.log("Semantic audit upgrade verified: schema-16 projections and historical delete events carry forward without a backfill.");
       }
       const { rows: [unwritten] } = await previous.query(`
         SELECT count(*) = 2 AND bool_and(edit_revision IS NULL) AS no_backfill FROM lucid_memory.memories
@@ -1550,6 +1581,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         const auditRows = () => previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence");
         const created = status(await add(previousBase, apiKey, owner, "fixture-post-upgrade-create", "Synthetic post-upgrade create"),
           201, "Receipt");
+        const currentClient = createMemoryClient({ baseUrl: previousBase, apiKey });
+        assert.deepEqual(await currentClient.indexMemory({ userId: owner, id: created.id, ifRevision: created.id }), {
+          id: created.id, revision: created.id,
+        });
         status(await byId(previousBase, apiKey, owner, created.id.toUpperCase(), "DELETE"), 204);
         const { rows: [tombstone] } = await previous.query(`
           SELECT deleted_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
@@ -1558,8 +1593,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         assert.deepEqual(rows.slice(0, historicalEvents.length), historicalEvents);
         const events = rows.map((event) => ({ ...event, occurred_at: event.occurred_at.toISOString() }));
         const suffix = events.slice(historicalEvents.length);
-        assert.equal(suffix.length, 3, "One edit, one create and one direct delete extend the original checkpoint.");
-        const [edit, create, deletion] = suffix;
+        assert.equal(suffix.length, 4, "One edit, one create, one index and one direct delete extend the original checkpoint.");
+        const [edit, create, indexed, deletion] = suffix;
+        assert.equal(indexed.operation, "memory.indexed");
+        assert.equal(indexed.approval_digest, null);
+        assert.equal(indexed.principal_id, "legacy");
+        assert.deepEqual(indexed.effects, [[created.id, created.id]]);
         assert.equal(edit.operation, "memory.patched");
         assert.equal(edit.approval_digest, null);
         assert.deepEqual(edit.effects, [[migratedEdit.id, existingToken, migratedEdit.revision]]);
@@ -1598,6 +1637,13 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           [edit.sequence, 2, "memory.patched", null, [[memoryId, previousRevision, null]]],
           [edit.sequence, 2, "memory.patched", null, [[memoryId, previousRevision, resultingRevision, "extra"]]],
           [edit.sequence, 2, "memory.patched", null, [...edit.effects, ...edit.effects]],
+          [indexed.sequence, 1, "memory.indexed", null, indexed.effects],
+          [indexed.sequence, 2, "memory.indexed", withdrawn.review_hash, indexed.effects],
+          [indexed.sequence, 2, "memory.indexed", null, []],
+          [indexed.sequence, 2, "memory.indexed", null, [[created.id, null]]],
+          [indexed.sequence, 2, "memory.indexed", null, [[created.id, "9E363A78-6EA8-43D2-A807-91F33D497431"]]],
+          [indexed.sequence, 2, "memory.indexed", null, [[created.id, created.id, "embedding"]]],
+          [indexed.sequence, 2, "memory.indexed", null, [...indexed.effects, ...indexed.effects]],
           [deletion.sequence, 1, "memory.deleted", null, deletion.effects],
           [deletion.sequence, 2, "memory.deleted", withdrawn.review_hash, deletion.effects],
           [deletion.sequence, 2, "memory.deleted", null, []],

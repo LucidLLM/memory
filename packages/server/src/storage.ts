@@ -4,7 +4,7 @@ import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecis
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
-import { appendCreateAudit, appendDeleteAudit, appendPatchAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+import { appendCreateAudit, appendDeleteAudit, appendIndexAudit, appendPatchAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -565,15 +565,33 @@ export class MemoryStore {
     return coverage!;
   }
 
-  async indexMemory(scope: Scope, id: string, revision: string, identity: string, embedding: number[]) {
-    const { rows: [indexed] } = await this.pool.query<{ id: string; revision: string }>(`
-      UPDATE lucid_memory.memories
-      SET embedding_revision = $4::uuid, embedding_identity = $5, embedding = $6::double precision[]
-      WHERE ${scopedId} AND deleted_at IS NULL AND coalesce(edit_revision, id) = $4::uuid
-      RETURNING id, embedding_revision AS revision
-    `, [scope.workspace, scope.user, id, revision, identity, embedding]);
-    if (indexed) return indexed;
-    return await this.get(scope, id) ? "conflict" : undefined;
+  async indexMemory(
+    scope: Scope, principalId: string, id: string, revision: string, identity: string, embedding: number[],
+  ): Promise<{ id: string; revision: string } | "conflict" | undefined> {
+    const target = [scope.workspace, scope.user, id, revision, identity, embedding];
+    return transaction(this.pool, async (client) => {
+      const { rows: [locked] } = await client.query<{ id: string; revision: string; matches: boolean; unchanged: boolean }>(`
+        SELECT id, coalesce(edit_revision, id) AS revision, coalesce(edit_revision, id) = $4::uuid AS matches,
+          (embedding_revision IS NOT DISTINCT FROM $4::uuid
+            AND embedding_identity COLLATE "C" IS NOT DISTINCT FROM $5::text
+            AND embedding IS NOT DISTINCT FROM $6::double precision[]) AS unchanged
+        FROM lucid_memory.memories WHERE ${scopedId} AND deleted_at IS NULL FOR UPDATE
+      `, target);
+      if (!locked) return undefined;
+      if (!locked.matches) return "conflict";
+      const result = { id: locked.id, revision: locked.revision };
+      if (locked.unchanged) return result;
+
+      const { rows: [updated] } = await client.query<{ occurred_at: Date }>(`
+        UPDATE lucid_memory.memories
+        SET embedding_revision = $4::uuid, embedding_identity = $5, embedding = $6::double precision[]
+        WHERE ${scopedId}
+        RETURNING clock_timestamp()::timestamptz(3) AS occurred_at
+      `, target);
+      if (!updated) throw new Error("The semantic index projection could not be stored.");
+      await appendIndexAudit(client, scope, principalId, result, updated.occurred_at);
+      return result;
+    });
   }
 
   private async applyPatch(connection: Pool | PoolClient, scope: Scope, id: string, patch: Patch, approval?: Approval) {

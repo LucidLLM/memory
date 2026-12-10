@@ -291,7 +291,9 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             if (!current) throw missing();
             if (current.revision !== body.if_revision.toLowerCase()) throw new HttpError(409, "revision_conflict");
             const vector = await embeddingFor(provider, current.text);
-            const indexed = await store.indexMemory(scope, id, body.if_revision, provider.identity, vector);
+            const indexed = await store.indexMemory(
+              scope, requireAuthority(principalId), id, body.if_revision, provider.identity, vector,
+            );
             if (!indexed) throw missing();
             if (indexed === "conflict") throw new HttpError(409, "revision_conflict");
             response.status(200).json(indexed);

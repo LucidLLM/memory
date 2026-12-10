@@ -361,6 +361,37 @@ test("direct delete evidence preserves earlier signed anchors and rejects malfor
   rejected(verify(next, [forged], trusted.pub, undefined, start));
 });
 
+test("semantic indexing evidence extends a signed checkpoint without disclosing provider data", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const trusted = key("trusted");
+  const anchor = accepted(sign(checkpoint(first), [first], trusted.priv));
+  const projection = {
+    format_version: 2, operation: "memory.indexed", approval_digest: null, effects: [[secondId, after]],
+  };
+  const indexed = makeEvent(2, first.event_hash, projection);
+  const laterProjection = makeEvent(3, indexed.event_hash, projection);
+  const start = [anchor, trusted.pub];
+  const next = accepted(sign(checkpoint(laterProjection), [indexed, laterProjection], trusted.priv, start));
+  assert.equal(accepted(verify(next, [indexed, laterProjection], trusted.pub, undefined, start)).anchored_through, "3");
+  assert.equal(accepted(verify(anchor, [first, indexed, laterProjection], trusted.pub, receipt)).pending_count, 2);
+
+  for (const invalid of [
+    { format_version: 1 },
+    { approval_digest: first.approval_digest },
+    { effects: [] },
+    { effects: [[secondId, after], [secondId, after]] },
+    { effects: [[secondId, after.toUpperCase()]] },
+    { effects: [[secondId, null]] },
+    { effects: [[secondId, after, [1, 0]]] },
+    { effects: [[secondId, after, "fixture-model"]] },
+  ]) {
+    const malformed = makeEvent(2, first.event_hash, { ...projection, ...invalid });
+    rejected(verify(checkpoint(malformed), [first, malformed]));
+  }
+  const forged = makeEvent(2, first.event_hash, { ...projection, effects: [[secondId, secondId]] });
+  rejected(verify(next, [forged, laterProjection], trusted.pub, undefined, start));
+});
+
 test("signed withdrawal verification rejects tampering, untrusted keys and mode switching", (t) => {
   const { key, sign, verify } = signedFixture(t);
   const trusted = key("trusted");

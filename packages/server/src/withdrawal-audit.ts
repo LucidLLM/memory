@@ -13,7 +13,8 @@ type Mutation =
   | [format: 1, operation: "evidence.withdrawn", digest: string, effects: WithdrawalEffect[]]
   | [format: 2, operation: "memory.created", digest: null, effects: [[id: string, revision: string]]]
   | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]]
-  | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]];
+  | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]]
+  | [format: 2, operation: "memory.indexed", digest: null, effects: [[id: string, revision: string]]];
 
 const genesisHash = "0".repeat(64);
 
@@ -67,4 +68,10 @@ export function appendDeleteAudit(
   client: PoolClient, scope: Scope, principalId: string, id: string, previousRevision: string, deletedAt: Date,
 ): Promise<string> {
   return appendAudit(client, scope, principalId, deletedAt.toISOString(), [2, "memory.deleted", null, [[id, previousRevision]]]);
+}
+
+export function appendIndexAudit(
+  client: PoolClient, scope: Scope, principalId: string, indexed: { id: string; revision: string }, indexedAt: Date,
+): Promise<string> {
+  return appendAudit(client, scope, principalId, indexedAt.toISOString(), [2, "memory.indexed", null, [[indexed.id, indexed.revision]]]);
 }

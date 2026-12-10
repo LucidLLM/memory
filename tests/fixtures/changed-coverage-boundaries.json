@@ -118,5 +118,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Upgrade populated schema 15 without rewriting the chain or backfilling tombstones. Verify a newly committed direct delete in a mixed chain and preserve existing receipt proofs.",
     "fault": "Reject bad operation and format combinations, non-null delete digests, noncanonical revision IDs and invalid effect shapes in PostgreSQL. Suppression of the delete or its audit insert leaves memory, history, projection and the ledger intact."
+  },
+  "packages/server/migrations/017_index_audit.sql": {
+    "sha256": "cdb551c4a264620338cc49b0bd61f932efe5b1eff3b3fe3223bdb0d5a0a5b55a",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Upgrade populated schema 16 with an existing semantic projection and historical checkpoint. Equal retries add no event and the checkpoint continues across a newly committed index action.",
+    "fault": "Reject invalid format, digest, UUID and effect arrays for indexing events in PostgreSQL. Suppress the projection update or audit insert and verify both writes roll back."
   }
 }

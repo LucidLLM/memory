@@ -152,6 +152,15 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
       [workspace, userId, id]);
     return row;
   };
+  const indexEvents = async (id) => (await database.query(`
+    SELECT sequence::text, format_version, operation, occurred_at, principal_id, approval_digest, effects
+    FROM lucid_memory.withdrawal_audit_events AS event
+    WHERE workspace_id = $1 AND user_id = $2 AND operation = 'memory.indexed' AND effects -> 0 ->> 0 = $3
+    ORDER BY event.sequence
+  `, [workspace, userId, id])).rows;
+  const storedTuple = async (id) => (await database.query(`
+    SELECT ctid::text AS location FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+  `, [workspace, userId, id])).rows[0].location;
   try {
     const providerOrigin = `http://127.0.0.1:${await listen(ollama)}`;
     const reservation = createServer();
@@ -222,8 +231,47 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
 
     assert.deepEqual(ids(await matches()), [], "A saved record must wait for explicit indexing.");
     const expected = { id: target, revision: target };
-    assert.deepEqual(await client.indexMemory(input), expected);
+    assert.deepEqual(await indexEvents(target), [], "Denied, wrong-scope and disabled indexing left no audit event.");
+    for (const [table, event, match] of [
+      ["memories", "UPDATE", "NEW.embedding_revision IS NOT NULL"],
+      ["withdrawal_audit_events", "INSERT", "NEW.operation = 'memory.indexed'"],
+    ]) {
+      await database.query(`
+        CREATE FUNCTION lucid_memory.suppress_fixture_semantic_index() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RETURN NULL; END;
+        $$;
+        CREATE TRIGGER suppress_fixture_semantic_index BEFORE ${event} ON lucid_memory.${table}
+          FOR EACH ROW WHEN (NEW.user_id = 'fixture-semantic-evaluation' AND ${match})
+          EXECUTE FUNCTION lucid_memory.suppress_fixture_semantic_index();
+      `);
+      try {
+        await assert.rejects(client.indexMemory(input), { status: 500, code: "internal_error" });
+        assert.deepEqual(await projectionFor(target), cleared);
+        assert.deepEqual(await indexEvents(target), []);
+      } finally {
+        await database.query(`
+          DROP TRIGGER suppress_fixture_semantic_index ON lucid_memory.${table};
+          DROP FUNCTION lucid_memory.suppress_fixture_semantic_index();
+        `);
+      }
+    }
+    console.log("Semantic audit rollback verified: suppressed projection UPDATE or audit INSERT committed neither write.");
+    assert.deepEqual(await Promise.all(Array.from({ length: 6 }, () => client.indexMemory(input))), Array(6).fill(expected));
+    const firstIndexEvents = await indexEvents(target);
+    const [{ sequence, occurred_at, ...firstIndexEvent }] = firstIndexEvents;
+    assert.match(sequence, /^[1-9][0-9]*$/);
+    assert.match(occurred_at.toISOString(), /\.\d{3}Z$/);
+    assert.deepEqual(firstIndexEvent, {
+      format_version: 2, operation: "memory.indexed", principal_id: "legacy", approval_digest: null, effects: [[target, target]],
+    });
+    assert.equal(firstIndexEvents.length, 1);
+    const firstIndexTuple = await storedTuple(target);
+    failure = () => ({ embeddings: [[2, 0, 0]] });
     assert.deepEqual(await client.indexMemory({ ...input, ifRevision: target.toUpperCase() }), expected);
+    failure = undefined;
+    assert.equal(await storedTuple(target), firstIndexTuple, "A matching normalized projection must not update the row.");
+    assert.deepEqual(await indexEvents(target), firstIndexEvents);
+    console.log("Semantic audit retries verified: six concurrent requests commit one event and an equal normalized vector leaves the tuple unchanged.");
     assert.deepEqual(await projectionFor(target), { embedding_revision: target, embedding_identity: embedding.identity, embedding: [1, 0, 0] });
     assert.deepEqual((await client.get(inputFor(input))).revision, target, "Indexing preserves the live revision.");
     assert.deepEqual(ids(await matches({ limit: 1 })), [target], "Lexical miss becomes semantic hit.");
@@ -283,6 +331,8 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
     await database.query("UPDATE lucid_memory.memories SET embedding = ARRAY[1,0]::double precision[] WHERE id=$1", [target]);
     await assert.rejects(matches({ sourceRef }), unavailable);
     await client.indexMemory(input);
+    const beforeProviderFailure = await indexEvents(target);
+    assert.equal(beforeProviderFailure.length, 2, "Restoring the same revision after a different stored vector is a new projection.");
 
     for (const invalid of [[0, 0, 0], [1, 0], ["1", 0, 0], [null, 0, 0], [1, 0, 0, 0]]) {
       failure = () => ({ embeddings: [invalid] });
@@ -299,6 +349,7 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
     assert.deepEqual(ids(await client.search({ userId, query })), []);
     await assert.rejects(client.indexMemory(input), unavailable);
     assert.equal((await projectionFor(target)).embedding_revision, target);
+    assert.deepEqual(await indexEvents(target), beforeProviderFailure);
     failure = undefined;
 
     async function interruptedIndex(requestInput, makeChange, expectedFailure) {
@@ -317,6 +368,7 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
       userId, id: target, patch: { ifRevision: target, text: evaluation.edited.text, retainHistory: true },
     }), stale);
     assert.deepEqual(await projectionFor(target), cleared);
+    assert.deepEqual(await indexEvents(target), beforeProviderFailure);
     assert.deepEqual(await filtered(), filteredCoverage(3, 1, 0));
     assert.deepEqual(ids(await matches({ sourceRef })), []);
     assert.deepEqual(await client.indexMemory({ ...input, ifRevision: amended.revision }), { id: target, revision: amended.revision });
@@ -325,6 +377,8 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
     await interruptedIndex({ userId, id: deleteRace, ifRevision: deleteRace },
       () => client.delete({ userId, id: deleteRace }), missing);
     assert.deepEqual(await projectionFor(deleteRace), cleared);
+    assert.deepEqual(await indexEvents(deleteRace), []);
+    console.log("Semantic audit guards verified: edits and deletes during inference leave no index event.");
 
     const exactText = evaluation.target.text;
     const keepId = await own(otherUser, { text: exactText });
@@ -365,14 +419,34 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
 
     const firstIndex = { userId, id: target, ifRevision: plan.get(target) };
     const firstReceipt = { id: target, revision: amended.revision };
+    const previousProjection = await projectionFor(target);
+    const replacementIdentity = ollamaEmbedding({ ...settings, ...nextModel }).identity;
+    const beforeModelChange = await indexEvents(target);
+    failure = () => ({ embeddings: [previousProjection.embedding] });
+    try {
+      assert.deepEqual(await client.indexMemory(firstIndex), firstReceipt);
+    } finally {
+      failure = undefined;
+    }
+    assert.deepEqual(await projectionFor(target), { ...previousProjection, embedding_identity: replacementIdentity });
+    const afterIdentityChange = await indexEvents(target);
+    assert.equal(afterIdentityChange.length, beforeModelChange.length + 1, "Changing only the identity adds one event.");
+    assert.deepEqual(afterIdentityChange.slice(0, -1), beforeModelChange);
+    assert.deepEqual(afterIdentityChange.at(-1).effects, [[target, firstReceipt.revision]]);
+
     assert.deepEqual(await client.indexMemory(firstIndex), firstReceipt);
+    const afterModelChange = await indexEvents(target);
+    assert.equal(afterModelChange.length, afterIdentityChange.length + 1, "Changing only the vector adds one event.");
+    assert.deepEqual(afterModelChange.slice(0, -1), afterIdentityChange);
+    assert.deepEqual(afterModelChange.at(-1).effects, [[target, firstReceipt.revision]]);
+    console.log("Semantic audit replacement verified: changing only identity or only vector adds one event.");
     const partial = await matches();
     assert.deepEqual(ids(partial), [target], "A successful search can reflect a partial rebuild.");
     assert.deepEqual(await readCoverage(), coverage(3, 1));
     assert.deepEqual(partial.explanation, { mode: "semantic", matchedOn: "live_embedding", sourceFilterApplied: false });
     assert.deepEqual(await projectionFor(target), {
       embedding_revision: amended.revision,
-      embedding_identity: ollamaEmbedding({ ...settings, ...nextModel }).identity,
+      embedding_identity: replacementIdentity,
       embedding: [0, 0, 1],
     });
     assert.equal((await projectionFor(tie)).embedding_identity, embedding.identity);
@@ -389,7 +463,8 @@ export async function exerciseSemanticEvaluation({ fixture, service, adminEnv, d
     secondary = await startConfigured(nextModel);
     assert.deepEqual(ids(await matches()), [target], "Rebuild progress survives interruption.");
     assert.deepEqual(await readCoverage(), coverage(3, 1));
-    assert.deepEqual(await client.indexMemory(firstIndex), firstReceipt, "An unrecorded receipt can be recovered for the same revision.");
+    assert.deepEqual(await client.indexMemory(firstIndex), firstReceipt, "Repeating the request returns the same response.");
+    assert.deepEqual(await indexEvents(target), afterModelChange, "An unchanged projection after restart adds no event.");
 
     const editedTie = await client.update({
       userId, id: tie, patch: { ifRevision: plan.get(tie), text: evaluation.edited.text },

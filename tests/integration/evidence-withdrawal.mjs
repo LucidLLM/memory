@@ -187,22 +187,22 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     }
     assert.deepEqual(await readAudit(), beforeDelete, "Denied deletions leave no audit event in the original scope.");
     assert.deepEqual(await Promise.all([deleteLate(), deleteLate()]), [undefined, undefined]);
-    const prefixEvents = await readAudit();
+    const priorIndexEvents = await readAudit();
     const created = ({ id }) => ["memory.created", [[id, id]]];
     const patched = (previous, updated) => ["memory.patched", [[updated.id, previous, updated.revision]]];
-    assert.deepEqual(prefixEvents.map(({ operation, effects }) => [operation, effects]), [
+    assert.deepEqual(priorIndexEvents.map(({ operation, effects }) => [operation, effects]), [
       created(fallback), created(removed), created(kept),
       patched(oldest.revision, shared), patched(shared.revision, intermediate), patched(intermediate.revision, current),
       created(historyOnly), patched(historyOnly.id, historyOnlyBefore), patched(before.revision, changed), created(late),
       ["memory.deleted", [[late.id, late.id]]],
     ]);
-    const createEvent = prefixEvents[1];
+    const createEvent = priorIndexEvents[1];
     assert.equal(createEvent.principal_id, principalId);
     assert.equal(createEvent.occurred_at.toISOString(), removed.createdAt);
     assert.equal(createEvent.approval_digest, null);
     const createCanaries = [withdrawnInput.text, "obsoleteFlag", evidenceRef, addOptions.idempotencyKey, apiKey];
     for (const canary of createCanaries) assert.ok(!JSON.stringify(createEvent).includes(canary));
-    const deletion = prefixEvents.at(-1);
+    const deletion = priorIndexEvents.at(-1);
     const { rows: [lateTombstone] } = await database.query(`
       SELECT deleted_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
     `, [workspace, userId, late.id]);
@@ -212,11 +212,19 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     for (const canary of [...createCanaries, "An additional matching record"]) {
       assert.ok(!JSON.stringify(deletion).includes(canary));
     }
-    const head = prefixEvents.length;
-
+    await assert.rejects(reader.indexMemory({ ...scope, id: changed.id, ifRevision: changed.revision }),
+      { status: 403, code: "forbidden" });
+    assert.deepEqual(await readAudit(), priorIndexEvents);
     for (const record of [changed, current]) {
       await owner.indexMemory({ ...scope, id: record.id, ifRevision: record.revision });
     }
+    const prefixEvents = await readAudit();
+    assert.deepEqual(prefixEvents.slice(0, priorIndexEvents.length), priorIndexEvents);
+    assert.deepEqual(prefixEvents.slice(priorIndexEvents.length).map(({ operation, principal_id, effects }) => [operation, principal_id, effects]), [
+      ["memory.indexed", principalId, [[changed.id, changed.revision]]],
+      ["memory.indexed", principalId, [[current.id, current.revision]]],
+    ]);
+    const head = prefixEvents.length;
     const profileInput = { ...scope, keys: ["queue", "obsoleteFlag", "checklist"] };
     assert.deepEqual(ids(await keyword("crimson")), [removed.id]);
     assert.deepEqual(ids(await semantic("crimson")), [removed.id, kept.id]);
