@@ -4,7 +4,7 @@ import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecis
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
-import { appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+import { appendCreateAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -156,7 +156,7 @@ async function attachesWithdrawnEvidence(client: PoolClient, scope: Scope, refs:
 export class MemoryStore {
   constructor(private readonly pool: Pool, private readonly cursorSecret: string) {}
 
-  async add(scope: Scope, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
+  async add(scope: Scope, principalId: string, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
     const fingerprint = addFingerprint(input);
     const id = randomUUID();
     return transaction(this.pool, async (client) => {
@@ -168,12 +168,15 @@ export class MemoryStore {
         RETURNING memory_id, created_at, fingerprint
       `, [scope.workspace, scope.user, key, fingerprint, id]);
       if (inserted) {
-        await client.query(`
+        const { rowCount } = await client.query(`
           INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
         `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
           input.source_ref ?? null, inserted.created_at, input.evidence_refs ?? null]);
-        return receipt(inserted);
+        if (rowCount !== 1) throw new Error("The memory could not be stored.");
+        const created = receipt(inserted);
+        await appendCreateAudit(client, scope, principalId, created);
+        return created;
       }
 
       // READ COMMITTED gives this new statement a snapshot containing the winning receipt.

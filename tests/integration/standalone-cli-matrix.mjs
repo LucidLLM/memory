@@ -143,7 +143,7 @@ export async function proveStandaloneCliMatrix({ database, connectionString, adm
         SELECT (SELECT array_agg(version ORDER BY version) FROM lucid_memory.schema_migrations) AS versions,
           (SELECT count(*)::integer FROM lucid_memory.memories) AS memories,
           (SELECT count(*)::integer FROM lucid_memory.add_receipts) AS receipts`);
-      assert.deepEqual(state, { versions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], memories: 0, receipts: 0 },
+      assert.deepEqual(state, { versions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], memories: 0, receipts: 0 },
         "Repeated migration and status must leave the exact durable ledger and no writes.");
       await proveStartupDrain(inspection, env, service);
     } finally {

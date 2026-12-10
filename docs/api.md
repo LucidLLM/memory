@@ -323,7 +323,7 @@ The key is a case-sensitive opaque string, limited to 128 characters from `[A-Za
 
 - Same key and canonical input return the original `201` and `{id,created_at}`, including after the memory was updated or deleted.
 - Same key and changed canonical input return `409 idempotency_conflict`.
-- Concurrent matching submissions write one memory.
+- Concurrent matching submissions write one memory. From schema revision 14, the memory, original receipt and one [create audit event](operations.md#mutation-audit-coverage) commit together. If the audit write fails, the entire create rolls back and the service returns an error. Replay preserves the original audit event, including when the memory no longer exists. Receipts from earlier schema revisions replay without an audit event.
 - A timed-out caller may replay the original request using the same key. SDK defaults send one request. A new SDK invocation without a caller key is a new submission.
 - A scoped delete returns `204` and clears active content, source and evidence references, retained predecessors and the semantic embedding. Repeating delete on its existing scoped tombstone returns `204`. Get and patch on a tombstone return `404`. A replay of the original add receipt leaves the tombstone intact.
 

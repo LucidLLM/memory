@@ -12,6 +12,7 @@ import { createMemoryClient } from "@lucidllm/memory";
 import { createHostMemoryClient } from "@lucidllm/memory/browser";
 import { schemas } from "@lucidllm/memory-contracts";
 import { createMemoryApp } from "@lucidllm/memory-server";
+import { verifyChain, verifyReceipt } from "../../scripts/withdrawal-audit.mjs";
 import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
 import { exerciseExamples } from "./example-clis.mjs";
@@ -1059,7 +1060,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1249,7 +1250,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1277,7 +1278,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -1303,6 +1304,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["010_retention_batches.sql", "a6258166efd987386d586c374564ab65703eb20704be346a6aa43afa54d00c74"],
         ["011_evidence_withdrawals.sql", "fe0c8d588e20bce5666ac4d5516865278ec9e55b52583e735e753ba2d5bb36df"],
         ["012_withdrawal_attribution.sql", "e2dee91983324d955a919681675a2bad0487ddb82e8389618a2463e03105f566"],
+        ["013_withdrawal_audit.sql", "e6a1c3e437452f08b724a1ab378e0e924270ae1192e5050948db163358cbc07a"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1377,16 +1379,35 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         workspace_id: workspace, user_id: owner, evidence_hash: digest(evidenceRef),
         review_hash: digest(JSON.stringify([reviewToken, reviewed])), deleted_ids: [fixtures[1].id], kept_ids: [],
       };
-      const principalId = baselineVersion === 12 ? "fixture-pre-audit-principal" : null;
-      const actor = baselineVersion === 12 ? "operator:pre-audit-review" : null;
+      const principalId = baselineVersion >= 12 ? "fixture-legacy-withdrawal-principal" : null;
+      const actor = baselineVersion >= 12 ? "operator:legacy-review" : null;
+      let historicalEvent;
+      let historicalAnchor;
       if (baselineVersion >= 11) {
         await previous.query(`
           INSERT INTO lucid_memory.evidence_withdrawals
             (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids)
           VALUES ($1, $2, $3, $4, $5, $6)
         `, Object.values(withdrawn));
-        if (baselineVersion === 12) {
+        if (baselineVersion >= 12) {
           await previous.query("UPDATE lucid_memory.evidence_withdrawals SET principal_id = $1, actor = $2", [principalId, actor]);
+        }
+        if (baselineVersion === 13) {
+          const effects = [[fixtures[1].id, fixtures[1].id, null, 0, 0]];
+          const previousHash = "0".repeat(64);
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 1, "evidence.withdrawn", workspace, owner, "1", previousHash,
+            time, principalId, withdrawn.review_hash, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                approval_digest, effects, previous_hash, event_hash)
+            VALUES ($1, $2, 1, 1, 'evidence.withdrawn', $3, $4, $5, $6, $7, $8) RETURNING *
+          `, [workspace, owner, time, principalId, withdrawn.review_hash, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvent = event;
+          historicalAnchor = { workspace_id: workspace, user_id: owner, sequence: "1", event_hash: eventHash };
+          await previous.query("UPDATE lucid_memory.evidence_withdrawals SET audit_sequence = 1");
         }
       }
       const before = (await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
@@ -1397,7 +1418,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
@@ -1415,9 +1436,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
             });
           }
           assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, [
-            { ...withdrawn, principal_id: principalId, actor, audit_sequence: null },
+            { ...withdrawn, principal_id: principalId, actor, audit_sequence: historicalEvent?.sequence ?? null },
           ]);
-          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events")).rows, []);
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events")).rows,
+            historicalEvent ? [historicalEvent] : []);
           console.log(`Withdrawal audit migration verified: a schema-${baselineVersion} receipt replayed without an audit backfill.`);
         } else {
           assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, []);
@@ -1485,6 +1507,42 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         }
       }
       assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows, before);
+      if (historicalEvent) {
+        const auditRows = () => previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence");
+        assert.deepEqual((await auditRows()).rows, [historicalEvent], "Legacy create replays leave the existing ledger intact.");
+        const created = status(await add(previousBase, apiKey, owner, "fixture-post-upgrade-create", "Synthetic post-upgrade create"),
+          201, "Receipt");
+        const { rows } = await auditRows();
+        const [withdrawal, create] = rows.map((event) => ({ ...event, occurred_at: event.occurred_at.toISOString() }));
+        assert.deepEqual(create.effects, [[created.id, created.id]]);
+        assert.equal(create.occurred_at, created.created_at);
+        assert.equal(create.principal_id, "legacy");
+        const head = { ...historicalAnchor, sequence: "2", event_hash: create.event_hash };
+        assert.deepEqual(verifyChain(head, [create], historicalAnchor),
+          { from_exclusive: "1", anchored_through: "2", supplied_through: "2", pending_count: 0 });
+        const anchored = verifyChain(head, [withdrawal, create]);
+        assert.equal(anchored.anchored_through, "2");
+        assert.deepEqual(verifyReceipt({
+          approval_digest: withdrawn.review_hash, deleted_ids: withdrawn.deleted_ids, kept_ids: [],
+        }, [withdrawal, create], 2), { sequence: "1", principal_id: principalId });
+
+        for (const [sequence, version, operation, digestValue, effects] of [
+          ["1", 1, "evidence.withdrawn", null, withdrawal.effects],
+          ["2", 1, "memory.created", null, create.effects],
+          ["2", 2, "memory.created", withdrawn.review_hash, create.effects],
+          ["2", 2, "memory.created", null, []],
+          ["2", 2, "memory.created", null, [[created.id, fixtures[0].id]]],
+        ]) {
+          await assert.rejects(previous.query(`
+            UPDATE lucid_memory.withdrawal_audit_events
+            SET format_version = $2, operation = $3, approval_digest = $4, effects = $5
+            WHERE sequence = $1
+          `, [sequence, version, operation, digestValue, JSON.stringify(effects)]),
+          { code: "23514", constraint: "withdrawal_audit_events_mutation_check" });
+        }
+        assert.deepEqual((await auditRows()).rows, rows);
+        console.log("Create audit migration verified: historical withdrawal proof and create receipts survive schema 13 upgrade.");
+      }
       if (baselineVersion === 2) {
         reportRevision("revision-2 upgrade preserved preexisting records and receipts without a rewrite");
       } else if (baselineVersion === 3) {
@@ -2399,7 +2457,16 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(status(await add(service, apiKey, user, "concurrent-key", content, {}), 201, "Receipt"), concurrent);
   await assertConflictingReplay();
   console.log("Create replay verified: concurrent different-payload creates left one linked row and receipt through restart.");
-  assert.equal(status(await add(service, apiKey, user, "lost-response-key", "syntheticlostresponse"), 201, "Receipt").id, lostId);
+  const recoveredCreate = status(await add(service, apiKey, user, "lost-response-key", "syntheticlostresponse"), 201, "Receipt");
+  assert.equal(recoveredCreate.id, lostId);
+  const { rows: recoveredAudit } = await database.query(`
+    SELECT event.principal_id, event.occurred_at, event.effects
+    FROM lucid_memory.withdrawal_audit_events AS event
+    WHERE workspace_id = $1 AND user_id = $2 AND operation = 'memory.created'
+      AND effects = jsonb_build_array(jsonb_build_array($3::text, $3::text))
+  `, [workspace, user, lostId]);
+  assert.deepEqual(recoveredAudit,
+    [{ principal_id: "legacy", occurred_at: new Date(recoveredCreate.created_at), effects: [[lostId, lostId]] }]);
   assert.deepEqual(status(await add(service, apiKey, user, "fixture-key", content, { z: [1, 2], a: true }), 201, "Receipt"), first);
   error(await byId(service, apiKey, user, first.id), 404, "not_found");
   assert.deepEqual(status(await listing(service, apiKey, pagingUser, 2, page1.next_cursor), 200, "ListResult").items.map((item) => item.id), order.slice(1));
@@ -2778,6 +2845,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   assert.deepEqual(await restartedClient.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
   assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
+  assert.deepEqual(await restartedClient.add(withdrawalReplay.withdrawnInput, withdrawalReplay.addOptions), withdrawalReplay.removed);
   await withdrawalReplay.assertAuditReplay();
   const legacyWithdrawalScope = { userId: "fixture-legacy-withdrawal-principal", evidenceRef: "Fixture.Unused.Legacy" };
   const legacyPreview = await restartedClient.previewEvidenceWithdrawal(legacyWithdrawalScope);
@@ -2993,6 +3061,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     (failure) => failure.code === "forbidden" && failure.status === 403);
   const changedAssertion = { ...withdrawalReplay.approval, actor: "service:fixture-rotated-assertion" };
   assert.deepEqual(await administrator.applyEvidenceWithdrawal(changedAssertion), withdrawalReplay.receipt);
+  assert.deepEqual(await writer.add(withdrawalReplay.withdrawnInput, withdrawalReplay.addOptions), withdrawalReplay.removed);
   assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
   await withdrawalReplay.assertAuditReplay();
   await assertDrainedCreate("Denied replay must preserve the original scoped record and receipt.");

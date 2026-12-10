@@ -100,5 +100,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Populated schema-11 and schema-12 receipts replay without retroactive audit. New approvals bind one scoped receipt to a content-free event with contiguous numeric sequence.",
     "fault": "Reject audit and receipt inserts separately and check that all effects roll back. Try to rebind a receipt to another approval digest and try to link two receipts to the same event."
+  },
+  "packages/server/migrations/014_create_audit.sql": {
+    "sha256": "8559dd70e0cb35ccf77e04b18c822d5781c51712baadc0c530441beda01797bd",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Upgrade populated schema 13 without a backfill and verify the historical withdrawal and a new create in the same chain. Preserve withdrawal receipt proof and existing create replays.",
+    "fault": "Reject unsupported audit operation and format pairs, non-null create digests, and invalid initial-revision effects in PostgreSQL. Suppress memory or audit insertion and observe complete rollback."
   }
 }

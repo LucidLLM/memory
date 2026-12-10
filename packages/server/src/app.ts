@@ -237,7 +237,9 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             const key = parse(schemas.IdempotencyKey, keyValues[0]);
             const body = parse(schemas.Add, await readJson(request, response));
             await requireReady();
-            const result = await store.add({ workspace: authority, user: body.user_id }, key, body);
+            const result = await store.add(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), key, body,
+            );
             if (!result) throw new HttpError(409, "idempotency_conflict");
             if (result === "evidence_revoked") throw new HttpError(409, result);
             response.status(201).json(result);

@@ -342,6 +342,66 @@
           ]
         }
       ]
+    },
+    "540712e5e0e2bb17e61a137000094a53cdbdba2c7d8d3f4f1116d2af5033a9b4": {
+      "reviews": [
+        {
+          "owners": [
+            194,
+            233
+          ],
+          "anchors": {
+            "219": 1,
+            "236": 2
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt"
+          ]
+        },
+        {
+          "owners": [
+            150,
+            186,
+            194,
+            205,
+            207,
+            212,
+            218,
+            219,
+            220,
+            233,
+            440,
+            442,
+            443
+          ],
+          "anchors": {
+            "151": 2,
+            "152": 1,
+            "189": 1,
+            "205": 3,
+            "207": 1,
+            "212": 2,
+            "218": 1,
+            "219": 1,
+            "220": 2,
+            "221": 1,
+            "223": 1,
+            "236": 2,
+            "370": 1,
+            "440": 2,
+            "442": 1,
+            "443": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "create rejects withdrawn evidence and still honors the scoped create receipt"
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -500,6 +560,30 @@
             "database status checks the PostgreSQL engine before reading migration rows",
             "database status checks the migration ledger and read capability on supported PostgreSQL",
             "Withdrawal audit migration verified: a schema-12 receipt replayed without an audit backfill.",
+            "Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener."
+          ]
+        }
+      ]
+    },
+    "b294f4d3791b2e576996a3e0d79d16b8a28f1a1f4ec0bbdc0a53419bf0ed87f2": {
+      "reviews": [
+        {
+          "owners": [
+            81
+          ],
+          "anchors": {
+            "85": 1,
+            "86": 2,
+            "87": 2,
+            "89": 2,
+            "90": 2,
+            "107": 3,
+            "123": 1
+          },
+          "checks": [
+            "database status checks the PostgreSQL engine before reading migration rows",
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "Create audit migration verified: historical withdrawal proof and create receipts survive schema 13 upgrade.",
             "Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener."
           ]
         }
@@ -670,6 +754,55 @@
           ]
         }
       ]
+    },
+    "84b33809787e0d6e36cc4055a8aa1826bafd64af9cb0156ab21fed887362f15e": {
+      "reviews": [
+        {
+          "owners": [
+            170,
+            176
+          ],
+          "anchors": {
+            "170": 1,
+            "176": 3,
+            "180": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history."
+          ]
+        },
+        {
+          "owners": [
+            170,
+            176,
+            431,
+            432,
+            433,
+            441,
+            460
+          ],
+          "anchors": {
+            "170": 1,
+            "176": 3,
+            "180": 1,
+            "431": 1,
+            "432": 3,
+            "433": 2,
+            "435": 2,
+            "441": 2,
+            "460": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
@@ -688,6 +821,42 @@
           },
           "checks": [
             "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append."
+          ]
+        }
+      ]
+    },
+    "ae83f4b8a9748de9615429c85264372091243dd3616fba923ea561a34cc59c76": {
+      "reviews": [
+        {
+          "owners": [
+            30,
+            39
+          ],
+          "anchors": {
+            "30": 2,
+            "39": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Create audit migration verified: historical withdrawal proof and create receipts survive schema 13 upgrade."
+          ]
+        },
+        {
+          "owners": [
+            29,
+            30,
+            39
+          ],
+          "anchors": {
+            "29": 2,
+            "30": 2,
+            "39": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Create audit migration verified: historical withdrawal proof and create receipts survive schema 13 upgrade."
           ]
         }
       ]

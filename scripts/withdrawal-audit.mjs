@@ -105,13 +105,24 @@ function validEffects(effects) {
     effects.every((effect, index) => validEffect(effect) && (index === 0 || effects[index - 1][0] < effect[0]));
 }
 
+function validCreateEffect(effects) {
+  if (!Array.isArray(effects) || effects.length !== 1 || !Array.isArray(effects[0]) || effects[0].length !== 2) return false;
+  const [id, revision] = effects[0];
+  return matches(id, uuid) && id === revision;
+}
+
+function validMutation(format, operation, digest, effects) {
+  if (format === 1 && operation === "evidence.withdrawn") return matches(digest, hash) && validEffects(effects);
+  return format === 2 && operation === "memory.created" && digest === null && validCreateEffect(effects);
+}
+
 function verifyEvent(event, checkpoint, expectedSequence, previousHash) {
   requireAudit(exactFields(event, eventFields));
   const { workspace_id, user_id, format_version, operation, occurred_at, principal_id, approval_digest, effects } = event;
   requireAudit(workspace_id === checkpoint.workspace_id && user_id === checkpoint.user_id &&
     event.sequence === String(expectedSequence) && event.previous_hash === previousHash &&
-    format_version === 1 && operation === "evidence.withdrawn" && validTime(occurred_at) &&
-    matches(principal_id, principal) && matches(approval_digest, hash) && validEffects(effects));
+    validTime(occurred_at) && matches(principal_id, principal) &&
+    validMutation(format_version, operation, approval_digest, effects));
   const expected = createHash("sha256").update(JSON.stringify([
     "lucid-memory-audit", format_version, operation, workspace_id, user_id, event.sequence,
     event.previous_hash, occurred_at, principal_id, approval_digest, effects,
@@ -127,7 +138,8 @@ function validIds(ids) {
 export function verifyReceipt(receipt, events, anchored) {
   requireAudit(exactFields(receipt, ["approval_digest", "deleted_ids", "kept_ids"]) && matches(receipt.approval_digest, hash) &&
     validIds(receipt.deleted_ids) && validIds(receipt.kept_ids));
-  const matching = events.slice(0, anchored).filter((event) => event.approval_digest === receipt.approval_digest);
+  const matching = events.slice(0, anchored)
+    .filter((event) => event.operation === "evidence.withdrawn" && event.approval_digest === receipt.approval_digest);
   requireAudit(matching.length === 1);
   const [event] = matching;
   const deleted = [];

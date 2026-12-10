@@ -245,6 +245,48 @@ test("signed withdrawal checkpoints preserve the prior boundary through outage a
   assert.equal(verifySignature(null, message, newer.publicKey, Buffer.from(recovered.signature, "base64url")), true);
 });
 
+test("mixed mutation ranges continue old signed anchors and preserve withdrawal receipt proofs", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const older = key("older");
+  const newer = key("newer");
+  const firstAnchor = accepted(sign(checkpoint(first), [first], older.priv));
+  const create = makeEvent(2, first.event_hash, {
+    format_version: 2, operation: "memory.created", approval_digest: null, effects: [[secondId, secondId]],
+  });
+  const withdrawal = makeEvent(3, create.event_hash, { effects: [] });
+  const suffix = [create, withdrawal];
+  const mixed = [first, ...suffix];
+  const start = [firstAnchor, older.pub];
+  const end = accepted(sign(checkpoint(withdrawal), suffix, newer.priv, start));
+  assert.equal(end.version, firstAnchor.version);
+  assert.deepEqual(accepted(verify(end, suffix, newer.pub, {
+    approval_digest: withdrawal.approval_digest, deleted_ids: [], kept_ids: [],
+  }, start)).receipt, { sequence: "3", principal_id: "operator.old" });
+  assert.deepEqual(accepted(verify(end, mixed, newer.pub, receipt)).receipt,
+    { sequence: "1", principal_id: "operator.old" });
+  assert.equal(accepted(verify(firstAnchor, mixed, older.pub, receipt)).pending_count, 2);
+  assert.equal(accepted(verify(firstAnchor, [first], older.pub, receipt)).anchored_through, "1");
+  assert.equal(accepted(verify(checkpoint(create), [create], undefined, undefined, [checkpoint(first)])).anchored_through, "2");
+
+  for (const invalid of [
+    { format_version: 1 },
+    { operation: "evidence.withdrawn" },
+    { approval_digest: first.approval_digest },
+    { effects: [] },
+    { effects: [[secondId, firstId]] },
+    { effects: [[secondId, secondId, secondId]] },
+    { effects: [[secondId, secondId], [secondId, secondId]] },
+    { effects: [["not-a-uuid", "not-a-uuid"]] },
+  ]) {
+    const event = makeEvent(2, first.event_hash, {
+      format_version: 2, operation: "memory.created", approval_digest: null, effects: [[secondId, secondId]], ...invalid,
+    });
+    rejected(verify(checkpoint(event), [first, event]));
+  }
+  rejected(verify(end, mixed, newer.pub, { approval_digest: null, deleted_ids: [], kept_ids: [secondId] }));
+  rejected(verify(end, [first, withdrawal], newer.pub));
+});
+
 test("signed withdrawal verification rejects tampering, untrusted keys and mode switching", (t) => {
   const { key, sign, verify } = signedFixture(t);
   const trusted = key("trusted");
