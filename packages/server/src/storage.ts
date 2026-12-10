@@ -5,7 +5,7 @@ import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation }
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
 import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendIndexAudit, appendPatchAudit,
-  appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+  appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -486,7 +486,7 @@ export class MemoryStore {
     };
   }
 
-  async applyRetention(scope: Scope, input: RetentionApplyInput):
+  async applyRetention(scope: Scope, principalId: string, input: RetentionApplyInput):
       Promise<RetentionApplyReceipt | "revision_conflict" | "retention_conflict" | undefined> {
     const revisions = new Map(input.items.map(({ id, revision }) => [id.toLowerCase(), revision.toLowerCase()]));
     const deletedIds = [...revisions.keys()].sort();
@@ -509,13 +509,16 @@ export class MemoryStore {
       if (rows.some(({ id, revision }) => revisions.get(id) !== revision)) return "revision_conflict";
       if (rows.some(({ eligible }) => eligible !== true)) return "retention_conflict";
 
-      if ((await this.deleteMemories(client, scope, deletedIds)).length !== deletedIds.length) {
+      const deleted = await this.deleteMemories(client, scope, deletedIds);
+      if (deleted.length !== deletedIds.length) {
         throw new Error("The locked retention records could not be deleted.");
       }
       const applied = await client.query(`
         INSERT INTO lucid_memory.retention_batches (workspace_id, user_id, batch) VALUES ($1, $2, $3)
       `, receiptKey);
       if (applied.rowCount !== 1) throw new Error("The retention receipt could not be stored.");
+      const occurredAt = new Date(Math.max(...deleted.map(({ deleted_at }) => deleted_at.getTime())));
+      await appendRetentionAudit(client, scope, principalId, rows.map(({ id, revision }) => [id, revision]), occurredAt);
       return { deleted_ids: deletedIds };
     });
   }

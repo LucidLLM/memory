@@ -105,10 +105,13 @@ function validEffects(effects) {
     effects.every((effect, index) => validEffect(effect) && (index === 0 || effects[index - 1][0] < effect[0]));
 }
 
+function validRevisionPair(effect) {
+  return Array.isArray(effect) && effect.length === 2 && matches(effect[0], uuid) && matches(effect[1], uuid);
+}
+
 function validSingleRevisionEffect(effects, operation) {
-  if (!Array.isArray(effects) || effects.length !== 1 || !Array.isArray(effects[0]) || effects[0].length !== 2) return false;
-  const [id, revision] = effects[0];
-  return matches(id, uuid) && (operation === "memory.created" ? id === revision : matches(revision, uuid));
+  return Array.isArray(effects) && effects.length === 1 && validRevisionPair(effects[0]) &&
+    (operation !== "memory.created" || effects[0][0] === effects[0][1]);
 }
 
 function validPatchEffect(effects) {
@@ -136,6 +139,10 @@ function validMutation(format, operation, digest, effects) {
   }
   if (operation === "consolidation.applied" || operation === "consolidation.rejected") {
     return validConsolidationEffects(effects, operation);
+  }
+  if (operation === "retention.applied") {
+    return Array.isArray(effects) && effects.length > 0 && effects.length <= maxEffects &&
+      effects.every((effect, index) => validRevisionPair(effect) && (index === 0 || effects[index - 1][0] < effect[0]));
   }
   return operation === "memory.patched" && validPatchEffect(effects);
 }

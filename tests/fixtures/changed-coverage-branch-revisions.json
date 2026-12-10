@@ -688,6 +688,97 @@
           ]
         }
       ]
+    },
+    "f4305030b11b08ca8cb562e426229ec7a7741011145b320e22b760412d322fc2": {
+      "reviews": [
+        {
+          "owners": [
+            150,
+            186,
+            194,
+            205,
+            207,
+            212,
+            218,
+            219,
+            220,
+            233,
+            432,
+            433,
+            437,
+            448,
+            450,
+            451
+          ],
+          "anchors": {
+            "151": 2,
+            "152": 1,
+            "189": 1,
+            "204": 1,
+            "205": 3,
+            "207": 1,
+            "209": 1,
+            "212": 2,
+            "218": 1,
+            "219": 1,
+            "220": 2,
+            "221": 1,
+            "223": 1,
+            "236": 2,
+            "297": 2,
+            "298": 2,
+            "339": 2,
+            "340": 2,
+            "350": 2,
+            "351": 2,
+            "376": 1,
+            "432": 1,
+            "433": 3,
+            "438": 4,
+            "439": 2,
+            "447": 1,
+            "448": 2,
+            "450": 1,
+            "451": 1
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
+          ]
+        },
+        {
+          "owners": [
+            194,
+            233
+          ],
+          "anchors": {
+            "350": 2,
+            "351": 2
+          },
+          "checks": [
+            "every memory operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -971,6 +1062,37 @@
             "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
             "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
             "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service."
+          ]
+        }
+      ]
+    },
+    "dd8f71616fb3d4d2b8102ff646022c00a395fef5f1ba2cf5c28b506012b0bbbd": {
+      "reviews": [
+        {
+          "owners": [
+            82
+          ],
+          "anchors": {
+            "86": 1,
+            "87": 2,
+            "88": 2,
+            "90": 2,
+            "91": 2,
+            "109": 3,
+            "125": 1
+          },
+          "checks": [
+            "database status checks the PostgreSQL engine before reading migration rows",
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade.",
+            "Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
           ]
         }
       ]
@@ -1562,6 +1684,112 @@
           ]
         }
       ]
+    },
+    "cf0b36692d7bb71341581dd5d71163efbb542accf57e6178044d1ab029f9352d": {
+      "reviews": [
+        {
+          "owners": [
+            173,
+            179,
+            270,
+            277,
+            287,
+            434,
+            437,
+            438,
+            439,
+            447,
+            466,
+            513,
+            587,
+            588,
+            590,
+            598,
+            645,
+            651,
+            656,
+            664,
+            665
+          ],
+          "anchors": {
+            "173": 1,
+            "179": 3,
+            "181": 1,
+            "183": 1,
+            "270": 1,
+            "272": 2,
+            "274": 2,
+            "277": 2,
+            "287": 2,
+            "434": 1,
+            "437": 1,
+            "438": 3,
+            "439": 2,
+            "441": 2,
+            "447": 2,
+            "466": 2,
+            "513": 1,
+            "587": 2,
+            "588": 2,
+            "590": 3,
+            "598": 3,
+            "645": 2,
+            "651": 2,
+            "656": 2,
+            "664": 2,
+            "665": 1,
+            "666": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Mutation audit verified: unguarded contenders recorded distinct ordered revisions.",
+            "Delete timestamp verified: one clock sample sets both timestamps and a repeated delete preserves them.",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit rollback verified: suppressed projection UPDATE or audit INSERT committed neither write.",
+            "Semantic audit retries verified: six concurrent requests commit one event and an equal normalized vector leaves the tuple unchanged.",
+            "Semantic audit replacement verified: changing only identity or only vector adds one event.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
+          ]
+        },
+        {
+          "owners": [
+            513
+          ],
+          "anchors": {
+            "513": 1
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "create rejects withdrawn evidence and still honors the scoped create receipt",
+            "Evidence withdrawal verified: unchanged preview, stale approval refusal, rollback, replay, scope and retained history.",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Mutation audit verified: unguarded contenders recorded distinct ordered revisions.",
+            "Delete timestamp verified: one clock sample sets both timestamps and a repeated delete preserves them.",
+            "Guarded delete verified: DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt.",
+            "Semantic audit rollback verified: suppressed projection UPDATE or audit INSERT committed neither write.",
+            "Semantic audit retries verified: six concurrent requests commit one event and an equal normalized vector leaves the tuple unchanged.",
+            "Semantic audit replacement verified: changing only identity or only vector adds one event.",
+            "Semantic audit guards verified: edits and deletes during inference leave no index event.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
@@ -1727,6 +1955,38 @@
             "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
             "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
             "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service."
+          ]
+        }
+      ]
+    },
+    "cfa1cc105fe3910d9207df5f17e910118b9b7e33669478c8be82c7fa4940cb46": {
+      "reviews": [
+        {
+          "owners": [
+            41,
+            42,
+            51,
+            92,
+            93
+          ],
+          "anchors": {
+            "41": 2,
+            "42": 2,
+            "51": 2,
+            "92": 2,
+            "93": 2
+          },
+          "checks": [
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "Withdrawal audit verified: scoped approval linkage, valid chain hashes, rollback and concurrent exactly-once append.",
+            "Audit migration verified: schema-15 checkpoint, retained revisions and receipts survive the upgrade.",
+            "Consolidation decision verified: schema-7 upgrade preserved existing evidence, history and receipts.",
+            "Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.",
+            "Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.",
+            "Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.",
+            "Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.",
+            "Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.",
+            "Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch."
           ]
         }
       ]

@@ -438,6 +438,42 @@ test("consolidation decisions extend a signed checkpoint with role-ordered revis
   rejected(verify(next, [rejectedEvent, forged], trusted.pub, undefined, start));
 });
 
+test("retention batches bind one to 100 ordered reviewed revisions in a signed checkpoint", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const trusted = key("trusted");
+  const anchor = accepted(sign(checkpoint(first), [first], trusted.priv));
+  const effects = Array.from({ length: 100 }, (_, index) => [
+    `aaaaaaaa-0000-4000-8000-${String(index).padStart(12, "0")}`, after,
+  ]);
+  const retention = { format_version: 2, operation: "retention.applied", approval_digest: null, effects: [[firstId, before]] };
+  const single = makeEvent(2, first.event_hash, retention);
+  const batch = makeEvent(3, single.event_hash, { ...retention, effects });
+  const start = [anchor, trusted.pub];
+  const next = accepted(sign(checkpoint(batch), [single, batch], trusted.priv, start));
+  assert.equal(accepted(verify(next, [single, batch], trusted.pub, undefined, start)).anchored_through, "3");
+  assert.equal(accepted(verify(anchor, [first, single, batch], trusted.pub, receipt)).pending_count, 2);
+
+  for (const invalid of [
+    { format_version: 1 },
+    { approval_digest: first.approval_digest },
+    { effects: {} },
+    { effects: [] },
+    { effects: [...effects, [thirdId, after]] },
+    { effects: [[firstId, before], [firstId, after]] },
+    { effects: [[secondId, after], [firstId, before]] },
+    { effects: [[firstId, before, "selector"]] },
+    { effects: [{ 0: firstId, 1: before }] },
+    { effects: [[firstId.toUpperCase(), before]] },
+    { effects: [[firstId, before.toUpperCase()]] },
+    { effects: [[firstId, null]] },
+  ]) {
+    const malformed = makeEvent(3, single.event_hash, { ...retention, ...invalid });
+    rejected(verify(checkpoint(malformed), [first, single, malformed]));
+  }
+  const forged = makeEvent(3, single.event_hash, { ...retention, effects: [[firstId, after]] });
+  rejected(verify(next, [single, forged], trusted.pub, undefined, start));
+});
+
 test("signed withdrawal verification rejects tampering, untrusted keys and mode switching", (t) => {
   const { key, sign, verify } = signedFixture(t);
   const trusted = key("trusted");

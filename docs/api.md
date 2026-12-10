@@ -303,6 +303,8 @@ The service locks the supplied IDs in a stable order within the bearer workspace
 
 Success returns `200` and `{deleted_ids: [...]}` in ascending UUID order. The same transaction clears live content, retained versions, source evidence and semantic embeddings and keeps the ordinary minimal tombstones and create receipts. Existing backups follow the operator's backup lifecycle. The service stores a digest of the sorted, case-normalized reviewed ID and revision pairs within the caller's scope. Repeating the same reviewed set returns the same receipt after deletion or restart and performs no further writes. Order, UUID letter case and selector changes cannot alter the result after a successful apply. After an ambiguous outcome, send the same reviewed batch with the same selector. A different reviewed set requires all its records to be live and eligible.
 
+From schema revision 19, the first successful apply also commits one [content-free audit event](operations.md#mutation-audit-coverage) with the batch receipt and tombstones. The event records the authenticated principal and the entire set of reviewed IDs and revisions. A failed ledger write rolls back the batch. Authorized replay leaves the ledger unchanged, including for receipts that predate the audit event.
+
 Start each sweep with the oldest currently eligible live record. Follow [preview continuation](#continue-a-retention-review) to review later candidates during that sweep. See the [recurring review procedure](operations.md#resume-recurring-retention-reviews) for handling deferred records and checkpointing ambiguous approvals.
 
 Apply is additive in HTTP v1 and requires schema revision 10. Older service builds return `404 not_found` for the route.

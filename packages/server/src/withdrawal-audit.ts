@@ -8,6 +8,7 @@ export type WithdrawalEffect = [
 ];
 
 type PatchEffect = [id: string, previousRevision: string, resultingRevision: string];
+type RevisionEffect = [id: string, revision: string];
 type ConsolidationEffects = [
   keep: PatchEffect,
   remove: [id: string, previousRevision: string, resultingRevision: string | null],
@@ -19,7 +20,8 @@ type Mutation =
   | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]]
   | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]]
   | [format: 2, operation: "memory.indexed", digest: null, effects: [[id: string, revision: string]]]
-  | [format: 2, operation: "consolidation.applied" | "consolidation.rejected", digest: null, effects: ConsolidationEffects];
+  | [format: 2, operation: "consolidation.applied" | "consolidation.rejected", digest: null, effects: ConsolidationEffects]
+  | [format: 2, operation: "retention.applied", digest: null, effects: RevisionEffect[]];
 
 const genesisHash = "0".repeat(64);
 
@@ -90,4 +92,10 @@ export function appendConsolidationAudit(
     2, approved ? "consolidation.applied" : "consolidation.rejected", null,
     [[receipt.keep_id, keepRevision, receipt.keep_revision], [receipt.remove_id, removeRevision, approved ? null : removeRevision]],
   ]);
+}
+
+export function appendRetentionAudit(
+  client: PoolClient, scope: Scope, principalId: string, effects: RevisionEffect[], occurredAt: Date,
+): Promise<string> {
+  return appendAudit(client, scope, principalId, occurredAt.toISOString(), [2, "retention.applied", null, effects]);
 }

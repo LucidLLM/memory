@@ -7,7 +7,7 @@ const migrationFiles = [
   "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql",
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
   "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
-  "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql",
+  "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -103,7 +103,8 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
-             has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AS usable
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
+             has_function_privilege('lucid_memory.valid_retention_audit_effects(jsonb)', 'EXECUTE') AS usable
     `);
     if (!capability[0]?.usable) return "unavailable";
     await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,

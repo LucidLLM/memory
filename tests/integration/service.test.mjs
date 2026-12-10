@@ -491,30 +491,41 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   const countBatches = async () => (await database.query(`
     SELECT count(*)::int AS count FROM lucid_memory.retention_batches WHERE workspace_id=$1 AND user_id=$2
   `, [workspace, userId])).rows[0].count;
+  const readEvents = async () => (await database.query(`
+    SELECT format_version, operation, principal_id, approval_digest, effects, occurred_at, event_hash
+    FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id=$1 AND user_id=$2 AND operation='retention.applied' ORDER BY sequence
+  `, [workspace, userId])).rows;
   const verifyUnchanged = async () => {
     assert.deepEqual(await client.previewRetention(selector), preview);
     assert.deepEqual(await client.history({ userId, id: first.id }), current);
     assert.equal(await countBatches(), 0);
+    assert.deepEqual(await readEvents(), []);
   };
   await verifyUnchanged();
-  for (const failure of ["RAISE EXCEPTION 'Synthetic retention marker failure'", "RETURN NULL"]) {
+  for (const [table, condition, failure] of [
+    ["retention_batches", "true", "RAISE EXCEPTION 'Synthetic retention marker failure'"],
+    ["retention_batches", "true", "RETURN NULL"],
+    ["withdrawal_audit_events", "NEW.operation = 'retention.applied'", "RAISE EXCEPTION 'Synthetic retention ledger failure'"],
+    ["withdrawal_audit_events", "NEW.operation = 'retention.applied'", "RETURN NULL"],
+  ]) {
     await database.query(`
       CREATE FUNCTION lucid_memory.reject_fixture_retention() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
-        IF NEW.user_id = 'fixture-retention-apply' THEN
+        IF NEW.user_id = 'fixture-retention-apply' AND ${condition} THEN
           ${failure};
         END IF;
         RETURN NEW;
       END;
       $$;
-      CREATE TRIGGER reject_fixture_retention BEFORE INSERT ON lucid_memory.retention_batches
+      CREATE TRIGGER reject_fixture_retention BEFORE INSERT ON lucid_memory.${table}
         FOR EACH ROW EXECUTE FUNCTION lucid_memory.reject_fixture_retention()
     `);
     try {
       await assert.rejects(client.applyRetention(approval), { status: 500, code: "internal_error" });
       await verifyUnchanged();
     } finally {
-      await database.query("DROP TRIGGER reject_fixture_retention ON lucid_memory.retention_batches; DROP FUNCTION lucid_memory.reject_fixture_retention()");
+      await database.query(`DROP TRIGGER reject_fixture_retention ON lucid_memory.${table}; DROP FUNCTION lucid_memory.reject_fixture_retention()`);
     }
   }
 
@@ -546,6 +557,20 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   assert.deepEqual(receipt, { deletedIds: items.map(({ id }) => id).sort() });
   assert.deepEqual(replay, receipt);
   assert.equal(await countBatches(), 1);
+  const retainedEvents = await readEvents();
+  const { rows: [tombstone] } = await database.query(`
+    SELECT max(deleted_at) AS occurred_at FROM lucid_memory.memories
+    WHERE workspace_id=$1 AND user_id=$2 AND id=ANY($3::uuid[])
+  `, [workspace, userId, receipt.deletedIds]);
+  const byReviewedId = new Map(items.map(({ id, revision }) => [id, revision]));
+  const effects = receipt.deletedIds.map((id) => [id, byReviewedId.get(id)]);
+  assert.equal(retainedEvents.length, 1);
+  const [{ event_hash, ...recorded }] = retainedEvents;
+  assert.deepEqual(recorded, {
+    format_version: 2, operation: "retention.applied", principal_id: "legacy", approval_digest: null,
+    effects, occurred_at: tombstone.occurred_at,
+  });
+  assert.match(event_hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(await client.applyRetention({ ...approval, createdThrough: "0001-01-01T00:00:00.000Z" }), receipt);
   for (const { id } of items) {
     await assert.rejects(client.get({ userId, id }), missing);
@@ -567,6 +592,18 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   assert.deepEqual(purged, { count: 2, content_free: true });
   await assert.rejects(database.query(
     "INSERT INTO lucid_memory.retention_batches VALUES ($1, $2, 'invalid')", [workspace, userId]), { code: "23514" });
+  for (const malformed of [
+    [], [effects[0], effects[0]], effects.slice().reverse(), [[effects[0][0], null]],
+    [["AAAAAAAA-0000-4000-8000-000000000000", effects[0][1]]], [[...effects[0], sourceRef]], [{ 0: effects[0][0], 1: effects[0][1] }],
+  ]) {
+    await assert.rejects(database.query(`
+      INSERT INTO lucid_memory.withdrawal_audit_events
+        (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id, effects, previous_hash, event_hash)
+      VALUES ($1, $2, 1000, 2, 'retention.applied', now(), 'legacy', $3::jsonb, $4, $4)
+    `, [workspace, userId, JSON.stringify(malformed), "0".repeat(64)]), {
+      code: "23514", constraint: "withdrawal_audit_events_mutation_check",
+    });
+  }
 
   const writer = await database.connect();
   try {
@@ -591,8 +628,11 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
     await writer.query("ROLLBACK");
     writer.release();
   }
+  const assertAuditReplay = async () => assert.deepEqual(await readEvents(), retainedEvents);
+  await assertAuditReplay();
+  console.log("Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.");
   console.log("Retention apply verified: scope, exact selector, reviewed-only deletion, atomic rollback and purge, and concurrent revision guards.");
-  return { approval, receipt };
+  return { approval, receipt, assertAuditReplay };
 }
 
 async function proveConsolidationPreview({ baseUrl, apiKey, workspaceBKey }) {
@@ -1128,7 +1168,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1318,7 +1358,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1346,7 +1386,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -1379,6 +1419,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["015_guarded_patch_audit.sql", "f84b8de4149b1a8de729cb1a138f4959f6a76db1fb03b22f2bae2064db80df91"],
         ["016_delete_audit.sql", "1f300c28f5b8898bc02d70c05b7d2402dae35844705fb0bd2f77524fc606cc58"],
         ["017_index_audit.sql", "cdb551c4a264620338cc49b0bd61f932efe5b1eff3b3fe3223bdb0d5a0a5b55a"],
+        ["018_consolidation_audit.sql", "d7cc75a7a6d08d7407ae3cdecfdc9365acda1999145e4f40aabf6c2eb260138a"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1438,14 +1479,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           WHERE id=$1
         `, [fixtures[0].id, embeddingIdentity]);
       }
-      const retainedBatch = { workspace_id: workspace, user_id: owner, batch: "9".repeat(64) };
+      const digest = (value) => createHash("sha256").update(value).digest("hex");
+      const deletedId = fixtures[1].id;
+      const retainedBatch = { workspace_id: workspace, user_id: owner, batch: digest(JSON.stringify([[deletedId, deletedId]])) };
       if (baselineVersion >= 10) {
         await previous.query("INSERT INTO lucid_memory.retention_batches VALUES ($1, $2, $3)",
           [retainedBatch.workspace_id, retainedBatch.user_id, retainedBatch.batch]);
       }
       const evidenceRef = "Legacy.Withdrawn";
       const reviewed = [[fixtures[1].id, fixtures[1].id]];
-      const digest = (value) => createHash("sha256").update(value).digest("hex");
       const reviewToken = createHmac("sha256", cursorSecret)
         .update(JSON.stringify(["evidence-withdrawal-review-v1", workspace, owner, evidenceRef, reviewed])).digest("hex");
       const withdrawn = {
@@ -1531,7 +1573,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
           historicalEvents.push(event);
         }
-        if (baselineVersion === 17) {
+        if (baselineVersion >= 17) {
           const [keep, remove] = fixtures;
           const effects = [[keep.id, existingToken]];
           const previousHash = historicalEvents.at(-1).event_hash;
@@ -1554,6 +1596,21 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
             `, [workspace, owner, keep.id, remove.id, reviewed, decision, resulting]);
           }
         }
+        if (baselineVersion === 18) {
+          const [keep, remove] = fixtures;
+          const effects = [[keep.id, keep.id, keep.id], [remove.id, remove.id, remove.id]];
+          const previousHash = historicalEvents.at(-1).event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "consolidation.rejected", workspace, owner, "6", previousHash, time, principalId, null, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 6, 2, 'consolidation.rejected', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+        }
       }
       if (historicalEvents.length) {
         const { sequence, event_hash } = historicalEvents.at(-1);
@@ -1567,7 +1624,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
@@ -1619,6 +1676,16 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
           historicalEvents);
         console.log("Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.");
+      }
+      if (baselineVersion === 18) {
+        const client = createMemoryClient({ baseUrl: previousBase, apiKey });
+        assert.deepEqual(await client.applyRetention({
+          userId: owner, createdThrough: "0001-01-01T00:00:00.000Z", items: [{ id: deletedId, revision: deletedId }],
+        }), { deletedIds: [deletedId] });
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows, [retainedBatch]);
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
+          historicalEvents);
+        console.log("Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.");
       }
       const { rows: [unwritten] } = await previous.query(`
         SELECT count(*) = 2 AND bool_and(edit_revision IS NULL) AS no_backfill FROM lucid_memory.memories
@@ -3079,6 +3146,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.withdrawal_audit_events TO phase1a_runtime_grants;
+    REVOKE EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) TO phase1a_runtime_grants;
   `);
   const writableUrl = new URL(connectionString);
   writableUrl.searchParams.set("options", "-c role=phase1a_runtime_grants");
@@ -3106,6 +3175,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
+             has_function_privilege('lucid_memory.valid_retention_audit_effects(jsonb)', 'EXECUTE') AND
              NOT has_table_privilege('lucid_memory.withdrawal_audit_events', 'UPDATE,DELETE,TRUNCATE') AS has_grants
     `);
     assert.deepEqual(witness, { role: "phase1a_runtime_grants", mode: "on", has_grants: true });
@@ -3160,11 +3230,24 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"', writableEnv);
   await readinessStatus(200, "the restricted service to revalidate after restoring consolidation decision grants");
   assert.deepEqual(await restartedClient.applyRetention(retentionReplay.approval), retentionReplay.receipt);
+  await retentionReplay.assertAuditReplay();
   await database.query("REVOKE INSERT ON lucid_memory.retention_batches FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await database.query("GRANT INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
   await readinessStatus(200, "the restricted service to revalidate after restoring retention batch grants");
+  await database.query("REVOKE EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await database.query("GRANT EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring the retention validator grant");
+  const restrictedOwner = "fixture-retention-restricted-role";
+  const restrictedRecord = await restartedClient.add({ userId: restrictedOwner, text: "Synthetic restricted retention" });
+  assert.deepEqual(await restartedClient.applyRetention({
+    userId: restrictedOwner, createdThrough: restrictedRecord.createdAt,
+    items: [{ id: restrictedRecord.id, revision: restrictedRecord.id }],
+  }), { deletedIds: [restrictedRecord.id] });
+  console.log("Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch.");
   console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   assert.deepEqual(await restartedClient.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
   assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
@@ -3376,6 +3459,11 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const reader = createMemoryClient({ baseUrl: service, apiKey: readerBearer });
   const writer = createMemoryClient({ baseUrl: service, apiKey: overlapBearer });
   const administrator = createMemoryClient({ baseUrl: service, apiKey: replacementBearer });
+  for (const restricted of [reader, writer]) {
+    await assert.rejects(restricted.applyRetention(retentionReplay.approval), { status: 403, code: "forbidden" });
+  }
+  assert.deepEqual(await administrator.applyRetention(retentionReplay.approval), retentionReplay.receipt);
+  await retentionReplay.assertAuditReplay();
   assert.deepEqual(status(await byId(service, readerBearer, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation);
   error(await byId(service, readerBearer, otherUser, drainedReceipt.id), 404, "not_found");
   await assert.rejects(reader.add({ userId: drainOwner, text: drainText }, { idempotencyKey: drainKey }),
