@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Documented which mutations have ledger evidence and how their committed actions, retries and no-ops affect audit coverage. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
 - Added Ed25519 signing and verification for scoped withdrawal checkpoints, with an operator procedure for independent key distribution, rotation and publication outages. [Signed withdrawal checkpoints](docs/operations.md#sign-and-verify-withdrawal-checkpoints)
 
 - Added an offline command for bounded verification of schema-13 withdrawal chains and their receipts against an independently held checkpoint. [Withdrawal verification](docs/operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint)
