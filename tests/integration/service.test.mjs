@@ -1448,7 +1448,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     const previous = new pg.Pool({ connectionString: previousUrl.toString() });
     const embeddingIdentity = "9".repeat(64);
     const previousHost = createServer(createMemoryApp({
-      pool: previous, principals: [{ key: apiKey, workspace }], cursorSecret,
+      pool: previous, principals: [{ key: apiKey, workspace }, { key: workspaceBKey, workspace: "fixture-workspace-b" }],
+      cursorSecret,
       log: (event) => logs.push(JSON.stringify(event)),
       embedding: { identity: embeddingIdentity, dimensions: 2, async embed() { return [1, 0]; } },
     }));
@@ -1505,7 +1506,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         await previous.query("UPDATE lucid_memory.memories SET edit_revision = $2 WHERE id = $1", [fixtures[0].id, existingToken]);
       }
       const olderSnapshot = { revision: randomUUID(), text: "schema four retained text", metadata: { fixture: "legacy" }, updated_at: time };
-      const oldestSnapshot = { ...olderSnapshot, revision: randomUUID(), text: "schema five older retained text" };
+      const retainedOnlyEvidence = "Legacy.Retained-Only";
+      const oldestSnapshot = {
+        ...olderSnapshot, revision: randomUUID(), text: "schema five older retained text",
+        ...(baselineVersion === 11 ? {
+          change_reason: "Archived schema-11 correction",
+          evidence_refs: [retainedOnlyEvidence],
+          consolidated_from: { id: fixtures[1].id, revision: fixtures[1].id },
+        } : {}),
+      };
       if (baselineVersion >= 4) {
         await previous.query(`
           UPDATE lucid_memory.memories SET edit_revision = $2, previous_revision = $3, previous_text = $4,
@@ -1802,6 +1811,26 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         }
       }
       assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows, before);
+      if (baselineVersion === 11) {
+        const [live] = fixtures;
+        const args = { userId: owner, evidenceRef: retainedOnlyEvidence };
+        const client = createMemoryClient({ baseUrl: previousBase, apiKey });
+        const otherWorkspace = createMemoryClient({ baseUrl: previousBase, apiKey: workspaceBKey });
+        const noMatches = { items: [], nextCursor: null };
+        assert.deepEqual(await client.lookupEvidence(args), {
+          items: [{ id: live.id, currentRevision: migratedEdit.revision, live: false, retained: true }], nextCursor: null,
+        });
+        assert.deepEqual(await client.lookupEvidence({ ...args, userId: `${owner}-other` }), noMatches);
+        assert.deepEqual(await otherWorkspace.lookupEvidence(args), noMatches);
+        const cleared = status(await byId(previousBase, apiKey, owner, live.id, "PATCH",
+          { if_revision: migratedEdit.revision, text: "Synthetic edit without history retention" }), 200, "Memory");
+        assert.deepEqual(status(await historyOf(previousBase, apiKey, owner, live.id), 200, "PreviousResult"),
+          { current_revision: cleared.revision, previous: null });
+        assert.deepEqual(status(await revisionsOf(previousBase, apiKey, owner, live.id), 200, "RevisionHistoryResult"),
+          { current_revision: cleared.revision, items: [] });
+        assert.deepEqual(await client.lookupEvidence(args), noMatches);
+        console.log("Schema-11 history upgrade verified: revision order, evidence, change reason, consolidation lineage, scope isolation and clearing.");
+      }
       if (historicalAnchor) {
         const auditRows = () => previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence");
         const created = status(await add(previousBase, apiKey, owner, "fixture-post-upgrade-create", "Synthetic post-upgrade create"),
