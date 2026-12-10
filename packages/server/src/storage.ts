@@ -4,7 +4,7 @@ import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecis
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
-import { appendCreateAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+import { appendCreateAudit, appendPatchAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -71,7 +71,9 @@ const historyProjection = `${previousProjection}, older_versions, previous_chang
     jsonb_build_object('id', previous_consolidated_id, 'revision', previous_consolidated_revision)
   END AS consolidated_from`;
 
-function memory({ source_ref, evidence_refs, created_at, updated_at, ...row }: MemoryRow): Memory {
+function memory(
+  { source_ref, evidence_refs, created_at, updated_at, ...row }: MemoryRow,
+): Memory & Pick<MemoryRow, "revision"> {
   return { ...row, created_at: created_at.toISOString(), updated_at: updated_at.toISOString(),
     ...(source_ref === null ? {} : { source_ref }), ...(evidence_refs === null ? {} : { evidence_refs }) };
 }
@@ -612,19 +614,22 @@ export class MemoryStore {
     return rows[0] && memory(rows[0]);
   }
 
-  async patch(scope: Scope, id: string, patch: Patch): Promise<Memory | "conflict" | "evidence_revoked" | undefined> {
+  async patch(scope: Scope, principalId: string, id: string, patch: Patch): Promise<Memory | "conflict" | "evidence_revoked" | undefined> {
     const target = [scope.workspace, scope.user, id];
     if (patch.if_revision === undefined) return this.applyPatch(this.pool, scope, id, patch);
     return transaction(this.pool, async (client) => {
       const revoked = await attachesWithdrawnEvidence(client, scope, patch.evidence_refs);
-      const { rows: [match] } = await client.query<{ matches: boolean }>(`
-        SELECT coalesce(edit_revision, id) = $4::uuid AS matches FROM lucid_memory.memories
+      const { rows: [match] } = await client.query<{ matches: boolean; revision: string }>(`
+        SELECT coalesce(edit_revision, id) = $4::uuid AS matches, coalesce(edit_revision, id) AS revision
+        FROM lucid_memory.memories
         WHERE ${scopedId} AND deleted_at IS NULL FOR UPDATE
       `, [...target, patch.if_revision]);
       if (!match) return undefined;
       if (!match.matches) return "conflict";
       if (revoked) return "evidence_revoked";
-      return this.applyPatch(client, scope, id, patch);
+      const updated = await this.applyPatch(client, scope, id, patch);
+      if (updated) await appendPatchAudit(client, scope, principalId, match.revision, updated);
+      return updated;
     });
   }
 

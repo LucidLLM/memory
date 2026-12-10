@@ -111,9 +111,17 @@ function validCreateEffect(effects) {
   return matches(id, uuid) && id === revision;
 }
 
+function validPatchEffect(effects) {
+  if (!Array.isArray(effects) || effects.length !== 1 || !Array.isArray(effects[0]) || effects[0].length !== 3) return false;
+  const [id, previous, resulting] = effects[0];
+  return matches(id, uuid) && matches(previous, uuid) && matches(resulting, uuid) && previous !== resulting;
+}
+
 function validMutation(format, operation, digest, effects) {
   if (format === 1 && operation === "evidence.withdrawn") return matches(digest, hash) && validEffects(effects);
-  return format === 2 && operation === "memory.created" && digest === null && validCreateEffect(effects);
+  if (format !== 2 || digest !== null) return false;
+  if (operation === "memory.created") return validCreateEffect(effects);
+  return operation === "memory.patched" && validPatchEffect(effects);
 }
 
 function verifyEvent(event, checkpoint, expectedSequence, previousHash) {

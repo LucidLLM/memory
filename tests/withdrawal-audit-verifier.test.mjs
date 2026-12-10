@@ -287,6 +287,46 @@ test("mixed mutation ranges continue old signed anchors and preserve withdrawal 
   rejected(verify(end, [first, withdrawal], newer.pub));
 });
 
+test("guarded edit evidence continues a signed mixed checkpoint and rejects malformed transitions", (t) => {
+  const { key, sign, verify } = signedFixture(t);
+  const previous = key("previous");
+  const current = key("current");
+  const create = makeEvent(2, first.event_hash, {
+    format_version: 2, operation: "memory.created", approval_digest: null, effects: [[thirdId, thirdId]],
+  });
+  const transition = {
+    format_version: 2, operation: "memory.patched", approval_digest: null, effects: [[thirdId, thirdId, after]],
+  };
+  const edit = makeEvent(3, create.event_hash, transition);
+  const oldAnchor = accepted(sign(checkpoint(create), [first, create], previous.priv));
+  const start = [oldAnchor, previous.pub];
+  const newAnchor = accepted(sign(checkpoint(edit), [edit], current.priv, start));
+  assert.equal(accepted(verify(newAnchor, [edit], current.pub, undefined, start)).anchored_through, "3");
+  assert.equal(accepted(verify(oldAnchor, [first, create, edit], previous.pub)).pending_count, 1);
+  assert.deepEqual(accepted(verify(newAnchor, [first, create, edit], current.pub, receipt)).receipt,
+    { sequence: "1", principal_id: "operator.old" });
+
+  for (const invalid of [
+    { format_version: 1 },
+    { approval_digest: first.approval_digest },
+    { effects: { 0: [thirdId, thirdId, after] } },
+    { effects: [] },
+    { effects: [[thirdId, thirdId, after], [thirdId, after, before]] },
+    { effects: [{ 0: thirdId, 1: thirdId, 2: after }] },
+    { effects: [[thirdId, thirdId]] },
+    { effects: [[thirdId, thirdId, after, "reason"]] },
+    { effects: [[null, thirdId, after]] },
+    { effects: [[thirdId, thirdId.toUpperCase(), after]] },
+    { effects: [[thirdId, thirdId, null]] },
+    { effects: [[thirdId, thirdId, thirdId]] },
+  ]) {
+    const malformed = makeEvent(3, create.event_hash, { ...transition, ...invalid });
+    rejected(verify(checkpoint(malformed), [first, create, malformed]));
+  }
+  const replaced = makeEvent(3, create.event_hash, { ...transition, effects: [[thirdId, thirdId, before]] });
+  rejected(verify(newAnchor, [replaced], current.pub, undefined, start));
+});
+
 test("signed withdrawal verification rejects tampering, untrusted keys and mode switching", (t) => {
   const { key, sign, verify } = signedFixture(t);
   const trusted = key("trusted");

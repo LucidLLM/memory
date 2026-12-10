@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 15 records a content-free audit event for each committed guarded PATCH. The event identifies the authenticated principal and the previous and resulting revisions. Existing checkpoints and guarded edit retry behavior carry forward. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+
 - Documented scoped PostgreSQL capture of bounded withdrawal ranges, with snapshot lag reporting and recovery from missed checkpoint publication. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)
 - Documented which mutations have ledger evidence and how their committed actions, retries and no-ops affect audit coverage. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
 - Added offline signing and verification of bounded withdrawal exports from independently held checkpoints, with historical verification across key rotation. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)

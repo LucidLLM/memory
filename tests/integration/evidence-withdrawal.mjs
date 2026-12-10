@@ -113,7 +113,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
       text: "The earlier checklist was confirmed twice.", evidenceRefs: [evidenceRef, independent],
       retainHistory: true,
     });
-    await edit(kept.id, {
+    const intermediate = await edit(kept.id, {
       text: "An obsolete intermediate draft", evidenceRefs: [evidenceRef], retainHistory: true,
     });
     const current = await edit(kept.id, {
@@ -148,6 +148,8 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     assert.deepEqual(ids(await owner.previewEvidenceWithdrawal({ ...otherScope, evidenceRef })), [neighbor.id]);
     const reader = createMemoryClient({ baseUrl, apiKey: readOnlyKey });
     await assert.rejects(reader.add(withdrawnInput, addOptions), { status: 403, code: "forbidden" });
+    await assert.rejects(reader.update({ ...scope, id: kept.id, patch: { text: "Synthetic denied edit", ifRevision: current.revision } }),
+      { status: 403, code: "forbidden" });
     await assert.rejects(reader.applyEvidenceWithdrawal(approvalOf(target, firstPreview)), { status: 403, code: "forbidden" });
     await assert.rejects(foreign.applyEvidenceWithdrawal(approvalOf(target, firstPreview)), conflict);
     await assert.rejects(owner.applyEvidenceWithdrawal(approvalOf({ ...otherScope, evidenceRef }, firstPreview)), conflict);
@@ -172,17 +174,21 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     const late = await add("An additional matching record", [evidenceRef]);
     await assert.rejects(owner.applyEvidenceWithdrawal(approval), conflict);
     assert.deepEqual(await read(kept.id), current);
-    const createEvents = await readAudit();
-    assert.deepEqual(createEvents.map(({ operation, effects }) => [operation, effects]), [
-      fallback, removed, kept, historyOnly, late,
-    ].map(({ id }) => ["memory.created", [[id, id]]]));
-    const createEvent = createEvents[1];
+    const prefixEvents = await readAudit();
+    const created = ({ id }) => ["memory.created", [[id, id]]];
+    const patched = (previous, updated) => ["memory.patched", [[updated.id, previous, updated.revision]]];
+    assert.deepEqual(prefixEvents.map(({ operation, effects }) => [operation, effects]), [
+      created(fallback), created(removed), created(kept),
+      patched(oldest.revision, shared), patched(shared.revision, intermediate), patched(intermediate.revision, current),
+      created(historyOnly), patched(historyOnly.id, historyOnlyBefore), patched(before.revision, changed), created(late),
+    ]);
+    const createEvent = prefixEvents[1];
     assert.equal(createEvent.principal_id, principalId);
     assert.equal(createEvent.occurred_at.toISOString(), removed.createdAt);
     assert.equal(createEvent.approval_digest, null);
     const createCanaries = [withdrawnInput.text, "obsoleteFlag", evidenceRef, addOptions.idempotencyKey, apiKey];
     for (const canary of createCanaries) assert.ok(!JSON.stringify(createEvent).includes(canary));
-    const head = createEvents.length;
+    const head = prefixEvents.length;
     await owner.delete({ ...scope, id: late.id });
 
     for (const record of [changed, current]) {
@@ -204,6 +210,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
           CASE TG_ARGV[0]
             WHEN 'receipt' THEN RETURN NULL;
             WHEN 'create' THEN RETURN NULL;
+            WHEN 'patch' THEN RETURN NULL;
             WHEN 'audit' THEN RETURN NULL;
             WHEN 'delete' THEN IF NEW.deleted_at IS NOT NULL THEN RETURN NULL; END IF;
             WHEN 'keep' THEN IF NEW.deleted_at IS NULL THEN RETURN NULL; END IF;
@@ -214,6 +221,19 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
       $$;
     `);
     try {
+      await database.query(`
+        CREATE TRIGGER suppress_fixture_patch BEFORE UPDATE ON lucid_memory.memories FOR EACH ROW
+          WHEN (NEW.text = 'Synthetic suppressed guarded edit') EXECUTE FUNCTION lucid_memory.reject_fixture_withdrawal('patch')
+      `);
+      try {
+        await assert.rejects(edit(kept.id, { text: "Synthetic suppressed guarded edit", retainHistory: true }),
+          { status: 404, code: "not_found" });
+        assert.deepEqual(await read(kept.id), current);
+        assert.deepEqual(await history(kept.id), historyBefore);
+        assert.deepEqual(await readAudit(), prefixEvents, "An edit suppressed by PostgreSQL leaves no event.");
+      } finally {
+        await database.query("DROP TRIGGER suppress_fixture_patch ON lucid_memory.memories");
+      }
       for (const [action, operation, table] of [
         ["create", "INSERT", "memories"],
         ["delete", "UPDATE", "memories"],
@@ -226,6 +246,16 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
         try {
           if (action !== "create") {
             await assert.rejects(owner.applyEvidenceWithdrawal(approval), { status: 500, code: "internal_error" });
+          }
+          if (action === "audit") {
+            await assert.rejects(edit(kept.id, {
+              text: "Synthetic guarded edit rollback", retainHistory: true, changeReason: "Synthetic rollback reason",
+            }), { status: 500, code: "internal_error" });
+            assert.deepEqual(await read(kept.id), current);
+            assert.deepEqual(await history(kept.id), historyBefore);
+            assert.deepEqual(ids(await semantic("crimson")), [removed.id, kept.id],
+              "A failed edit audit write restores the current embedding.");
+            assert.deepEqual(await readAudit(), prefixEvents);
           }
           if (action === "audit" || action === "create") {
             const failureKey = "fixture-create-audit-rollback";
@@ -244,7 +274,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
           await database.query(`DROP TRIGGER reject_fixture_withdrawal ON lucid_memory.${table}`);
         }
         assert.deepEqual(await readAttribution(), []);
-        assert.deepEqual(await readAudit(), createEvents, "Rolled-back create and withdrawal attempts preserve existing events.");
+        assert.deepEqual(await readAudit(), prefixEvents, "Rolled-back mutations preserve existing events.");
         assert.deepEqual(await owner.previewEvidenceWithdrawal(target), preview);
         assert.deepEqual(await read(removed.id), changed);
         assert.deepEqual(await read(kept.id), current);
@@ -308,7 +338,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     assert.deepEqual(firstEvent, {
       workspace_id: workspace, user_id: userId, sequence: String(head + 1), format_version: 1, operation: "evidence.withdrawn",
       occurred_at: firstEvent.occurred_at, principal_id: principalId, approval_digest: approvalDigest, effects: expectedEffects,
-      previous_hash: createEvents.at(-1).event_hash, event_hash: firstEvent.event_hash,
+      previous_hash: prefixEvents.at(-1).event_hash, event_hash: firstEvent.event_hash,
     });
     assert.deepEqual(await receiptLink(evidenceRef), { audit_sequence: String(head + 1), review_hash: approvalDigest });
     const canaries = [withdrawnInput.text, "obsoleteFlag", "Replace the intermediate draft.", evidenceRef, actor, approval.reviewToken, apiKey];
@@ -324,6 +354,7 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     await assert.rejects(owner.add(withdrawnInput), revoked);
     await assert.rejects(edit(kept.id, { evidenceRefs: [evidenceRef, independent] }), revoked);
     assert.deepEqual(await read(kept.id), survivor);
+    assert.deepEqual((await readAudit()).slice(head), [firstEvent], "Revoked evidence cannot add an edit event.");
     const unused = { ...scope, evidenceRef: "Fixture.WithdrawnUnused" };
     const anotherUnused = { ...scope, evidenceRef: "Fixture.AnotherWithdrawnUnused" };
     const emptyApprovals = await Promise.all([unused, anotherUnused].map(async (target) =>

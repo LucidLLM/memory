@@ -7,9 +7,12 @@ export type WithdrawalEffect = [
   id: string, reviewedRevision: string, resultingRevision: string | null, retainedRemoved: number, retainedUpdated: number,
 ];
 
+type PatchEffect = [id: string, previousRevision: string, resultingRevision: string];
+
 type Mutation =
   | [format: 1, operation: "evidence.withdrawn", digest: string, effects: WithdrawalEffect[]]
-  | [format: 2, operation: "memory.created", digest: null, effects: [[id: string, revision: string]]];
+  | [format: 2, operation: "memory.created", digest: null, effects: [[id: string, revision: string]]]
+  | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]];
 
 const genesisHash = "0".repeat(64);
 
@@ -48,4 +51,13 @@ export function appendWithdrawalAudit(
 
 export function appendCreateAudit(client: PoolClient, scope: Scope, principalId: string, receipt: Receipt): Promise<string> {
   return appendAudit(client, scope, principalId, receipt.created_at, [2, "memory.created", null, [[receipt.id, receipt.id]]]);
+}
+
+export function appendPatchAudit(
+  client: PoolClient, scope: Scope, principalId: string, previousRevision: string,
+  updated: { id: string; revision: string; updated_at: string },
+): Promise<string> {
+  return appendAudit(client, scope, principalId, updated.updated_at, [
+    2, "memory.patched", null, [[updated.id, previousRevision, updated.revision]],
+  ]);
 }

@@ -428,7 +428,9 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
               response.status(204).end();
               return;
             }
-            const result = patch ? await store.patch(scope, id, patch) : await store.get(scope, id);
+            const result = patch
+              ? await store.patch(scope, requireAuthority(principalId), id, patch)
+              : await store.get(scope, id);
             if (result === "conflict") throw new HttpError(409, "revision_conflict");
             if (result === "evidence_revoked") throw new HttpError(409, result);
             if (!result) throw missing();

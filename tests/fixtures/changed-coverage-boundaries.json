@@ -106,5 +106,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Upgrade populated schema 13 without a backfill and verify the historical withdrawal and a new create in the same chain. Preserve withdrawal receipt proof and existing create replays.",
     "fault": "Reject unsupported audit operation and format pairs, non-null create digests, and invalid initial-revision effects in PostgreSQL. Suppress memory or audit insertion and observe complete rollback."
+  },
+  "packages/server/migrations/015_guarded_patch_audit.sql": {
+    "sha256": "f84b8de4149b1a8de729cb1a138f4959f6a76db1fb03b22f2bae2064db80df91",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Upgrade populated schema 14, preserve the trusted checkpoint and existing receipts, and verify one content-free event for a committed guarded edit.",
+    "fault": "Reject wrong mutation format, an approval digest, mismatched effect shape and noncanonical or unchanged revisions. Suppress a guarded update or its audit insert and observe no new event and unchanged memory, history and embedding."
   }
 }
