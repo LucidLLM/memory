@@ -616,14 +616,14 @@ export class MemoryStore {
 
   async patch(scope: Scope, principalId: string, id: string, patch: Patch): Promise<Memory | "conflict" | "evidence_revoked" | undefined> {
     const target = [scope.workspace, scope.user, id];
-    if (patch.if_revision === undefined) return this.applyPatch(this.pool, scope, id, patch);
     return transaction(this.pool, async (client) => {
-      const revoked = await attachesWithdrawnEvidence(client, scope, patch.evidence_refs);
+      const revoked = patch.if_revision !== undefined && await attachesWithdrawnEvidence(client, scope, patch.evidence_refs);
       const { rows: [match] } = await client.query<{ matches: boolean; revision: string }>(`
-        SELECT coalesce(edit_revision, id) = $4::uuid AS matches, coalesce(edit_revision, id) AS revision
+        SELECT coalesce(edit_revision, id) AS revision,
+          ($4::uuid IS NULL OR coalesce(edit_revision, id) = $4::uuid) AS matches
         FROM lucid_memory.memories
         WHERE ${scopedId} AND deleted_at IS NULL FOR UPDATE
-      `, [...target, patch.if_revision]);
+      `, [...target, patch.if_revision ?? null]);
       if (!match) return undefined;
       if (!match.matches) return "conflict";
       if (revoked) return "evidence_revoked";

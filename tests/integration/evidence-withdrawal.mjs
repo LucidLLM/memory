@@ -150,6 +150,8 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
     await assert.rejects(reader.add(withdrawnInput, addOptions), { status: 403, code: "forbidden" });
     await assert.rejects(reader.update({ ...scope, id: kept.id, patch: { text: "Synthetic denied edit", ifRevision: current.revision } }),
       { status: 403, code: "forbidden" });
+    await assert.rejects(reader.update({ ...scope, id: kept.id, patch: { text: "Synthetic denied unguarded edit" } }),
+      { status: 403, code: "forbidden" });
     await assert.rejects(reader.applyEvidenceWithdrawal(approvalOf(target, firstPreview)), { status: 403, code: "forbidden" });
     await assert.rejects(foreign.applyEvidenceWithdrawal(approvalOf(target, firstPreview)), conflict);
     await assert.rejects(owner.applyEvidenceWithdrawal(approvalOf({ ...otherScope, evidenceRef }, firstPreview)), conflict);
@@ -254,7 +256,14 @@ export async function exerciseEvidenceWithdrawal({ database, apiKey, workspace, 
             assert.deepEqual(await read(kept.id), current);
             assert.deepEqual(await history(kept.id), historyBefore);
             assert.deepEqual(ids(await semantic("crimson")), [removed.id, kept.id],
-              "A failed edit audit write restores the current embedding.");
+              "A failed guarded edit audit write restores the current embedding.");
+            assert.deepEqual(await readAudit(), prefixEvents);
+            await assert.rejects(owner.update({ ...scope, id: kept.id, patch: { text: "Synthetic unguarded edit rollback" } }),
+              { status: 500, code: "internal_error" });
+            assert.deepEqual(await read(kept.id), current);
+            assert.deepEqual(await history(kept.id), historyBefore);
+            assert.deepEqual(ids(await semantic("crimson")), [removed.id, kept.id],
+              "A failed unguarded edit audit write restores the current embedding.");
             assert.deepEqual(await readAudit(), prefixEvents);
           }
           if (action === "audit" || action === "create") {

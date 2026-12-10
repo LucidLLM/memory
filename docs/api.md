@@ -165,7 +165,9 @@ Use the `revision` from the live record you are editing as `if_revision` in PATC
 
 A scoped live record with a different revision returns `409 revision_conflict` without writing data. Get the record again and let the user review the latest values before submitting another edit. The error does not return either revision or record content. Missing, deleted and out-of-scope records share the existing `404 not_found` behavior. Add receipts stay unchanged. Treat the revision token as an opaque precondition for the inspected record. The bearer credential and user scope continue to govern authorization.
 
-From schema revision 15, a successful guarded PATCH commits its [content-free revision transition](operations.md#mutation-audit-coverage) in the same transaction as the edit. If the ledger write fails, the edit and its effects on history and semantic indexing roll back together.
+In the current service build on schema revision 15, each successful PATCH commits its [content-free revision transition](operations.md#mutation-audit-coverage) in the same transaction as the edit. If the ledger write fails, the edit and its effects on history and semantic indexing roll back together.
+
+Unguarded PATCH applies the edit to the live revision when the write takes its lock. After an ambiguous outcome, read the current record before deciding whether to send another edit. Repeating an unguarded request after it committed creates another revision and audit event, even when the values match.
 
 New SDKs accept older record responses with no revision. Older services reject a PATCH body containing the newer precondition. The dashboard requires a returned revision before saving an edit.
 

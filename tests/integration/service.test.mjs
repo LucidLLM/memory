@@ -1583,7 +1583,18 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         console.log(`Audit migration verified: schema-${baselineVersion} checkpoint, retained revisions and receipts survive the upgrade.`);
       }
       if (baselineVersion === 2) {
+        const [legacy] = fixtures;
+        const updated = status(await byId(previousBase, apiKey, owner, legacy.id, "PATCH",
+          { text: "Synthetic unguarded edit of pre-revision memory" }), 200, "Memory");
+        assert.notEqual(updated.revision, legacy.id);
+        const { rows } = await previous.query(`
+          SELECT sequence::text, operation, principal_id, effects FROM lucid_memory.withdrawal_audit_events
+          WHERE workspace_id = $1 AND user_id = $2
+        `, [workspace, owner]);
+        assert.deepEqual(rows, [{ sequence: "1", operation: "memory.patched", principal_id: "legacy",
+          effects: [[legacy.id, legacy.id, updated.revision]] }]);
         reportRevision("revision-2 upgrade preserved preexisting records and receipts without a rewrite");
+        console.log("Mutation audit verified: unguarded edit audited the initial revision of a migrated legacy record.");
       } else if (baselineVersion === 3) {
         const { rows: [snapshot] } = await previous.query(`
           SELECT count(*) = 2 AND bool_and(previous_revision IS NULL AND previous_text IS NULL
@@ -1961,28 +1972,36 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const patchEdit = (body, key = apiKey, owner = editOwner) => byId(scoped, key, owner, editId, "PATCH", body);
   for (const invalid of [{ if_revision: startEdit.revision }, { text: "bad edit", if_revision: null },
     { text: "bad edit", if_revision: "bad" }]) error(await patchEdit(invalid), 400, "validation_error");
-  const held = await database.connect();
-  let competingEdits;
-  try {
-    await held.query("BEGIN");
-    await held.query("SELECT id FROM lucid_memory.memories WHERE id = $1 FOR UPDATE", [editId]);
-    competingEdits = Promise.allSettled(["revisionwinnera", "revisionwinnerb"].map((text) =>
-      patchEdit({ text, if_revision: startEdit.revision.toUpperCase() })));
-    await until(async () => {
-      const { rows: [waiters] } = await database.query(`
-        SELECT count(*)::integer AS count FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%AS matches%'
-      `);
-      return waiters.count === 2;
-    }, "two independently blocked scoped edits", 3000);
-  } finally {
-    await held.query("ROLLBACK");
-    held.release();
-  }
-  const edits = (await competingEdits).map((reply) => {
-    assert.equal(reply.status, "fulfilled");
-    return reply.value;
-  });
+  const behindEditBarrier = async (count, submit) => {
+    const held = await database.connect();
+    try {
+      await held.query("BEGIN");
+      await held.query("SELECT id FROM lucid_memory.memories WHERE id = $1 FOR UPDATE", [editId]);
+      await submit(() => until(async () => {
+        const { rows: [waiters] } = await database.query(`
+          SELECT count(*)::integer AS count FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%AS matches%'
+        `);
+        return waiters.count === count;
+      }, `${count} blocked scoped edits`, 3000));
+    } finally {
+      await held.query("ROLLBACK");
+      held.release();
+    }
+  };
+  const raceEdits = async (patches) => {
+    let pending;
+    await behindEditBarrier(patches.length, async (wait) => {
+      pending = Promise.allSettled(patches.map((body) => patchEdit(body)));
+      await wait();
+    });
+    return (await pending).map((reply) => {
+      assert.equal(reply.status, "fulfilled");
+      return reply.value;
+    });
+  };
+  const edits = await raceEdits(["revisionwinnera", "revisionwinnerb"].map((text) =>
+    ({ text, if_revision: startEdit.revision.toUpperCase() })));
   assert.deepEqual(edits.map((result) => result.status).sort(), [200, 409]);
   const winner = status(edits.find((result) => result.status === 200), 200, "Memory");
   assert.notEqual(winner.revision, startEdit.revision);
@@ -1994,26 +2013,72 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(status(await byId(scoped, apiKey, editOwner, editId), 200, "Memory"), winner);
   error(await patchEdit({ text: "forbidden overwrite", if_revision: startEdit.revision }, apiKey, otherUser), 404, "not_found");
   error(await patchEdit({ text: "forbidden overwrite", if_revision: startEdit.revision }, workspaceBKey), 404, "not_found");
+  error(await patchEdit({ text: "forbidden unguarded overwrite" }, apiKey, otherUser), 404, "not_found");
+  error(await patchEdit({ text: "forbidden unguarded overwrite" }, workspaceBKey), 404, "not_found");
+  error(await patchEdit({ text: "unauthenticated unguarded overwrite" }, ""), 401, "unauthenticated");
+
   const unconditional = status(await patchEdit({ text: winner.text }), 200, "Memory");
   assert.notEqual(unconditional.revision, winner.revision, "Every successful edit invalidates its old token.");
   error(await patchEdit({ text: "stale after unconditional", if_revision: winner.revision }), 409, "revision_conflict");
   const edited = status(await patchEdit({ text: unconditional.text, if_revision: unconditional.revision }), 200, "Memory");
   assert.notEqual(edited.revision, unconditional.revision);
+  const racingPatches = [{ text: "unguardedracea" }, { text: "unguardedraceb" }];
+  const racingResults = (await raceEdits(racingPatches)).map((reply) => status(reply, 200, "Memory"));
+  assert.deepEqual(racingResults.map(({ text }) => text), racingPatches.map(({ text }) => text));
+  const raceLast = status(await byId(scoped, apiKey, editOwner, editId), 200, "Memory");
+  const raceFirst = racingResults.find(({ revision }) => revision !== raceLast.revision);
+  assert.ok(raceFirst && racingResults.some(({ revision }) => revision === raceLast.revision));
+
+  const lostPatch = { text: "syntheticlostunguardededit" };
+  await behindEditBarrier(1, async (wait) => {
+    const payload = JSON.stringify(lostPatch);
+    const url = `${service}${endpoint}/${editId}?${new URLSearchParams({ user_id: editOwner })}`;
+    const abandoned = socketRequest(url, { method: "PATCH", headers: {
+      authorization: `Bearer ${apiKey}`, "content-type": "application/json", "content-length": Buffer.byteLength(payload),
+    } });
+    abandoned.on("error", () => {});
+    try {
+      abandoned.end(payload);
+      await wait();
+    } finally {
+      abandoned.destroy();
+    }
+  });
+  let lostEdit;
+  await until(async () => {
+    const current = status(await byId(scoped, apiKey, editOwner, editId), 200, "Memory");
+    if (current.text !== lostPatch.text) return false;
+    lostEdit = current;
+    return true;
+  }, "commit of the unguarded edit whose response was lost");
+
   assert.deepEqual(status(await add(scoped, apiKey, editOwner, "edit-race", "revisionbaseline", {}, reference), 201, "Receipt"), editSeed);
   const readEditEvents = async () => (await database.query(`
     SELECT sequence::text, operation, principal_id, occurred_at, effects FROM lucid_memory.withdrawal_audit_events
     WHERE workspace_id = $1 AND user_id = $2 ORDER BY sequence
   `, [workspace, editOwner])).rows;
+  const patchEvent = (sequence, previous, result) => ({
+    sequence, operation: "memory.patched", principal_id: "legacy", occurred_at: new Date(result.updated_at),
+    effects: [[editId, previous.revision, result.revision]],
+  });
   const editEvents = await readEditEvents();
   assert.deepEqual(editEvents, [
     { sequence: "1", operation: "memory.created", principal_id: "legacy", occurred_at: new Date(editSeed.created_at),
       effects: [[editId, editId]] },
-    { sequence: "2", operation: "memory.patched", principal_id: "legacy", occurred_at: new Date(winner.updated_at),
-      effects: [[editId, startEdit.revision, winner.revision]] },
-    { sequence: "3", operation: "memory.patched", principal_id: "legacy", occurred_at: new Date(edited.updated_at),
-      effects: [[editId, unconditional.revision, edited.revision]] },
+    patchEvent("2", startEdit, winner),
+    patchEvent("3", winner, unconditional),
+    patchEvent("4", unconditional, edited),
+    patchEvent("5", edited, raceFirst),
+    patchEvent("6", raceFirst, raceLast),
+    patchEvent("7", raceLast, lostEdit),
   ]);
+  const { rows: foreignEditEvents } = await database.query(`
+    SELECT sequence FROM lucid_memory.withdrawal_audit_events
+    WHERE (workspace_id <> $1 OR user_id <> $2) AND effects @> $3::jsonb
+  `, [workspace, editOwner, JSON.stringify([[editId]])]);
+  assert.deepEqual(foreignEditEvents, []);
   reportRevision("one concurrent conditional edit won and scoped conflicts preserved state");
+  console.log("Mutation audit verified: unguarded contenders recorded distinct ordered revisions.");
 
   const historyOwner = "fixture-e03-history";
   const originalMetadata = { keeper: "synthetic-history-metadata" };
@@ -2532,15 +2597,22 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await assertUnicodeRoundTrip();
   console.log("Unicode persistence verified: exact owner scope, text, metadata keys and original receipts survived restart.");
 
-  assert.deepEqual(status(await byId(service, apiKey, editOwner, editId), 200, "Memory"), edited);
+  assert.deepEqual(status(await byId(service, apiKey, editOwner, editId), 200, "Memory"), lostEdit);
   error(await byId(service, apiKey, editOwner, editId, "PATCH",
     { text: unconditional.text, if_revision: unconditional.revision }), 409, "revision_conflict");
   assert.deepEqual(await readEditEvents(), editEvents, "Retry with the original guard after restart adds no event.");
+  const reissued = status(await byId(service, apiKey, editOwner, editId, "PATCH", lostPatch), 200, "Memory");
+  assert.equal(reissued.text, lostEdit.text);
+  assert.notEqual(reissued.revision, lostEdit.revision);
+  const reissuedEvents = [...editEvents, patchEvent("8", lostEdit, reissued)];
+  assert.deepEqual(await readEditEvents(), reissuedEvents, "Reissuing an unguarded edit after restart adds one event.");
   status(await byId(service, apiKey, editOwner, editId, "DELETE"), 204);
-  error(await byId(service, apiKey, editOwner, editId, "PATCH", { text: "late edit", if_revision: edited.revision }), 404, "not_found");
+  error(await byId(service, apiKey, editOwner, editId, "PATCH", { text: "late edit", if_revision: reissued.revision }), 404, "not_found");
+  error(await byId(service, apiKey, editOwner, editId, "PATCH", lostPatch), 404, "not_found");
+  assert.deepEqual(await readEditEvents(), reissuedEvents, "A tombstone cannot append an edit event.");
   const { rows: [clearedEdit] } = await database.query("SELECT edit_revision FROM lucid_memory.memories WHERE id = $1", [editId]);
   assert.equal(clearedEdit.edit_revision, null);
-  await assert.rejects(database.query("UPDATE lucid_memory.memories SET edit_revision=$2 WHERE id=$1", [editId, edited.revision]),
+  await assert.rejects(database.query("UPDATE lucid_memory.memories SET edit_revision=$2 WHERE id=$1", [editId, reissued.revision]),
     (failure) => failure.code === "23514" && failure.constraint === "deleted_memory_has_no_edit_revision",
     "Migration 003 rejects an edit revision on a tombstone");
   reportRevision("service restart kept the edit token and deletion scrubbed it");
