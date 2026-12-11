@@ -1426,7 +1426,7 @@
             "271": 4,
             "275": 2,
             "315": 2,
-            "319": 1,
+            "319": 2,
             "320": 1,
             "321": 2,
             "409": 1,
@@ -1462,6 +1462,7 @@
             "auditor range accepts only complete scoped sequences with safe effects",
             "every protected operation enforces its role before parsing inputs or accessing dependencies",
             "opt-in lexical recall receipts record exactly the scoped response before success",
+            "audit conformance verifies lexical recall through interrupted commit, outage and response loss",
             "compiled service and migration commands use a real isolated PostgreSQL 16 database"
           ]
         },

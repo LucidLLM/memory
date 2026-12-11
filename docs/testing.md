@@ -275,7 +275,7 @@ node --test --test-name-pattern='operator history retention' tests/integration/s
 
 ## Lexical recall receipts
 
-The standalone test compares opt-in and default-off lexical search, with filtered and limited results, both scope boundaries and an empty response. It verifies receipt lookup by the server request ID, exact revision order, request failures, durable-write failure at commit, restart and evidence retained after active-storage erasure. Apply the standard [local Docker configuration](#service-and-postgresql-tests) and build before running the focused fixture.
+The standalone test compares opt-in and default-off lexical search, with filtered and limited results, both scope boundaries and an empty response. It verifies receipt lookup by the server request ID, exact revision order, request failures, durable-write failure at commit, restart and evidence retained after active-storage erasure. The embedded app verifies the persisted receipt before injecting a permission failure, both with a managed readiness gate and with direct database readiness checks. Apply the standard [local Docker configuration](#service-and-postgresql-tests) and build before running the focused fixture.
 
 ```sh
 node --test --test-name-pattern='opt-in lexical recall receipts' tests/integration/service.test.mjs

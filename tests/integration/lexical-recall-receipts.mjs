@@ -113,6 +113,9 @@ export async function proveLexicalRecallReceipts(t) {
     }));
     const base = `http://127.0.0.1:${await listen(audited)}`;
     try {
+      const before = invalidations;
+      await verify(await read({}, { base }), expected);
+      assert.equal(invalidations, before, "Successful audited recall keeps readiness intact.");
       await assertFault(base, "RAISE insufficient_privilege;", beforeInsert);
       assert.equal(invalidations, 1);
     } finally {
