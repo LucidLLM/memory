@@ -279,6 +279,8 @@ test("legacy HTTP hosts probe PostgreSQL before every ready check and scoped ope
   assert.equal(calls.filter(({ sql }) => sql.endsWith("FROM lucid_memory.history_hold_receipts LIMIT 0")).length, 1);
   assert.equal(calls.filter(({ sql }) => sql.endsWith("FROM lucid_memory.history_prune_receipts LIMIT 0")).length, 1);
   assert.equal(calls.filter(({ sql }) => sql.endsWith("FROM lucid_memory.memory_erase_receipts LIMIT 0")).length, 1);
+  assert.match(calls[2].sql, /has_table_privilege\('lucid_memory.lexical_recall_receipts', 'INSERT'\)/);
+  assert.match(calls[2].sql, /has_column_privilege\('lucid_memory.lexical_recall_receipts', 'revision_ids', 'INSERT'\)/);
   assert.ok(calls.every(({ params }) => params === undefined));
   const probe = calls.splice(0);
 

@@ -55,7 +55,7 @@ const fixtures = {
   deleted: "restoredeleted", activeKey: "fixture-replay-active", deletedKey: "fixture-replay-deleted",
   activeBefore: "beforeactive", activeRef: "Compose.Active-01", deletedRef: "Compose.Deleted-02",
 };
-const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql", "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql", "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql", "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql", "023_history_holds.sql", "024_history_pruning.sql", "025_memory_erasure.sql"];
+const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql", "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql", "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql", "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql", "023_history_holds.sql", "024_history_pruning.sql", "025_memory_erasure.sql", "026_lexical_recall_receipts.sql"];
 const ledgerChecksums = migrationFiles.map((file) =>
   createHash("sha256").update(readFileSync(`packages/server/migrations/${file}`)).digest("hex"));
 const endpoint = "/v1/memories";
@@ -194,6 +194,10 @@ function assertRuntimePrivileges(project) {
         has_table_privilege('memory_runtime', 'lucid_memory.history_prune_receipts', 'SELECT')
         AND has_table_privilege('memory_runtime', 'lucid_memory.history_prune_receipts', 'INSERT')
         AND NOT has_table_privilege('memory_runtime', 'lucid_memory.history_prune_receipts', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.lexical_recall_receipts') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.lexical_recall_receipts', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.lexical_recall_receipts', 'SELECT,UPDATE,DELETE,TRUNCATE')
         ELSE true END
       AND CASE WHEN to_regclass('lucid_memory.withdrawal_audit_events') IS NOT NULL THEN
         has_table_privilege('memory_runtime', 'lucid_memory.withdrawal_audit_events', 'SELECT')
@@ -807,11 +811,14 @@ async function verifyRelease() {
   const { path: settingsPath } = projects.get(baseName);
   assert.equal(composeSettings().MEMORY_POINT_IN_TIME_READS, "false");
   assert.equal(composeSettings().MEMORY_HISTORY_RETENTION_DAYS, "");
+  assert.equal(composeSettings().MEMORY_LEXICAL_RECALL_RECEIPTS, "false");
   const defaultSettings = readFileSync(settingsPath, "utf8");
   try {
-    writeFileSync(settingsPath, defaultSettings + "MEMORY_POINT_IN_TIME_READS=true\nMEMORY_HISTORY_RETENTION_DAYS=14\n", { mode: 0o600 });
+    writeFileSync(settingsPath, defaultSettings +
+      "MEMORY_POINT_IN_TIME_READS=true\nMEMORY_HISTORY_RETENTION_DAYS=14\nMEMORY_LEXICAL_RECALL_RECEIPTS=true\n", { mode: 0o600 });
     assert.equal(composeSettings().MEMORY_POINT_IN_TIME_READS, "true");
     assert.equal(composeSettings().MEMORY_HISTORY_RETENTION_DAYS, "14");
+    assert.equal(composeSettings().MEMORY_LEXICAL_RECALL_RECEIPTS, "true");
   } finally {
     writeFileSync(settingsPath, defaultSettings, { mode: 0o600 });
   }

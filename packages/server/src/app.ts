@@ -119,6 +119,7 @@ export type MemoryAppOptions = {
   readiness?: ReadinessGate;
   pointInTimeReads?: boolean;
   historyRetentionDays?: number | undefined;
+  lexicalRecallReceipts?: boolean;
   log?: (event: RequestEvent) => void;
 };
 export type MemoryAppCredentialOptions = Omit<MemoryAppOptions, "principals"> & {
@@ -184,6 +185,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
   app.use((_request: Request, response: Response, next: NextFunction) => {
     const requestId = randomUUID();
     const started = performance.now();
+    response.locals.requestId = requestId;
     response.setHeader("X-Request-Id", requestId);
     response.setHeader("Cache-Control", "no-store");
     response.once("finish", () => {
@@ -300,6 +302,17 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
               items = await store.semanticSearch(scope, provider.identity, await embeddingFor(provider, body.query), limit, body);
               if (items === "capacity") throw new HttpError(409, "semantic_scope_too_large");
               if (items === "dimensions") throw semanticUnavailable();
+            } else if (options.lexicalRecallReceipts === true) {
+              const requestId = response.locals.requestId as string;
+              const authenticatedId = requireAuthority(principalId);
+              try {
+                items = await store.searchWithRecallReceipt(scope, body.query, limit, body, authenticatedId, requestId);
+              } catch (error) {
+                if (options.readiness && databaseOperationAvailability(error) === "invalidate") {
+                  options.readiness.invalidate();
+                }
+                throw unavailable();
+              }
             } else {
               items = await store.search(scope, body.query, limit, body);
             }

@@ -20,6 +20,7 @@ This workspace runs LucidLLM Memory as an independently deployable Node.js 24 ES
 | `MEMORY_PORT` | HTTP port, default `8787` for the local service. |
 | `MEMORY_POINT_IN_TIME_READS` | Defaults to `false`. Set `true` after schema 21 migration to enable [point-in-time reads and capture](../../docs/operations.md#enable-point-in-time-reads). |
 | `MEMORY_HISTORY_RETENTION_DAYS` | Optional whole-day predecessor read window from 1 through 3650. Requires schema 22 and `MEMORY_POINT_IN_TIME_READS=true`. [History retention settings](../../docs/operations.md#configure-a-history-read-window) |
+| `MEMORY_LEXICAL_RECALL_RECEIPTS` | Defaults to `false`. Set `true` after schema 26 migration to require a committed receipt before lexical search success. [Lexical recall receipts](../../docs/operations.md#enable-lexical-recall-receipts) |
 | `MEMORY_HOST` | Bind address, default `127.0.0.1`. |
 
 The local default binds to loopback. Wider deployment uses TLS at the ingress and an explicit network binding. The environment table gives the configuration names for source installs. Inject secrets through the operator's process environment.

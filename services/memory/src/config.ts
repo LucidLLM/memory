@@ -9,6 +9,7 @@ type Settings = {
   host: string;
   pointInTimeReads: boolean;
   historyRetentionDays: number | undefined;
+  lexicalRecallReceipts: boolean;
 } & ({ workspace: string; apiKey: string } | { apiKeysFile: string });
 
 const identifier = /^[A-Za-z0-9._~-]{1,128}$/;
@@ -71,6 +72,7 @@ export function readSettings(environment: NodeJS.ProcessEnv): Settings {
   const host = environment.MEMORY_HOST ?? "127.0.0.1";
   const pointInTime = environment.MEMORY_POINT_IN_TIME_READS ?? "false";
   const retention = environment.MEMORY_HISTORY_RETENTION_DAYS || undefined;
+  const lexicalRecall = environment.MEMORY_LEXICAL_RECALL_RECEIPTS ?? "false";
   if (!cursorSecret || !secret.test(cursorSecret) || apiKey === cursorSecret) {
     throw new Error("Set MEMORY_CURSOR_SECRET to a separate high-entropy value.");
   }
@@ -80,9 +82,10 @@ export function readSettings(environment: NodeJS.ProcessEnv): Settings {
   if (retention !== undefined && (!/^[1-9]\d{0,3}$/.test(retention) || Number(retention) > 3650 || pointInTime !== "true")) {
     throw new Error("Set MEMORY_HISTORY_RETENTION_DAYS from 1 to 3650 and enable MEMORY_POINT_IN_TIME_READS.");
   }
+  if (lexicalRecall !== "true" && lexicalRecall !== "false") throw new Error("Set MEMORY_LEXICAL_RECALL_RECEIPTS to true or false.");
   const settings = {
     connectionString, cursorSecret, host, port: Number(port), pointInTimeReads: pointInTime === "true",
-    historyRetentionDays: retention === undefined ? undefined : Number(retention),
+    historyRetentionDays: retention === undefined ? undefined : Number(retention), lexicalRecallReceipts: lexicalRecall === "true",
   };
   if (apiKeysFile !== undefined) {
     if (apiKey !== undefined) throw new Error("Set only one of MEMORY_API_KEYS_FILE or MEMORY_API_KEY.");

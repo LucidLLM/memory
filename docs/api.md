@@ -164,6 +164,12 @@ Lexical results matched current text. Semantic results used the current indexed 
 
 Explained calls require E06 or later. Earlier services reject the unknown request field. The SDKs omit the flag for ordinary and explicit-false calls and surface errors on requests with it enabled.
 
+## Optional lexical recall receipts
+
+On a service with [lexical recall receipts enabled](operations.md#enable-lexical-recall-receipts), a successful implicit or explicit lexical search commits a receipt before the service sends its response. The receipt records the server's `X-Request-Id`, the authenticated principal and workspace, the trusted host's explicit `user_id`, receipt time and the exact ordered revision IDs in `items`. An empty result records an empty revision array. The search request and response shapes stay the same. Semantic search and other read routes use their existing behavior.
+
+If the receipt cannot be confirmed, the service returns `503 unavailable` without search results. A retry is a fresh search with a new request ID. A committed receipt can exist after connection loss, so treat it as evidence of the response the service prepared. The consuming application correlates the response with any later model input.
+
 ## Optional semantic search
 
 Enable the [loopback embedding provider](../services/memory/README.md#optional-semantic-search) on the migrated service. First get the scoped memory and send its current `revision` as `if_revision` to `POST /v1/memories/{id}/semantic-index` with the explicit `user_id`. The service embeds the current text and stores the vector only if that revision is still live in the authorized workspace and user. A successful write returns `{id,revision}` without text, provider data or scores. It preserves the memory's edit token and timestamps. A stale live record returns `409 revision_conflict`. A missing, deleted or inaccessible record returns `404 not_found`.

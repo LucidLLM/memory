@@ -144,3 +144,15 @@ test("standalone history retention requires a bounded day count and point-in-tim
     ...environment, MEMORY_HISTORY_RETENTION_DAYS: "1", MEMORY_POINT_IN_TIME_READS: "false",
   }), invalid);
 });
+
+test("standalone lexical recall receipts require explicit opt-in", () => {
+  const environment = {
+    MEMORY_DATABASE_URL: "postgresql://fixture@127.0.0.1:5432/memory",
+    MEMORY_API_KEY: "a".repeat(32), MEMORY_CURSOR_SECRET: "b".repeat(32), MEMORY_WORKSPACE_ID: "fixture",
+  };
+  assert.equal(readSettings(environment).lexicalRecallReceipts, false);
+  assert.equal(readSettings({ ...environment, MEMORY_LEXICAL_RECALL_RECEIPTS: "false" }).lexicalRecallReceipts, false);
+  assert.equal(readSettings({ ...environment, MEMORY_LEXICAL_RECALL_RECEIPTS: "true" }).lexicalRecallReceipts, true);
+  assert.throws(() => readSettings({ ...environment, MEMORY_LEXICAL_RECALL_RECEIPTS: "TRUE" }),
+    { message: "Set MEMORY_LEXICAL_RECALL_RECEIPTS to true or false." });
+});

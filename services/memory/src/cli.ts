@@ -88,6 +88,7 @@ async function serve() {
     pool: database, ...authority,
     cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log, embedding, readiness,
     pointInTimeReads: settings.pointInTimeReads, historyRetentionDays: settings.historyRetentionDays,
+    lexicalRecallReceipts: settings.lexicalRecallReceipts,
   });
   const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
   const listening = await bind(server, settings.port, settings.host).then(() => true, () => false);

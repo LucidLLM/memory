@@ -673,7 +673,26 @@ export class MemoryStore {
   }
 
   async search(scope: Scope, query: string, limit: number, filters: SearchFilters): Promise<Memory[]> {
-    const { rows } = await this.pool.query<MemoryRow>(`
+    return this.lexicalSearch(this.pool, scope, query, limit, filters);
+  }
+
+  async searchWithRecallReceipt(
+    scope: Scope, query: string, limit: number, filters: SearchFilters, principalId: string, requestId: string,
+  ): Promise<Memory[]> {
+    return transaction(this.pool, async (client) => {
+      await client.query("SET LOCAL synchronous_commit = local");
+      const items = await this.lexicalSearch(client, scope, query, limit, filters);
+      const saved = await client.query(`
+        INSERT INTO lucid_memory.lexical_recall_receipts (request_id, workspace_id, user_id, principal_id, revision_ids)
+        VALUES ($1, $2, $3, $4, $5)
+      `, [requestId, scope.workspace, scope.user, principalId, items.map(({ revision }) => revision)]);
+      if (saved.rowCount !== 1) throw new Error("The lexical recall receipt could not be stored.");
+      return items;
+    });
+  }
+
+  private async lexicalSearch(connection: Pool | PoolClient, scope: Scope, query: string, limit: number, filters: SearchFilters) {
+    const { rows } = await connection.query<MemoryRow>(`
       SELECT ${projection} FROM lucid_memory.memories
       CROSS JOIN plainto_tsquery('simple'::regconfig, $3) AS terms
       WHERE ${scopedLive} AND search_vector @@ terms ${searchFilters}

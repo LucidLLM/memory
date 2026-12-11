@@ -22,6 +22,8 @@ For reviewed withdrawal, the credential supplies the stable principal ID. The ho
 
 An `auditor` credential grants one bounded ledger header lookup and receives `403` on every memory operation. The cumulative memory roles receive `403` on the audit route. A lookup uses the credential's workspace, the exact authorized user and one sequence. The header carries the principal ID recorded by the mutation and omits actor assertions and all memory content. Keep these identifiers and hashes in trusted operator systems. [Audit event header](api.md#read-one-audit-event-header)
 
+Opt-in lexical recall receipts record the authenticated principal and workspace together with the explicit trusted-host subject. They omit query and memory content. The standard runtime database role can insert receipts. Inspection requires separate operator database authority. Treat scoped identifiers and request IDs as restricted operational data. [Lexical recall receipts](operations.md#enable-lexical-recall-receipts)
+
 ## Validation and transport
 
 - Enforce exact schemas at the Express edge for body, path, query and supported mutation headers. Bound body bytes, field lengths, list limits, filter counts and metadata before expensive work. Reject unexpected fields where the contract is closed. Return safe contract errors without raw submitted input, SQL diagnostics or stack traces.

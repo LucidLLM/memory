@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 26 adds opt-in lexical search receipts. The service commits the scoped principal, request ID and ordered result revisions before returning success. [Lexical recall receipts](docs/operations.md#enable-lexical-recall-receipts)
 - PostgreSQL schema revision 25 adds reviewed record erasure for an admin. The revision-guarded request removes live and retained content, records a content-free audit event and supports exact replay after a lost response. [Reviewed erasure](docs/operations.md#erase-one-reviewed-record-from-active-storage)
 - PostgreSQL schema revision 24 adds admin-controlled pruning for up to 100 expired predecessors per authorized scope and batch. A nonempty batch records the removed revision IDs in the audit ledger and can replay its original count. Active holds block new batches. [Scoped history pruning](docs/operations.md#prune-expired-retained-revisions)
 

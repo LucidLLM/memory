@@ -257,7 +257,7 @@ Keep the JSON reports and compare runs with the same harness hash, PostgreSQL im
 
 ## Point-in-time reads
 
-The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 25, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+The [PostgreSQL integration suite](#service-and-postgresql-tests) checks the current schema, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
 
 The live erasure fixtures cover guarded admin authorization, unavailable historical reads, projection cleanup, scoped replay and rollback on receipt and audit faults. [Erasure API](api.md#erase-a-reviewed-memory)
 
@@ -271,6 +271,14 @@ To run just the opt-in history window fixture, use the following after building 
 
 ```sh
 node --test --test-name-pattern='operator history retention' tests/integration/service.test.mjs
+```
+
+## Lexical recall receipts
+
+The standalone test compares opt-in and default-off lexical search, with filtered and limited results, both scope boundaries and an empty response. It verifies receipt lookup by the server request ID, exact revision order, request failures, durable-write failure at commit, restart and evidence retained after active-storage erasure. Apply the standard [local Docker configuration](#service-and-postgresql-tests) and build before running the focused fixture.
+
+```sh
+node --test --test-name-pattern='opt-in lexical recall receipts' tests/integration/service.test.mjs
 ```
 
 ## Executable Gherkin
