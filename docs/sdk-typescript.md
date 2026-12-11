@@ -81,6 +81,10 @@ Call `client.setHistoryHold({ userId, held: true, idempotencyKey })` with an adm
 
 Call `await client.pruneHistory({ userId, idempotencyKey })` from a trusted Node application with an admin credential and schema revision 24 or later. The `prunedCount` is the number of predecessors removed by the original batch. Retry with the same explicit key and user ID after a lost response. Use a fresh key for each new batch. [Pruning API](api.md#prune-expired-history)
 
+## Erase a reviewed memory
+
+With a schema-25 or newer service and an admin credential in a trusted Node application, call `await client.eraseMemory({ userId, id, ifRevision, idempotencyKey })` with the reviewed live revision. The method returns no value. Reuse all four values after a lost response. [Erasure API](api.md#erase-a-reviewed-memory)
+
 ## Refresh a derived profile
 
 Call `client.refreshProfile({ userId, keys: ["meeting_format", "send_digest"] })` through either factory. `DerivedProfile.attributes` follows the requested key order for attributes with live evidence. Each item's `evidence` has `id`, `revision`, optional `sourceRef` and optional `evidenceRefs`, typed as `RevisionEvidence`. The browser host applies its session and CSRF policy. Call again after changing the contributing memories. See the [HTTP contract](api.md#refresh-a-derived-profile) and the [runnable Node example](../examples/plain/README.md#refresh-a-derived-profile).

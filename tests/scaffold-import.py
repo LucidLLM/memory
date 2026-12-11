@@ -31,6 +31,8 @@ assert set(lucidllm_memory.__all__) == {
 assert callable(lucidllm_memory.MemoryClient) and callable(lucidllm_memory.AsyncMemoryClient)
 assert callable(lucidllm_memory.MemoryClient.get_audit_event_header)
 assert callable(lucidllm_memory.AsyncMemoryClient.get_audit_event_header)
+assert callable(lucidllm_memory.MemoryClient.erase_memory)
+assert callable(lucidllm_memory.AsyncMemoryClient.erase_memory)
 assert callable(lucidllm_memory.MemoryClient.prune_history)
 assert callable(lucidllm_memory.AsyncMemoryClient.prune_history)
 assert callable(lucidllm_memory.MemoryClient.set_history_hold)

@@ -166,5 +166,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Scoped history pruning batches expired revisions and preserves authorized replay. The existing audit formats and ledger history carry forward from schema 23.",
     "fault": "History pruning rolls back incomplete deletes, audit or receipt writes. PostgreSQL rejects a malformed, duplicate, unordered or oversized audit effect list."
+  },
+  "packages/server/migrations/025_memory_erasure.sql": {
+    "sha256": "133e9258a68d20131e9a942adcb137a395493db6a7f44fc2301a85f946851c84",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Reviewed erasure removes the live and retained projections while authorized exact replay returns the recorded outcome after the tombstone. Existing ledger formats carry forward from schema 24.",
+    "fault": "Erasure rolls back when the audit or replay receipt insert fails. PostgreSQL rejects an erasure event with more than one revision pair."
   }
 }

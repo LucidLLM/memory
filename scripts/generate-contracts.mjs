@@ -37,6 +37,7 @@ const conflictDescriptions = {
   applyRetention: "Retention review conflict or active history hold",
   decideConsolidation: "Consolidation review conflict or active history hold",
   deleteMemory: "Active history hold",
+  eraseMemory: "Memory revision conflict, idempotency key conflict or active history hold",
   pruneHistory: "Active history hold",
   patchMemory: "Memory revision conflict",
   indexMemory: "Memory revision conflict",

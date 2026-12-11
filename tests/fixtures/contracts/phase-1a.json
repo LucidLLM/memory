@@ -1,5 +1,11 @@
 {
   "schemas": [
+    {"name":"erase-valid","schema":"MemoryEraseInput","valid":true,"input":{"user_id":"fixture +/青","if_revision":"755afbd0-56d9-4524-894d-9947e685f47d"}},
+    {"name":"erase-uppercase-guard","schema":"MemoryEraseInput","valid":true,"input":{"user_id":"fixture +/青","if_revision":"755AFBD0-56D9-4524-894D-9947E685F47D"}},
+    {"name":"erase-requires-guard","schema":"MemoryEraseInput","valid":false,"input":{"user_id":"fixture +/青"}},
+    {"name":"erase-requires-user","schema":"MemoryEraseInput","valid":false,"input":{"if_revision":"755afbd0-56d9-4524-894d-9947e685f47d"}},
+    {"name":"erase-malformed-guard","schema":"MemoryEraseInput","valid":false,"input":{"user_id":"fixture +/青","if_revision":"missing-uuid"}},
+    {"name":"erase-rejects-workspace-assertion","schema":"MemoryEraseInput","valid":false,"input":{"user_id":"fixture +/青","if_revision":"755afbd0-56d9-4524-894d-9947e685f47d","workspace_id":"not-authority"}},
     {"name":"prune-history-scoped","schema":"HistoryPruneInput","valid":true,"input":{"user_id":"fixture +/青"}},
     {"name":"prune-history-scope-required","schema":"HistoryPruneInput","valid":false,"input":{}},
     {"name":"prune-history-workspace-forgery","schema":"HistoryPruneInput","valid":false,"input":{"user_id":"fixture +/青","workspace_id":"not-authority"}},

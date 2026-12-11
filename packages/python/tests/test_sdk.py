@@ -127,7 +127,7 @@ def check_result(which, result, wire):
                 {key: lineage[key] for key in ("id", "revision")} if lineage else None
             )
             assert not hasattr(version, "future")
-    if which == "delete":
+    if which in ("delete", "erase_memory"):
         assert result is None
     if which in ("health", "ready"):
         assert result.status == "ok"
@@ -169,6 +169,37 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_erase_validates_review_and_replays_with_the_original_key():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "erase_memory")
+    target = vector["args"]
+    statuses = iter((None, 204, 200))
+    attempts = []
+
+    async def handler(request):
+        check_request(request, vector)
+        attempts.append(request.method)
+        status = next(statuses)
+        if status is None:
+            raise httpx.ReadError("response lost", request=request)
+        return reply(status)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for field, invalid in (("id", "bad-id"), ("if_revision", None), ("user_id", ""), ("idempotency_key", "")):
+            with pytest.raises(MemoryApiError) as failure:
+                client.erase_memory(**{**target, field: invalid})
+            assert failure.value.kind == "validation"
+        assert not attempts
+        with pytest.raises(MemoryApiError) as failure:
+            client.erase_memory(**target)
+        assert failure.value.kind == "network"
+        assert not failure.value.retryable
+        assert client.erase_memory(**target) is None
+        with pytest.raises(MemoryApiError) as failure:
+            client.erase_memory(**target)
+        assert failure.value.kind == "response"
+    assert attempts == ["POST"] * 3
 
 
 def test_history_pruning_validates_counts_and_replays_the_explicit_key():

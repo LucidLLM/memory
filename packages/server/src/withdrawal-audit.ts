@@ -18,7 +18,7 @@ type Mutation =
   | [format: 1, operation: "evidence.withdrawn", digest: string, effects: WithdrawalEffect[]]
   | [format: 2, operation: "memory.created", digest: null, effects: [[id: string, revision: string]]]
   | [format: 2, operation: "memory.patched", digest: null, effects: [PatchEffect]]
-  | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]]
+  | [format: 2, operation: "memory.deleted" | "memory.erased", digest: null, effects: [[id: string, previousRevision: string]]]
   | [format: 2, operation: "memory.indexed", digest: null, effects: [[id: string, revision: string]]]
   | [format: 2, operation: "consolidation.applied" | "consolidation.rejected", digest: null, effects: ConsolidationEffects]
   | [format: 2, operation: "retention.applied" | "history.pruned", digest: null, effects: RevisionEffect[]]
@@ -108,6 +108,12 @@ export function appendDeleteAudit(
   client: PoolClient, scope: Scope, principalId: string, id: string, previousRevision: string, deletedAt: Date,
 ): Promise<string> {
   return appendAudit(client, scope, principalId, deletedAt.toISOString(), [2, "memory.deleted", null, [[id, previousRevision]]]);
+}
+
+export function appendEraseAudit(
+  client: PoolClient, scope: Scope, principalId: string, id: string, revision: string, occurredAt: Date,
+): Promise<string> {
+  return appendAudit(client, scope, principalId, occurredAt.toISOString(), [2, "memory.erased", null, [[id, revision]]]);
 }
 
 export function appendIndexAudit(

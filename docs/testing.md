@@ -238,7 +238,9 @@ Keep the harness hash, fixture, PostgreSQL image and runtime constant for the be
 
 ## Point-in-time reads
 
-The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 24, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 25, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+
+The live erasure fixtures cover guarded admin authorization, unavailable historical reads, projection cleanup, scoped replay and rollback on receipt and audit faults. [Erasure API](api.md#erase-a-reviewed-memory)
 
 The expired history pruning tests cover the 100-row cap, deadline and UUID ordering, both scope boundaries, pending withdrawal freshness and authorized receipt replay after a hold and service restart. The rollback fixture suppresses a selected delete, audit insert and receipt insert in turn and verifies a retry can still commit. Run the focused PostgreSQL cases with the local Docker socket configured.
 

@@ -24,6 +24,7 @@ function publicArgs(call, args) {
     evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
     metadata_equals: metadataEquals, as_of: asOf, ...rest
   } = args;
+  if (call === "erase_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision, idempotencyKey }];
   if (call === "prune_history") return [{ userId, idempotencyKey }];
   if (call === "set_history_hold") return [{ userId, held: rest.held, idempotencyKey }];
   if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
@@ -205,6 +206,31 @@ test("browser semantic coverage binds the scoped query and validates counts", as
   }
 });
 
+test("TypeScript erasure preserves the reviewed target and explicit key after a lost response", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "erase_memory");
+  const [target] = publicArgs(vector.call, vector.args);
+  const attempts = [];
+  let outcome;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (url, init) => {
+    attempts.push([url, init.headers.get("idempotency-key"), JSON.parse(init.body)]);
+    if (!outcome) throw new TypeError("synthetic response lost");
+    return outcome();
+  } });
+  for (const invalid of [
+    { ...target, idempotencyKey: undefined }, { ...target, id: "bad-id" }, { ...target, ifRevision: undefined },
+    { ...target, userId: "" }, { ...target, workspaceId: "other" },
+  ]) await assert.rejects(sdk.eraseMemory(invalid), { kind: "validation" });
+  assert.equal(attempts.length, 0);
+  await assert.rejects(sdk.eraseMemory(target), { kind: "network", retryable: false });
+  outcome = () => response(204, null);
+  assert.equal(await sdk.eraseMemory(target), undefined);
+  assert.deepEqual(attempts, Array(2).fill([address + vector.request.path, target.idempotencyKey, vector.request.body]));
+  outcome = () => response(200, {});
+  await assert.rejects(sdk.eraseMemory(target), { kind: "response" });
+  const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "fixture-csrf" });
+  assert.equal(browser.eraseMemory, undefined);
+});
+
 test("TypeScript history pruning validates counts and reuses an explicit key after an ambiguous response", async () => {
   const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
   const input = { userId: user, idempotencyKey: "prune-fixture" };
@@ -275,7 +301,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     } });
     const methods = {
       get_audit_event_header: "getAuditEventHeader",
-      set_history_hold: "setHistoryHold", prune_history: "pruneHistory",
+      set_history_hold: "setHistoryHold", prune_history: "pruneHistory", erase_memory: "eraseMemory",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
       apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
       apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory",
@@ -326,7 +352,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       indexedCount: incoming.body.indexed_count, truncated: incoming.body.truncated,
     });
     if (vector.call === "index_memory") assert.deepEqual(result, incoming.body);
-    if (vector.call === "delete") assert.equal(result, undefined);
+    if (["delete", "erase_memory"].includes(vector.call)) assert.equal(result, undefined);
     if (vector.call === "previous") {
       assert.equal(result.currentRevision, incoming.body.current_revision);
       const previous = incoming.body.previous;

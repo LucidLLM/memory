@@ -79,6 +79,10 @@ Call `client.set_history_hold(user_id=user_id, held=True, idempotency_key=key)` 
 
 Call `client.prune_history(user_id=user_id, idempotency_key=key)` or await the same method on `AsyncMemoryClient` with an admin credential and schema revision 24 or later. The receipt's `pruned_count` comes from the original batch. Retry with the same explicit key and user ID after a lost response. Use a fresh key for each new batch. [Pruning API](api.md#prune-expired-history)
 
+## Erase a reviewed memory
+
+With a schema-25 or newer service and an admin credential, call `client.erase_memory(user_id=user_id, id=id, if_revision=revision, idempotency_key=key)` or await the same method on `AsyncMemoryClient`. The method returns `None`. Reuse the exact request after a lost response. [Erasure API](api.md#erase-a-reviewed-memory)
+
 ## Refresh a derived profile
 
 Call `client.refresh_profile(user_id=user_id, keys=["meeting_format", "send_digest"])` on `MemoryClient` or await the same method on `AsyncMemoryClient`. `DerivedProfile.attributes` contains `ProfileAttribute` objects with a `key`, a string, number or boolean `value`, and a `ProfileEvidence` with the winning ID, revision and optional source and evidence references. Call again after changing the contributing memories. See the [HTTP contract](api.md#refresh-a-derived-profile).

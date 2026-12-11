@@ -42,5 +42,6 @@ export const operations = [
   { id: "getPreviousMemory", method: "get", path: "/v1/memories/{id}/previous", protected: true, permission: "read", success: 200, response: "PreviousResult", params: "IdPath", query: "UserQuery", errors: [400, 401, 403, 404, 500, 503] },
   { id: "getMemoryHistory", method: "get", path: "/v1/memories/{id}/history", protected: true, permission: "read", success: 200, response: "RevisionHistoryResult", params: "IdPath", query: "UserQuery", errors: [400, 401, 403, 404, 500, 503] },
   { id: "patchMemory", method: "patch", path: "/v1/memories/{id}", protected: true, permission: "write", success: 200, response: "Memory", body: "Patch", params: "IdPath", query: "UserQuery", errors: [400, 401, 403, 404, 409, 413, 415, 500, 503] },
+  { id: "eraseMemory", method: "post", path: "/v1/memories/{id}/erase", protected: true, permission: "admin", success: 204, body: "MemoryEraseInput", params: "IdPath", idempotency: true, errors: [400, 401, 403, 404, 409, 413, 415, 500, 503] },
   { id: "deleteMemory", method: "delete", path: "/v1/memories/{id}", protected: true, permission: "write", success: 204, params: "IdPath", query: "UserQuery", errors: [400, 401, 403, 404, 409, 500, 503] },
 ] as const satisfies readonly Operation[];

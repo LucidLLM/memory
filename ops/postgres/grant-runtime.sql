@@ -24,6 +24,9 @@ BEGIN
   IF to_regclass('lucid_memory.history_hold_receipts') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO memory_runtime;
   END IF;
+  IF to_regclass('lucid_memory.memory_erase_receipts') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.memory_erase_receipts TO memory_runtime;
+  END IF;
   IF to_regclass('lucid_memory.history_prune_receipts') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.history_prune_receipts TO memory_runtime;
   END IF;

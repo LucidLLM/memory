@@ -169,6 +169,10 @@ export type HistoryPruneReceipt = { prunedCount: number };
 export type MemoryHistoryPruneClient = MemoryHistoryHoldClient & {
   pruneHistory(input: HistoryPruneInput, options?: RequestOptions): Promise<HistoryPruneReceipt>;
 };
+export type MemoryEraseInput = UserScope & { id: string; ifRevision: string; idempotencyKey: string };
+export type MemoryEraseClient = MemoryHistoryPruneClient & {
+  eraseMemory(input: MemoryEraseInput, options?: RequestOptions): Promise<void>;
+};
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {

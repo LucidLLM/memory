@@ -1,8 +1,12 @@
 import {
-  createMemoryClient, MemoryApiError, type AddOptions, type AuditEventHeader, type HistoryHoldInput, type HistoryHoldReceipt, type HistoryPruneInput, type HistoryPruneReceipt, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
+  createMemoryClient, MemoryApiError, type AddOptions, type AuditEventHeader, type HistoryHoldInput, type HistoryHoldReceipt, type HistoryPruneInput, type MemoryEraseInput, type HistoryPruneReceipt, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
 } from "@lucidllm/memory";
 
 const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "synthetic" });
+export function eraseReviewedMemory(input: MemoryEraseInput): Promise<void> {
+  return client.eraseMemory(input);
+}
+
 export function removeExpiredHistory(input: HistoryPruneInput): Promise<HistoryPruneReceipt> {
   return client.pruneHistory(input);
 }

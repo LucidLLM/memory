@@ -485,6 +485,18 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             response.status(200).json(result);
             return;
           }
+          case "eraseMemory": {
+            const { id } = parse(schemas.IdPath, request.params);
+            const key = idempotencyKey(request);
+            const { user_id, if_revision } = parse(schemas.MemoryEraseInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.erase({ workspace: authority, user: user_id }, requireAuthority(principalId),
+              id, if_revision, key);
+            if (typeof result === "string") throw new HttpError(409, result);
+            if (!result) throw missing();
+            response.status(204).end();
+            return;
+          }
           case "deleteMemory": {
             const { user_id: user } = parse(schemas.UserQuery, query);
             const { id } = parse(schemas.IdPath, request.params);

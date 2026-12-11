@@ -137,7 +137,7 @@ function validMutation(format, operation, digest, effects) {
   if (operation === "history.hold_set" || operation === "history.hold_released") {
     return Array.isArray(effects) && effects.length === 0;
   }
-  if (operation === "memory.created" || operation === "memory.deleted" || operation === "memory.indexed") {
+  if (operation === "memory.created" || operation === "memory.deleted" || operation === "memory.erased" || operation === "memory.indexed") {
     return validSingleRevisionEffect(effects, operation);
   }
   if (operation === "consolidation.applied" || operation === "consolidation.rejected") {

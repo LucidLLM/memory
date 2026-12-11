@@ -5,7 +5,7 @@ import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation }
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
 import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendHistoryHoldAudit, appendIndexAudit, appendPatchAudit,
-  appendHistoryPruneAudit, appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+  appendEraseAudit, appendHistoryPruneAudit, appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -818,6 +818,40 @@ export class MemoryStore {
       const updated = await this.applyPatch(client, scope, id, patch, held);
       if (updated) await appendPatchAudit(client, scope, principalId, match.revision, updated);
       return updated;
+    });
+  }
+
+  async erase(scope: Scope, principalId: string, id: string, revision: string, key: string):
+      Promise<boolean | "history_hold" | "revision_conflict" | "idempotency_conflict"> {
+    const targetId = id.toLowerCase();
+    const expectedRevision = revision.toLowerCase();
+    const receiptKey = [scope.workspace, scope.user, withdrawalHash(key)];
+    return transaction(this.pool, async (client) => {
+      await lockEvidenceScope(client, scope, true);
+      const { rows: [existing] } = await client.query<{ memory_id: string; revision: string }>(`
+        SELECT memory_id, revision FROM lucid_memory.memory_erase_receipts
+        WHERE workspace_id = $1 AND user_id = $2 AND key_hash = $3
+      `, receiptKey);
+      if (existing) return existing.memory_id === targetId && existing.revision === expectedRevision
+        ? true : "idempotency_conflict";
+
+      const { rows: [live] } = await client.query<{ revision: string }>(`
+        SELECT coalesce(edit_revision, id) AS revision FROM lucid_memory.memories
+        WHERE ${scopedId} AND deleted_at IS NULL FOR NO KEY UPDATE
+      `, [scope.workspace, scope.user, targetId]);
+      if (!live) return false;
+      if (live.revision !== expectedRevision) return "revision_conflict";
+      if (await hasHistoryHold(client, scope)) return "history_hold";
+
+      const [erased] = await this.deleteMemories(client, scope, [targetId]);
+      if (erased?.live_revision !== live.revision) throw new Error("The reviewed memory could not be erased.");
+      await appendEraseAudit(client, scope, principalId, erased.id, live.revision, erased.deleted_at);
+      const receipt = await client.query(`
+        INSERT INTO lucid_memory.memory_erase_receipts (workspace_id, user_id, key_hash, memory_id, revision)
+        VALUES ($1, $2, $3, $4, $5)
+      `, [...receiptKey, targetId, expectedRevision]);
+      if (receipt.rowCount !== 1) throw new Error("The memory erase receipt could not be stored.");
+      return true;
     });
   }
 

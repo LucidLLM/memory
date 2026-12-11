@@ -1198,6 +1198,27 @@
       "additionalProperties": {},
       "description": "The state returned by the original operation, including on replay."
     },
+    "MemoryEraseInput": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        },
+        "if_revision": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "user_id",
+        "if_revision"
+      ],
+      "additionalProperties": false
+    },
     "HistoryPruneInput": {
       "type": "object",
       "properties": {
@@ -1534,6 +1555,7 @@
             "memory.created",
             "memory.patched",
             "memory.deleted",
+            "memory.erased",
             "memory.indexed",
             "consolidation.applied",
             "consolidation.rejected",

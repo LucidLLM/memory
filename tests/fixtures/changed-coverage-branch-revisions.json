@@ -49,6 +49,24 @@
     }
   },
   "packages/client/src/client.ts": {
+    "49e8fbffccb6856e4086b44bff43d360db9783f677ca3b76200ba50e4903753c": {
+      "reviews": [
+        {
+          "owners": [
+            67,
+            95
+          ],
+          "anchors": {
+            "67": 3,
+            "95": 1
+          },
+          "checks": [
+            "TypeScript erasure preserves the reviewed target and explicit key after a lost response",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        }
+      ]
+    },
     "efddd40997d185cd6724f540e450eb0733bc6b77a2354691c4781025d874c6ce": {
       "reviews": [
         {
@@ -214,6 +232,24 @@
     }
   },
   "packages/contracts/src/schema.ts": {
+    "3e04d7af2d0cfb368cc9b548631ff2002bc910c09d7ba5bbc10d1209fe6c2e1d": {
+      "reviews": [
+        {
+          "owners": [
+            60,
+            124
+          ],
+          "anchors": {
+            "60": 2,
+            "124": 2
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        }
+      ]
+    },
     "d9839d8ad04828c4e7a578e42c5c6b661afcfcbccb740c43db0fd7da3581fabc": {
       "reviews": [
         {
@@ -345,6 +381,128 @@
     }
   },
   "packages/server/src/app.ts": {
+    "f35b05bbbfd104a355434d14f6fd38c74375de5746fc32aae96ee63dcbfd3e0f": {
+      "reviews": [
+        {
+          "owners": [
+            61,
+            147,
+            148,
+            166,
+            200,
+            203,
+            206,
+            212,
+            223,
+            225,
+            230,
+            236,
+            237,
+            238,
+            239,
+            241,
+            242,
+            243,
+            256,
+            259,
+            263,
+            393,
+            404,
+            480,
+            483,
+            484,
+            495,
+            496,
+            505,
+            506,
+            524,
+            526,
+            527
+          ],
+          "anchors": {
+            "61": 2,
+            "147": 1,
+            "148": 4,
+            "167": 2,
+            "168": 1,
+            "200": 1,
+            "201": 1,
+            "206": 1,
+            "222": 1,
+            "223": 3,
+            "225": 1,
+            "227": 1,
+            "230": 2,
+            "236": 1,
+            "237": 1,
+            "238": 1,
+            "239": 2,
+            "241": 2,
+            "242": 1,
+            "243": 2,
+            "257": 1,
+            "259": 4,
+            "263": 2,
+            "386": 1,
+            "388": 1,
+            "389": 1,
+            "393": 2,
+            "397": 1,
+            "399": 1,
+            "400": 1,
+            "404": 2,
+            "477": 1,
+            "480": 4,
+            "483": 3,
+            "484": 3,
+            "488": 1,
+            "491": 1,
+            "492": 1,
+            "494": 1,
+            "495": 3,
+            "496": 2,
+            "504": 1,
+            "505": 2,
+            "506": 2,
+            "510": 1,
+            "514": 2,
+            "515": 1,
+            "523": 1,
+            "524": 2,
+            "526": 1,
+            "527": 1
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        },
+        {
+          "owners": [
+            212,
+            256,
+            495,
+            496
+          ],
+          "anchors": {
+            "488": 1,
+            "491": 1,
+            "492": 1,
+            "494": 1,
+            "495": 3,
+            "496": 2
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "b2f16a30c4bb57724626d3476954b29d25fbc6393a448be70fe9092b3375cb58": {
       "reviews": [
         {
@@ -1926,6 +2084,22 @@
     }
   },
   "packages/server/src/database.ts": {
+    "3d6a2f072def78395fb61cd0f6bb5aef133a40d5c50846c37e42290f1e936d7e": {
+      "reviews": [
+        {
+          "owners": [
+            84
+          ],
+          "anchors": {
+            "88": 1
+          },
+          "checks": [
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "115637ac4cd9217730e5ed1d66ac044f96cdb96b00f2d94de9c9647bc5ffaad2": {
       "reviews": [
         {
@@ -2384,6 +2558,200 @@
     }
   },
   "packages/server/src/storage.ts": {
+    "a4081b0c3192a278bd95f5cb5c6274a7c5c0f1a02a39fa2fb1cddc69f82f1a51": {
+      "reviews": [
+        {
+          "owners": [
+            95,
+            99,
+            101,
+            128,
+            139,
+            144,
+            152,
+            160,
+            166,
+            167,
+            211,
+            242,
+            243,
+            262,
+            263,
+            271,
+            285,
+            287,
+            293,
+            299,
+            350,
+            351,
+            358,
+            368,
+            392,
+            397,
+            399,
+            403,
+            404,
+            512,
+            520,
+            529,
+            530,
+            558,
+            560,
+            565,
+            569,
+            572,
+            573,
+            575,
+            583,
+            615,
+            659,
+            662,
+            736,
+            737,
+            739,
+            747,
+            755,
+            756,
+            792,
+            793,
+            794,
+            795,
+            796,
+            798,
+            799,
+            807,
+            813,
+            819,
+            835,
+            842,
+            843,
+            844,
+            847,
+            853,
+            861,
+            865,
+            866,
+            869,
+            870,
+            878,
+            924
+          ],
+          "anchors": {
+            "95": 2,
+            "99": 1,
+            "101": 1,
+            "128": 4,
+            "139": 1,
+            "144": 1,
+            "152": 2,
+            "166": 3,
+            "167": 3,
+            "169": 1,
+            "211": 1,
+            "242": 2,
+            "243": 2,
+            "262": 4,
+            "263": 1,
+            "265": 2,
+            "271": 2,
+            "285": 4,
+            "287": 1,
+            "293": 2,
+            "294": 1,
+            "299": 2,
+            "351": 1,
+            "358": 2,
+            "368": 3,
+            "392": 3,
+            "397": 3,
+            "399": 3,
+            "403": 2,
+            "404": 2,
+            "512": 2,
+            "520": 1,
+            "529": 2,
+            "531": 1,
+            "532": 1,
+            "558": 3,
+            "560": 3,
+            "561": 2,
+            "565": 2,
+            "569": 1,
+            "572": 1,
+            "574": 3,
+            "575": 2,
+            "583": 2,
+            "617": 1,
+            "659": 2,
+            "662": 1,
+            "736": 2,
+            "737": 2,
+            "739": 3,
+            "747": 3,
+            "755": 2,
+            "756": 3,
+            "792": 3,
+            "793": 5,
+            "794": 5,
+            "795": 2,
+            "796": 2,
+            "798": 3,
+            "799": 2,
+            "807": 2,
+            "813": 2,
+            "819": 2,
+            "835": 2,
+            "836": 3,
+            "842": 2,
+            "843": 2,
+            "844": 3,
+            "847": 4,
+            "853": 2,
+            "861": 1,
+            "865": 2,
+            "866": 2,
+            "869": 3,
+            "870": 1,
+            "871": 1,
+            "878": 4,
+            "924": 1
+          },
+          "checks": [
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "scoped history pruning batches expired revisions and preserves authorized replay",
+            "history pruning rolls back incomplete deletes, audit or receipt writes",
+            "scoped history hold protects destructive writes and survives restart"
+          ]
+        },
+        {
+          "owners": [
+            835,
+            842,
+            843,
+            844,
+            847,
+            853
+          ],
+          "anchors": {
+            "835": 2,
+            "836": 3,
+            "842": 2,
+            "843": 2,
+            "844": 3,
+            "847": 4,
+            "853": 2
+          },
+          "checks": [
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "scoped history pruning batches expired revisions and preserves authorized replay",
+            "history pruning rolls back incomplete deletes, audit or receipt writes",
+            "scoped history hold protects destructive writes and survives restart"
+          ]
+        }
+      ]
+    },
     "83d34640521be189e9a0b2d0365496343179a7b4112ffdd22ec317efc689b6d6": {
       "reviews": [
         {
@@ -4268,6 +4636,35 @@
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
+    "a642ebcab354eb8621a11555a1997888fe3b9e09febd6d9d68c8e93fc402c8ab": {
+      "reviews": [
+        {
+          "owners": [
+            50,
+            70,
+            71,
+            84,
+            131,
+            132,
+            152
+          ],
+          "anchors": {
+            "50": 2,
+            "70": 2,
+            "71": 2,
+            "84": 2,
+            "131": 2,
+            "132": 2,
+            "152": 2
+          },
+          "checks": [
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "withdrawal verifier requires one content-free erasure effect"
+          ]
+        }
+      ]
+    },
     "7d5aba1a13b8dca9fce96ee9a524feef8b6b2d963550594b1526ffcd208ca12c": {
       "reviews": [
         {

@@ -16,7 +16,7 @@ File-mode credentials can select a role with the [standalone configuration](oper
 | --- | --- |
 | `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
 | `write` | All reads plus create, patch, delete and semantic indexing |
-| `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes and expired history pruning |
+| `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes, expired history pruning and reviewed memory erasure |
 | `auditor` | Read one audit event header for the credential's configured workspace and user |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
@@ -49,6 +49,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | `GET /v1/memories/{id}/previous` | Query `user_id` | `200`, `{current_revision,previous}` for a scoped live record |
 | `GET /v1/memories/{id}/history` | Query `user_id` | `200`, `{current_revision,items}` with up to five retained predecessors |
 | `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?,retain_history?,change_reason?,evidence_refs?}` with text, metadata or evidence | `200`, updated Memory record |
+| `POST /v1/memories/{id}/erase` | Header `Idempotency-Key`, body `{user_id,if_revision}` | `204`, empty response |
 | `DELETE /v1/memories/{id}` | Query `user_id` | `204`, empty response |
 
 From schema revision 16, the first successful direct DELETE of a live record commits a [content-free audit event](operations.md#mutation-audit-coverage) together with the tombstone. If the ledger write fails, the record, retained history and semantic projection remain intact. An authorized repeat against a tombstone returns `204` without appending an event.
@@ -63,9 +64,9 @@ On schema 21 or later with [point-in-time reads enabled](operations.md#enable-po
 
 Tracked history starts with a create, edit or consolidation performed while the feature is enabled. Earlier data still follows the ordinary history contract. The database assigns an effective write time while applying each committed state change. Boundaries for a record never move backwards. Each retained revision covers its start instant up to, but excluding, the next boundary. A later state wins when writes share a millisecond. Until a write commits, a concurrent reader can still see the previous revision even if the effective write time has passed. A failed or rolled-back write establishes no boundary.
 
-A retained snapshot needs both a tracked start and an edit that records its end while retaining it. By default the retention flags and five-predecessor storage bound apply. With an [operator history window](operations.md#configure-a-history-read-window), expired snapshots are unavailable even for an `as_of` before the expiry. Disabled writes, pruned snapshots and requests before the first tracked write can leave uncovered intervals. A successful evidence withdrawal starts fresh coverage for every touched survivor, and deletion via any path clears historical text. A new read of a touched survivor can start at the withdrawal's effective instant while tracking is enabled.
+A retained snapshot needs both a tracked start and an edit that records its end while retaining it. By default the retention flags and five-predecessor storage bound apply. With an [operator history window](operations.md#configure-a-history-read-window), expired snapshots are unavailable even for an `as_of` before the expiry. Disabled writes, pruned snapshots and requests before the first tracked write can leave uncovered intervals. A successful evidence withdrawal starts fresh coverage for every touched survivor. Deletion and [reviewed erasure](#erase-a-reviewed-memory) clear historical text. A new read of a touched survivor can start at the withdrawal's effective instant while tracking is enabled.
 
-Invalid timestamps or supplied `as_of` on a disabled service return `400 validation_error`. Future or uncovered times, instants before the new withdrawal boundary of a touched record, deleted records and unknown or out-of-scope IDs return `404 not_found`. List, search, previous and history routes keep their existing query parameters. The bundled demo accepts live reads only.
+Invalid timestamps or supplied `as_of` on a disabled service return `400 validation_error`. Future or uncovered times, instants before the new withdrawal boundary of a touched record, deleted or erased records and unknown or out-of-scope IDs return `404 not_found`. List, search, previous and history routes keep their existing query parameters. The bundled demo accepts live reads only.
 
 ## Read one audit event header
 
@@ -337,7 +338,7 @@ On schema revision 23 or later, send `POST /v1/memories/history/hold` with an ad
 
 A new key sets the desired state in transaction order. Success returns `200` and `{"held":true}` or `{"held":false}`. The first accepted request fixes the receipt for that key, including when the requested state was already in effect. If the response is lost, resend the original body and key. This returns the original receipt even after a later change. Sending the opposite state with that key returns `409 idempotency_conflict`. Use a new key for a new instruction. The response describes the accepted operation.
 
-An active hold protects the live records and retained history for the workspace and user. New direct deletes, consolidation approvals, retention applies, evidence withdrawal applies and expired history pruning requests return `409 history_hold` when they would otherwise succeed. Already committed approvals can replay and a repeated delete of an existing tombstone still returns `204`. Consolidation rejection remains available. A successful edit during the hold preserves its predecessor and skips legacy trimming. Normal read deadlines and history response limits still apply. Release re-enables the ordinary write rules, and a later write can trim or delete retained snapshots under the configured policy.
+An active hold protects the live records and retained history for the workspace and user. New direct deletes, consolidation approvals, retention applies, evidence withdrawal applies, expired history pruning and reviewed erasure requests return `409 history_hold` when they would otherwise succeed. Already committed approvals can replay and a repeated delete of an existing tombstone still returns `204`. Consolidation rejection remains available. A successful edit during the hold preserves its predecessor and skips legacy trimming. Normal read deadlines and history response limits still apply. Release re-enables the ordinary write rules, and a later write can trim or delete retained snapshots under the configured policy.
 
 See the [operator hold procedure](operations.md#set-or-release-a-scoped-history-hold) for upgrade sequencing, audit coverage and restore.
 
@@ -348,6 +349,16 @@ On schema revision 24 or later, send `POST /v1/memories/history/prune` with an a
 Each new key selects up to 100 retained revisions whose recorded deadline has passed at the start of the batch's database statement, including a deadline equal to that instant. Selection orders by deadline, memory ID and revision ID. Predecessors with a future or unset deadline stay available under their existing policy. The operation leaves the live record and its revision unchanged. Pending withdrawal approval can become stale when affected snapshots are pruned. Refresh the preview after a conflict.
 
 A successful response is `200` with `{"pruned_count":0}` through `{"pruned_count":100}`. One receipt records the original count for the key in this operation, workspace and user. A nonempty batch also commits one content-free audit event. Reuse the key and scope after an uncertain outcome, including if a hold started since the original request. A new key during an active hold returns `409 history_hold` and can be used after release. See the [operator pruning procedure](operations.md#prune-expired-retained-revisions) for batching and restore.
+
+## Erase a reviewed memory
+
+On schema revision 25 or later, call `POST /v1/memories/{id}/erase` with an admin bearer, an explicit `Idempotency-Key` and body `{"user_id":"example-user","if_revision":"755afbd0-56d9-4524-894d-9947e685f47d"}`. Use the revision from the reviewed live record. The trusted host supplies the authorized user ID. The bearer supplies workspace and principal.
+
+A committed erase returns `204` with an empty body. The transaction removes the target record's live content, retained predecessors, source and evidence references, lexical search projection and embedding. It keeps the content-free tombstone, a replay receipt and one `memory.erased` audit event identifying the target and former live revision. Profile refresh derives its result from the remaining live records.
+
+A new request for a missing, deleted, erased or out-of-scope record returns `404 not_found`. A stale live guard returns `409 revision_conflict`. A matching live record under hold returns `409 history_hold`. Failed requests leave the record and its history intact and store no receipt. After erasure, live, previous and history reads return `404 not_found`. Where point-in-time reads are enabled, a valid `as_of` request returns the same `404` for every requested instant. List and search omit the record, and replaying the original create receipt leaves it erased.
+
+After a lost response, repeat the original key, target, guard and scope with an authorized admin bearer. Matching UUIDs compare case-insensitively. An exact replay returns `204` even after a hold starts or credentials rotate, and keeps the original audit attribution. Reusing the key in the same scope for a different ID or revision returns `409 idempotency_conflict`. Keys for erasure are independent of other operations. [Operator erasure procedure](operations.md#erase-one-reviewed-record-from-active-storage)
 
 ## Refresh a derived profile
 

@@ -30,7 +30,7 @@ _SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
 _AUDIT_SEQUENCE = re.compile(r"[1-9][0-9]{0,18}")
 _AUDIT_FORMAT_2_OPERATIONS = frozenset((
-    "memory.created", "memory.patched", "memory.deleted", "memory.indexed",
+    "memory.created", "memory.patched", "memory.deleted", "memory.erased", "memory.indexed",
     "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released", "history.pruned",
 ))
 _MAX_RETAINED_IMPACT = 2_147_483_647
@@ -731,6 +731,12 @@ def update(user_id: str, id: str, patch: object) -> RequestSpec[Memory]:
         _require(body.get("retain_history") is True)
         body["change_reason"] = _text(data["change_reason"], 512)
     return RequestSpec("PATCH", _get_path(user_id, _uuid(id)), 200, _memory, body=body)
+
+
+def erase_memory(user_id: str, id: str, if_revision: str, key: str) -> RequestSpec[None]:
+    _require(isinstance(key, str) and bool(_KEY.fullmatch(key)))
+    return RequestSpec("POST", f"{_ROOT}/{_uuid(id)}/erase", 204, lambda _: None,
+                       body={"user_id": _text(user_id, 256, user=True), "if_revision": _uuid(if_revision)}, key=key)
 
 
 def delete(user_id: str, id: str) -> RequestSpec[None]:

@@ -73,6 +73,18 @@ test("withdrawal verifier accepts content-free hold transitions and expanded his
   }
 });
 
+test("withdrawal verifier requires one content-free erasure effect", (t) => {
+  const mutation = { format_version: 2, operation: "memory.erased", approval_digest: null,
+    effects: [[firstId, before]] };
+  const erase = makeEvent(2, first.event_hash, mutation);
+  assert.equal(run(t, checkpoint(erase), [first, erase]).status, 0);
+  for (const invalid of [{ format_version: 1 }, { approval_digest: zero }, { effects: [] },
+    { effects: [[firstId, before, "synthetic content"]] }, { effects: [[firstId, before], [secondId, after]] }]) {
+    const event = makeEvent(1, zero, { ...mutation, ...invalid });
+    rejected(run(t, checkpoint(event), [event]));
+  }
+});
+
 test("withdrawal verifier checks ordered unique predecessor pairs in history prune events", (t) => {
   const mutation = { format_version: 2, operation: "history.pruned", approval_digest: null,
     effects: [[firstId, before], [firstId, after], [secondId, before]] };

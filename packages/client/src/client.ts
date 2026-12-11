@@ -2,7 +2,7 @@ import {
   schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryHistoryPruneClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type Memory, type MemoryEraseClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -56,7 +56,7 @@ function createIdempotencyKey(): string {
   }
 }
 
-export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryHistoryPruneClient, "getAuditEventHeader" | "setHistoryHold" | "pruneHistory"> {
+export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryEraseClient, "getAuditEventHeader" | "setHistoryHold" | "pruneHistory" | "eraseMemory"> {
   return {
     async getAuditEventHeader(input, options) {
       fields(input, ["userId", "sequence"]);
@@ -69,6 +69,13 @@ export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryHi
           formatVersion: item.format_version, operation: item.operation, occurredAt: item.occurred_at,
           principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
       } }, options);
+    },
+    async eraseMemory(input, options) {
+      fields(input, ["userId", "id", "ifRevision", "idempotencyKey"]);
+      const { id } = validate(schemas.IdPath, { id: input.id });
+      const body = validate(schemas.MemoryEraseInput, { user_id: input.userId, if_revision: input.ifRevision });
+      const key = validate(schemas.IdempotencyKey, input.idempotencyKey);
+      return send("eraseMemory", { id, key, body, decode: () => undefined }, options);
     },
     async pruneHistory(input, options) {
       fields(input, ["userId", "idempotencyKey"]);

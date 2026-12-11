@@ -216,6 +216,11 @@ class AsyncMemoryClient:
     async def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return await self._request(wire.update, user_id, id, patch, timeout=timeout)
 
+    async def erase_memory(
+        self, *, user_id: str, id: str, if_revision: str, idempotency_key: str, timeout: float | None = None,
+    ) -> None:
+        await self._request(wire.erase_memory, user_id, id, if_revision, idempotency_key, timeout=timeout)
+
     async def delete(self, *, user_id: str, id: str, timeout: float | None = None) -> None:
         return await self._request(wire.delete, user_id, id, timeout=timeout)
 
@@ -384,6 +389,12 @@ class MemoryClient:
 
     def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return self._run(self._async.update, user_id=user_id, id=id, patch=patch, timeout=timeout)
+
+    def erase_memory(
+        self, *, user_id: str, id: str, if_revision: str, idempotency_key: str, timeout: float | None = None,
+    ) -> None:
+        self._run(self._async.erase_memory, user_id=user_id, id=id, if_revision=if_revision,
+                  idempotency_key=idempotency_key, timeout=timeout)
 
     def delete(self, *, user_id: str, id: str, timeout: float | None = None) -> None:
         return self._run(self._async.delete, user_id=user_id, id=id, timeout=timeout)
