@@ -11,7 +11,7 @@ import pg from "pg";
 import { createMemoryClient } from "@lucidllm/memory";
 import { createHostMemoryClient } from "@lucidllm/memory/browser";
 import { schemas } from "@lucidllm/memory-contracts";
-import { createCredentialRegistry, createMemoryApp } from "@lucidllm/memory-server";
+import { createCredentialRegistry, createMemoryApp, migrate } from "@lucidllm/memory-server";
 import { verifyChain, verifyReceipt } from "../../scripts/withdrawal-audit.mjs";
 import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
@@ -33,6 +33,11 @@ const report = (step) => console.log(`Phase 1A verified: ${step}.`);
 const reportSource = (step) => console.log(`E01 verified: ${step}.`);
 const reportRevision = (step) => console.log(`E02 verified: ${step}.`);
 const reportHistory = (step) => console.log(`E03 verified: ${step}.`);
+
+const noRetainedRevisions = `NOT EXISTS (
+  SELECT 1 FROM lucid_memory.memory_revisions AS retained
+  WHERE retained.workspace_id = memories.workspace_id AND retained.user_id = memories.user_id AND retained.memory_id = memories.id
+)`;
 
 const revisionsOf = (base, key, user, id) => request(
   base, `${endpoint}/${id}/history?${new URLSearchParams({ user_id: user })}`, { key },
@@ -637,8 +642,7 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   assert.deepEqual((await client.search({ userId, query: "expiry", sourceRef })).items.map(({ id }) => id), [untouched.id]);
   const { rows: [purged] } = await database.query(`
     SELECT count(*)::int AS count, bool_and(deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND source_ref IS NULL
-      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AND previous_text IS NULL AND older_versions IS NULL
-      AND previous_change_reason IS NULL AND previous_consolidated_id IS NULL AND previous_consolidated_revision IS NULL
+      AND evidence_refs IS NULL AND ${noRetainedRevisions}
       AND embedding_revision IS NULL AND embedding_identity IS NULL AND embedding IS NULL) AS content_free
     FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND id=ANY($3::uuid[])
   `, [workspace, userId, receipt.deletedIds]);
@@ -972,7 +976,7 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
       CREATE FUNCTION lucid_memory.suppress_fixture_approval() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         IF NEW.user_id = 'fixture-consolidation-decision' AND OLD.deleted_at IS NULL AND (
-          ('${phase}' = 'survivor' AND NEW.previous_consolidated_id IS NOT NULL) OR
+          ('${phase}' = 'survivor' AND NEW.id = '${keep.id}' AND NEW.edit_revision <> OLD.edit_revision) OR
           ('${phase}' = 'duplicate' AND NEW.deleted_at IS NOT NULL)
         ) THEN
           RETURN NULL;
@@ -1034,8 +1038,9 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   }, ...beforeHistory.items]);
   assert.equal(Object.hasOwn((await client.previous({ userId, id: keep.id })).previous, "consolidatedFrom"), false);
   await assert.rejects(database.query(
-    "UPDATE lucid_memory.memories SET previous_consolidated_revision=NULL WHERE workspace_id=$1 AND user_id=$2 AND id=$3",
-    [workspace, userId, keep.id]), { code: "23514", constraint: "memory_previous_consolidation_complete" });
+    `UPDATE lucid_memory.memory_revisions SET consolidated_from_revision=NULL
+     WHERE workspace_id=$1 AND user_id=$2 AND memory_id=$3 AND consolidated_from_id IS NOT NULL`,
+    [workspace, userId, keep.id]), { code: "23514", constraint: "memory_revision_consolidation_complete" });
   assert.deepEqual(await client.history({ userId, id: keep.id }), history);
   const corrected = await client.update({ userId, id: keep.id, patch: {
     ifRevision: after.revision, retainHistory: true, text: "Synthetic correction",
@@ -1069,8 +1074,7 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   await client.delete({ userId, id: survivingId });
   const { rows: [purged] } = await database.query(`
     SELECT count(*)::int AS count, bool_and(text IS NULL AND metadata IS NULL AND source_ref IS NULL
-      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AND previous_text IS NULL AND older_versions IS NULL
-      AND previous_consolidated_id IS NULL AND previous_consolidated_revision IS NULL) AS content_free
+      AND evidence_refs IS NULL AND ${noRetainedRevisions}) AS content_free
     FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND id IN ($3, $4, $5, $6)
   `, [workspace, userId, keep.id, remove.id, survivingId, vanishedId]);
   assert.deepEqual(purged, { count: 4, content_free: true });
@@ -1221,7 +1225,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1335,13 +1339,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     receiptObserver.release(rollbackFailure);
     if (rollbackFailure) throw rollbackFailure;
   }
-  await assert.rejects(database.query(`
-    INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at, previous_revision)
-    VALUES ($1, $2, $3, 'synthetic migration fixture', '{}', now(), now(), $4)
-  `, [workspace, "fixture-migration-predecessor", randomUUID(), randomUUID()]),
-    (failure) => failure.code === "23514" && failure.constraint === "memory_previous_version_complete",
-    "Migration 004 rejects a partial predecessor snapshot");
-  console.log("Migration boundaries verified: the deferred receipt stayed in its owner scope and partial predecessors were rejected.");
+  console.log("Migration boundary verified: the deferred receipt stayed in its owner scope.");
 
   await database.query("CREATE DATABASE fixture_e01_legacy");
   const legacyUrl = new URL(connectionString);
@@ -1411,7 +1409,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1439,7 +1437,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -1474,6 +1472,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["016_delete_audit.sql", "1f300c28f5b8898bc02d70c05b7d2402dae35844705fb0bd2f77524fc606cc58"],
         ["017_index_audit.sql", "cdb551c4a264620338cc49b0bd61f932efe5b1eff3b3fe3223bdb0d5a0a5b55a"],
         ["018_consolidation_audit.sql", "d7cc75a7a6d08d7407ae3cdecfdc9365acda1999145e4f40aabf6c2eb260138a"],
+        ["019_retention_audit.sql", "68235259afbf2d4afc61b2bad4c401fa8746ac835b16ca2867c35208d64982de"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1534,6 +1533,28 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       if (baselineVersion >= 7) {
         await previous.query("UPDATE lucid_memory.memories SET evidence_refs=$2, previous_evidence_refs=$3 WHERE id=$1",
           [fixtures[0].id, currentEvidence, previousEvidence]);
+      }
+      if (baselineVersion === 4) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_text = NULL WHERE id = $1", [fixtures[0].id]),
+          { code: "23514", constraint: "memory_previous_version_complete" });
+      }
+      if (baselineVersion === 5) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1",
+          [fixtures[0].id, JSON.stringify(Array.from({ length: 5 }, () => oldestSnapshot))]),
+        { code: "23514", constraint: "memory_older_versions_bounded" });
+      }
+      if (baselineVersion === 6) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_change_reason = $2 WHERE id = $1",
+          [fixtures[0].id, "é".repeat(257)]), { code: "23514", constraint: "memory_previous_reason_bounded" });
+      }
+      if (baselineVersion === 7) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_evidence_refs = $2 WHERE id = $1",
+          [fixtures[0].id, Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index)]),
+        { code: "23514", constraint: "memory_previous_evidence_refs_bounded" });
+      }
+      if (baselineVersion === 8) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_consolidated_id = $2 WHERE id = $1",
+          [fixtures[0].id, fixtures[1].id]), { code: "23514", constraint: "memory_previous_consolidation_complete" });
       }
       if (baselineVersion >= 9) {
         await previous.query(`
@@ -1682,11 +1703,51 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       const ledgerBefore = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
       await runCommand("status", 1, '"status":"unmigrated"', previousEnv);
       error(await request(previousBase, "/ready"), 503, "unavailable");
+      if (baselineVersion === 19) {
+        const [{ id }] = fixtures;
+        const marker = "synthetic-private-malformed-timestamp";
+        for (const malformed of [{ text: false }, { updated_at: marker }]) {
+          const source = [{ ...oldestSnapshot, ...malformed }];
+          await previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1", [id, JSON.stringify(source)]);
+          await assert.rejects(migrate(previous), (failure) =>
+            failure.message === "Retained revision data must be repaired before migration." &&
+            failure.detail === undefined && !JSON.stringify(failure).includes(marker));
+          const { rows: [witness] } = await previous.query(`
+            SELECT older_versions, to_regclass('lucid_memory.memory_revisions') IS NULL AS absent
+            FROM lucid_memory.memories WHERE id = $1
+          `, [id]);
+          assert.deepEqual(witness, { older_versions: source, absent: true });
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows, ledgerBefore);
+        }
+        await previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1", [id, JSON.stringify([oldestSnapshot])]);
+      }
+      if (baselineVersion === 19) {
+        await previous.query(`
+          CREATE FUNCTION lucid_memory.delay_fixture_cutover() RETURNS event_trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF current_query() LIKE '%CREATE TABLE lucid_memory.memory_revisions%' THEN
+              PERFORM pg_sleep(3.6);
+            END IF;
+          END $$;
+          CREATE EVENT TRIGGER delay_fixture_cutover ON ddl_command_start WHEN TAG IN ('CREATE TABLE')
+          EXECUTE FUNCTION lucid_memory.delay_fixture_cutover();
+        `);
+        try {
+          const bounded = new URL(previousUrl);
+          bounded.searchParams.set("options", "-c statement_timeout=400ms");
+          await runCommand("migrate", 1, "Migration failed", { ...previousEnv, MEMORY_DATABASE_URL: bounded.href });
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows, ledgerBefore);
+          await runCommand("migrate", 0, '"status":"ready"', previousEnv);
+        } finally {
+          await previous.query("DROP EVENT TRIGGER delay_fixture_cutover; DROP FUNCTION lucid_memory.delay_fixture_cutover()");
+        }
+        console.log("Revision 20 migration verified: malformed data and the configured SQL timeout rolled back, then a slow cutover succeeded.");
+      }
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
@@ -1932,15 +1993,9 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         console.log("Mutation audit verified: unguarded edit audited the initial revision of a migrated legacy record.");
       } else if (baselineVersion === 3) {
         const { rows: [snapshot] } = await previous.query(`
-          SELECT count(*) = 2 AND bool_and(previous_revision IS NULL AND previous_text IS NULL
-            AND previous_metadata IS NULL AND previous_updated_at IS NULL) AS empty FROM lucid_memory.memories
+          SELECT count(*) = 2 AND bool_and(${noRetainedRevisions}) AS empty FROM lucid_memory.memories
         `);
         assert.equal(snapshot.empty, true);
-        const { rows: [constraint] } = await previous.query(`
-          SELECT convalidated FROM pg_constraint WHERE conrelid = 'lucid_memory.memories'::regclass
-            AND conname = 'memory_previous_version_complete'
-        `);
-        assert.equal(constraint.convalidated, false);
         error(await historyOf(previousBase, apiKey, owner, fixtures[1].id), 404, "not_found");
         reportHistory("revision-3 upgrade preserved edit tokens and receipts without inventing history");
       } else if (baselineVersion === 6) {
@@ -2525,29 +2580,29 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     text: "reason without history", change_reason: "Rejected correction",
   }), 400, "validation_error");
   await assert.rejects(database.query(
-    "UPDATE lucid_memory.memories SET previous_change_reason = $2 WHERE id = $1", [extendedId, "é".repeat(257)],
-  ), (failure) => failure.code === "23514" && failure.constraint === "memory_previous_reason_bounded",
-  "Migration 006 rejects an over-cap reason");
-  for (const [column, constraint] of [
-    ["evidence_refs", "memory_evidence_refs_bounded"], ["previous_evidence_refs", "memory_previous_evidence_refs_bounded"],
-  ]) {
-    await assert.rejects(database.query(`UPDATE lucid_memory.memories SET ${column} = $2 WHERE id = $1`,
-      [extendedId, Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index)]),
-    (failure) => failure.code === "23514" && failure.constraint === constraint);
-  }
+    "UPDATE lucid_memory.memory_revisions SET change_reason = $2 WHERE memory_id = $1", [extendedId, "é".repeat(257)],
+  ), { code: "23514", constraint: "memory_revision_reason_bounded" });
+  const tooManyRefs = Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index);
+  await assert.rejects(database.query("UPDATE lucid_memory.memories SET evidence_refs = $2 WHERE id = $1",
+    [extendedId, tooManyRefs]), { code: "23514", constraint: "memory_evidence_refs_bounded" });
+  await assert.rejects(database.query("UPDATE lucid_memory.memory_revisions SET evidence_refs = $2 WHERE memory_id = $1",
+    [extendedId, tooManyRefs]), { code: "23514", constraint: "memory_revision_evidence_refs_bounded" });
   assert.deepEqual(await inspectExtended(), expectedExtended);
   assert.deepEqual((await revisionClient.get(extendedScope)).evidenceRefs, raceEvidence[winnerIndex]);
   assert.deepEqual((await revisionClient.search({ userId: extendedOwner, query: expectedExtended.items[0].text })).items, []);
   await assert.rejects(revisionClient.history({ ...extendedScope, userId: otherUser }), { status: 404, code: "not_found" });
   error(await revisionsOf(scoped, workspaceBKey, extendedOwner, extendedId), 404, "not_found");
-  await assert.rejects(database.query(
-    "UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1",
-    [extendedId, JSON.stringify(Array.from({ length: 5 }, () => snapshotOf({
-      revision: randomUUID(), text: "over-cap fixture snapshot", metadata: {}, updated_at: fixed,
-    })))],
-  ), (failure) => failure.code === "23514" && failure.constraint === "memory_older_versions_bounded",
-  "Migration 005 rejects five older versions when the immediate predecessor is already retained.");
-  assert.deepEqual(await inspectExtended(), expectedExtended);
+  const { rows: [storage] } = await database.query(`
+    SELECT array_agg(revision ORDER BY position DESC) AS revisions
+    FROM lucid_memory.memory_revisions WHERE workspace_id=$1 AND user_id=$2 AND memory_id=$3
+  `, [workspace, extendedOwner, extendedId]);
+  assert.deepEqual(storage.revisions, expectedExtended.items.map(({ revision }) => revision));
+  const { rows: [legacyStorage] } = await database.query(`
+    SELECT count(*)::int AS columns FROM information_schema.columns
+    WHERE table_schema='lucid_memory' AND table_name='memories' AND
+      (left(column_name, 9) = 'previous_' OR column_name = 'older_versions')
+  `);
+  assert.equal(legacyStorage.columns, 0);
   console.log("Revision history verified: five predecessors in commit order with tied timestamps, one concurrent winner, and scoped reads.");
 
   const pagingUser = "fixture-pages";
@@ -3023,10 +3078,45 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
 
   reportHistory("opted-in edits kept one scoped predecessor and stale and failed writes left it unchanged");
 
+  await database.query(`
+    CREATE FUNCTION lucid_memory.fixture_suppress_retained_write() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RETURN NULL; END $$;
+    CREATE TRIGGER fixture_suppress_retained_insert BEFORE INSERT ON lucid_memory.memory_revisions
+      FOR EACH ROW WHEN (NEW.memory_id = '${historyId}') EXECUTE FUNCTION lucid_memory.fixture_suppress_retained_write();
+    CREATE TRIGGER fixture_suppress_prune BEFORE DELETE ON lucid_memory.memory_revisions
+      FOR EACH ROW WHEN (OLD.memory_id = '${historyId}') EXECUTE FUNCTION lucid_memory.fixture_suppress_retained_write();
+  `);
+  try {
+    const before = status(await revisionsOf(service, apiKey, historyOwner, historyId), 200, "RevisionHistoryResult");
+    const auditRows = () => database.query(`
+      SELECT sequence, event_hash FROM lucid_memory.withdrawal_audit_events
+      WHERE workspace_id=$1 AND user_id=$2 ORDER BY sequence
+    `, [workspace, historyOwner]).then(({ rows }) => rows);
+    const audit = await auditRows();
+    const assertUnchanged = async () => {
+      assert.deepEqual(status(await byId(service, apiKey, historyOwner, historyId), 200, "Memory"), retried);
+      assert.deepEqual(status(await revisionsOf(service, apiKey, historyOwner, historyId), 200, "RevisionHistoryResult"), before);
+      assert.deepEqual(await auditRows(), audit);
+    };
+    error(await byId(service, apiKey, historyOwner, historyId, "PATCH", {
+      text: "synthetic suppressed snapshot", if_revision: retried.revision, retain_history: true,
+    }), 500, "internal_error");
+    await assertUnchanged();
+    error(await byId(service, apiKey, historyOwner, historyId, "PATCH", { text: "synthetic suppressed prune" }), 500, "internal_error");
+    error(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 500, "internal_error");
+    await assertUnchanged();
+  } finally {
+    await database.query(`
+      DROP TRIGGER fixture_suppress_retained_insert ON lucid_memory.memory_revisions;
+      DROP TRIGGER fixture_suppress_prune ON lucid_memory.memory_revisions;
+      DROP FUNCTION lucid_memory.fixture_suppress_retained_write();
+    `);
+  }
+
   status(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 204);
   status(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 204);
   const { rows: [scrubbed] } = await database.query(`
-    SELECT previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL AND previous_updated_at IS NULL AS clean
+    SELECT ${noRetainedRevisions} AS clean
     FROM lucid_memory.memories WHERE id = $1
   `, [historyId]);
   assert.equal(scrubbed.clean, true);
@@ -3066,9 +3156,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await restartedRevisionClient.delete(extendedScope);
   await assert.rejects(inspectExtended(restartedRevisionClient), { status: 404, code: "not_found" });
   const { rows: [extendedTombstone] } = await database.query(`
-    SELECT older_versions IS NULL AND previous_revision IS NULL AND previous_text IS NULL
-      AND previous_metadata IS NULL AND previous_updated_at IS NULL AND previous_change_reason IS NULL
-      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AS clean
+    SELECT deleted_at IS NOT NULL AND evidence_refs IS NULL AND ${noRetainedRevisions} AS clean
     FROM lucid_memory.memories WHERE id=$1
   `, [extendedId]);
   assert.equal(extendedTombstone.clean, true);
@@ -3224,6 +3312,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT USAGE ON SCHEMA lucid_memory TO phase1a_runtime_grants;
     GRANT SELECT ON lucid_memory.schema_migrations TO phase1a_runtime_grants;
     GRANT SELECT, INSERT, UPDATE ON lucid_memory.memories TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON lucid_memory.memory_revisions TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.add_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
@@ -3248,6 +3337,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.memories', 'SELECT') AND
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'SELECT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'INSERT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'DELETE') AND
              has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
              has_table_privilege('lucid_memory.add_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
@@ -3307,6 +3400,11 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(await restartedClient.decideConsolidation(decisionReplay.rejected), decisionReplay.rejectedReceipt);
   await decisionReplay.assertAuditReplay();
   console.log("Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.");
+  await database.query("REVOKE DELETE ON lucid_memory.memory_revisions FROM phase1a_runtime_grants");
+  await readinessStatus(503, "background validation to detect revoked retained revision deletion grant");
+  await database.query("GRANT DELETE ON lucid_memory.memory_revisions TO phase1a_runtime_grants");
+  await readinessStatus(200, "the restricted service to revalidate after restoring retained revision grants");
+
   await database.query("REVOKE INSERT ON lucid_memory.consolidation_decisions FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await database.query("GRANT INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants");

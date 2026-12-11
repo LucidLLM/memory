@@ -148,8 +148,10 @@ Then("its stored tombstone contains no memory content", async function () {
   const { rows: [row], rowCount } = await shared.database.query(`
     SELECT
       m.deleted_at IS NOT NULL AND m.text IS NULL AND m.metadata IS NULL AND m.source_ref IS NULL
-        AND m.search_vector IS NULL AND m.edit_revision IS NULL AND m.previous_revision IS NULL
-        AND m.previous_text IS NULL AND m.previous_metadata IS NULL AND m.previous_updated_at IS NULL AS scrubbed,
+        AND m.search_vector IS NULL AND m.edit_revision IS NULL AND NOT EXISTS (
+          SELECT 1 FROM lucid_memory.memory_revisions AS retained
+          WHERE retained.workspace_id=m.workspace_id AND retained.user_id=m.user_id AND retained.memory_id=m.id
+        ) AS scrubbed,
       EXISTS (SELECT 1 FROM lucid_memory.add_receipts r WHERE
         r.workspace_id=m.workspace_id AND r.user_id=m.user_id AND r.memory_id=m.id
         AND r.idempotency_key=$4 AND r.created_at=$5) AS linked

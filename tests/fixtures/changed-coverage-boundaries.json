@@ -69,7 +69,7 @@
     "sha256": "e21b1ddb684f309a90db701655986b4da02bf23a97f3944afefe55f3a2acd985",
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Schema-7 evidence, history and create receipts survive migration. Approval and rejection use content-free durable receipts. The survivor lineage persists and follows ordinary history retention and deletion.",
-    "fault": "Reject the approval receipt insertion after both writes and observe rollback. Try clearing only half of stored lineage in PostgreSQL and verify the check preserves the original scoped history."
+    "fault": "Reject the approval receipt insertion after both writes and observe rollback. Try writing an incomplete retained lineage in schema 8 and observe the PostgreSQL constraint reject it."
   },
   "packages/server/migrations/009_semantic_index.sql": {
     "sha256": "cca1d5c5cf8ea87dc59130a4a5c78f15100cd3aa0ab948d826e77d3da8b7f8f7",
@@ -136,5 +136,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Upgrade populated schema 18 and replay the original retention batch without appending or rewriting ledger rows. A newly approved batch commits one principal-attributed event with every reviewed revision in canonical ID order.",
     "fault": "Reject malformed retention effects in PostgreSQL. Suppress the receipt or audit insert and verify rollback of the batch, every memory and the event."
+  },
+  "packages/server/migrations/020_normalized_revisions.sql": {
+    "sha256": "eae9e2f478e22c0864d0c2c89ceb78f904c3d9ad3cd5b0c26231518d75d2198b",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Populated schema-11 and schema-19 ledgers retain ordered scoped history and receipts after the normalized cutover. The live table no longer stores history, and every mutation that purges retained rows does so atomically.",
+    "fault": "Fail the cutover with malformed old snapshots or an operator SQL timeout, verify rollback and retry. Suppress a retained-row delete and verify rollback of an ordinary edit or tombstone and its audit."
   }
 }

@@ -8,6 +8,7 @@ const migrationFiles = [
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
   "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
   "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql",
+  "020_normalized_revisions.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -94,6 +95,10 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.memories', 'SELECT') AND
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'SELECT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'INSERT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'DELETE') AND
              has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
              has_table_privilege('lucid_memory.add_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
@@ -108,10 +113,11 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
     `);
     if (!capability[0]?.usable) return "unavailable";
     await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,
-                             previous_revision, previous_text, previous_metadata, previous_updated_at, older_versions, previous_change_reason,
-                             evidence_refs, previous_evidence_refs, previous_consolidated_id, previous_consolidated_revision,
-                             embedding_revision, embedding_identity, embedding
+                             evidence_refs, embedding_revision, embedding_identity, embedding
                       FROM lucid_memory.memories LIMIT 0`);
+    await pool.query(`SELECT workspace_id, user_id, memory_id, position, revision, text, metadata, updated_at,
+                             evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision
+                      FROM lucid_memory.memory_revisions LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at
                       FROM lucid_memory.add_receipts LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision,

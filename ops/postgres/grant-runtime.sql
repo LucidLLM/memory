@@ -6,6 +6,9 @@ GRANT SELECT, INSERT, UPDATE ON lucid_memory.memories TO memory_runtime;
 GRANT SELECT, INSERT ON lucid_memory.add_receipts TO memory_runtime;
 DO $grant$
 BEGIN
+  IF to_regclass('lucid_memory.memory_revisions') IS NOT NULL THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON lucid_memory.memory_revisions TO memory_runtime;
+  END IF;
   IF to_regclass('lucid_memory.consolidation_decisions') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO memory_runtime;
   END IF;

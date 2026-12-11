@@ -10,10 +10,11 @@ function log(event: object): void {
   process.stdout.write(JSON.stringify(event) + "\n");
 }
 
-function pool(connectionString: string) {
+function pool(connectionString: string, mode: "runtime" | "migration" = "runtime") {
   const database = new pg.Pool({
     connectionString, connectionTimeoutMillis: 1_500, idleTimeoutMillis: 10_000,
-    statement_timeout: 3_000, query_timeout: 3_500, lock_timeout: 2_500, max: 8,
+    lock_timeout: 2_500, max: 8,
+    ...(mode === "runtime" ? { statement_timeout: 3_000, query_timeout: 3_500 } : {}),
   });
   database.on("error", () => log({ event: "database_connection_lost" }));
   return database;
@@ -122,7 +123,7 @@ export async function main(command: string | undefined) {
   if (command === "start") {
     await serve();
   } else if (command === "migrate" || command === "status") {
-    const database = pool(databaseUrl(process.env));
+    const database = pool(databaseUrl(process.env), command === "migrate" ? "migration" : "runtime");
     try {
       if (command === "migrate") {
         try {

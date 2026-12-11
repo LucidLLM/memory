@@ -30,7 +30,7 @@ const requestSample = new AsyncLocalStorage();
 
 function isReadinessProbe(text) {
   // Readiness uses engine, ledger, privilege, and shape probes.
-  return /SELECT to_regclass\('lucid_memory\.schema_migrations'\)|FROM lucid_memory\.schema_migrations ORDER BY version|has_schema_privilege\('lucid_memory', 'USAGE'\)|FROM lucid_memory\.(?:memories|add_receipts|consolidation_decisions|retention_batches|evidence_withdrawals|withdrawal_audit_events) LIMIT 0/i.test(text);
+  return /SELECT to_regclass\('lucid_memory\.schema_migrations'\)|FROM lucid_memory\.schema_migrations ORDER BY version|has_schema_privilege\('lucid_memory', 'USAGE'\)|FROM lucid_memory\.(?:memories|memory_revisions|add_receipts|consolidation_decisions|retention_batches|evidence_withdrawals|withdrawal_audit_events) LIMIT 0/i.test(text);
 }
 
 class MeasuredPool extends pg.Pool {

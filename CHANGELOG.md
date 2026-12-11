@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 20 stores retained revisions in scoped rows and preserves existing HTTP history behavior and receipts. Stop the service and take a compatible backup before upgrading. [Upgrade and rollback](docs/operations.md#upgrade-and-rollback)
+
 - A subject-bound `auditor` credential can read one ledger event header without access to memory operations. The trusted TypeScript client and both Python clients expose this scoped read. [Audit event header](docs/api.md#read-one-audit-event-header)
 - PostgreSQL schema revision 19 commits one content-free audit event with the first successful scoped retention batch. The event records the authenticated principal and all reviewed revisions. Earlier batch receipts and authorized replays carry forward without appending events. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
 - PostgreSQL schema revision 18 commits one content-free audit event with the first approval or rejection of a reviewed consolidation. The event records the authenticated principal and the two revision effects. Earlier receipts and authorized replays carry forward without appending events. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)

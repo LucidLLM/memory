@@ -171,7 +171,7 @@ export async function prepareGuardedDelete({ database, workspace, base, key, own
         locked = true;
         launch(first);
         const deleteQuery = "WITH locked_memory AS MATERIALIZED (%";
-        const firstQuery = first === "edit" ? "UPDATE lucid_memory.memories SET%" : deleteQuery;
+        const firstQuery = first === "edit" ? "WITH updated AS (%UPDATE lucid_memory.memories SET%" : deleteQuery;
         const firstPid = await waitForBlockedWrite(control, pid, ["advisory"], firstQuery,
           "the first write holding the row while waiting on the advisory barrier");
         launch(second);
@@ -226,8 +226,11 @@ export async function prepareGuardedDelete({ database, workspace, base, key, own
         SELECT id, deleted_at, created_at = $3::timestamptz AS original_time,
           deleted_at = updated_at AS same_timestamp, deleted_at >= $4::timestamptz AS follows_write,
           text IS NULL AND metadata IS NULL AND search_vector IS NULL AND source_ref IS NULL AND
-          edit_revision IS NULL AND previous_revision IS NULL AND previous_text IS NULL AND
-          previous_metadata IS NULL AND previous_updated_at IS NULL AS scrubbed
+          edit_revision IS NULL AND NOT EXISTS (
+            SELECT 1 FROM lucid_memory.memory_revisions AS retained
+            WHERE retained.workspace_id = memories.workspace_id AND retained.user_id = memories.user_id
+              AND retained.memory_id = memories.id
+          ) AS scrubbed
         FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2
       `, [...scope, receipt.created_at, lastLive.updated_at]);
       assert.ok(rows.length === 1 && rows[0].id === receipt.id && rows[0].deleted_at &&

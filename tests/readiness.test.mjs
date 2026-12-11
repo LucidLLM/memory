@@ -273,7 +273,8 @@ test("legacy HTTP hosts probe PostgreSQL before every ready check and scoped ope
   const list = () => request(base, `${endpoint}?user_id=${user}&limit=2`, { key });
 
   status(await request(base, "/ready"), 200, "Status");
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 10);
+  assert.equal(calls.filter(({ sql }) => sql.endsWith("FROM lucid_memory.memory_revisions LIMIT 0")).length, 1);
   assert.ok(calls.every(({ params }) => params === undefined));
   const probe = calls.splice(0);
 
