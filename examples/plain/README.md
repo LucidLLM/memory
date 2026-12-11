@@ -151,7 +151,23 @@ A deterministic fixture extractor produces one proposal in the example process. 
 
 Run `node examples/plain/dist/reviewed-extraction.js --withdraw-before-approval` for the stale proposal case. In this mode, `APPROVE` first confirms withdrawal of the displayed source, which has an empty reviewed record set in the new scope. The example then tries to save the proposal created before the withdrawal. It expects `409 evidence_revoked`, checks that the scoped list is empty and prints a `blocked` result. [Reviewed withdrawal and future writes](../../docs/api.md#preview-and-apply-an-evidence-withdrawal)
 
-The proposal lives in the example process until exit. The Memory service records the authenticated principal and created revision in its content-free audit event. The model and prompt provenance stays in memory metadata, and the source ID stays in the revision evidence. Use a disposable service because the walkthrough can commit an audit event, a scoped revocation or a synthetic memory. Dispose of the fixture after verification. [Mutation audit coverage](../../docs/operations.md#mutation-audit-coverage)
+The Memory service records the authenticated principal and created revision in its content-free audit event. The model and prompt provenance stays in memory metadata, and the source ID stays in the revision evidence. Use a disposable service because the walkthrough can commit an audit event, a scoped revocation or a synthetic memory. Dispose of the fixture after verification. [Mutation audit coverage](../../docs/operations.md#mutation-audit-coverage)
+
+### Resume a saved proposal in a new process
+
+On Linux, run the two commands against the same disposable service and database. Keep the exact `MEMORY_BASE_URL`, `MEMORY_API_KEY` and bearer-to-workspace assignment for the life of the proposal. Set `MEMORY_EXTRACTION_SCOPE_KEY` in the private example environment to a separate random 32-byte value encoded as 64 lowercase hex characters. Preserve the key across processes and keep it out of the checkpoint directory.
+
+```sh
+checkpoint_dir=$(mktemp -d)
+node examples/plain/dist/reviewed-extraction.js --prepare "$checkpoint_dir/proposal.json"
+node examples/plain/dist/reviewed-extraction.js --resume "$checkpoint_dir/proposal.json"
+```
+
+Prepare writes a new owner-only file without overwriting a prior proposal or contacting the service. Use a private directory you control on a local filesystem. The file contains the synthetic source, proposed fact and provenance as readable JSON. Its integrity seal binds those fields and the proposal identity to the configured URL and bearer. The service credentials and seal key stay in the environment. This binding checks the exact configuration supplied by the host. Keep the same service, database and workspace mapping, since the example cannot detect a replacement behind the same configuration.
+
+Resume validates the file before displaying the saved proposal and asking for `APPROVE`. Press Enter or close stdin to leave it for another review without issuing a service request. Approval sends the saved payload and its original idempotency key. If the response is lost, run the same resume command and approve the displayed proposal again. The service returns the original receipt after a committed save, even if the memory has since been withdrawn or deleted. A `saved` result identifies the original create and its timestamp. If the evidence was withdrawn before a first save, resume prints `blocked` with `evidence_revoked`. Unrelated service errors keep their normal error code and request ID.
+
+The credential binding intentionally rejects changes to the URL, bearer or seal key. The file is a synthetic proposal for process restarts, with approval requested each time. When finished, delete the checkpoint file and its temporary directory and dispose of the fixture service state.
 
 ## Inspect an opt-in revision history
 

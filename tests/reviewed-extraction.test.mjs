@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,6 +17,7 @@ const requestId = "aace788a-23ec-41ba-a684-dee69bb71ca9";
 const date = "2026-01-02T03:04:05.000Z";
 const memory = "/v1/memories";
 const apiKey = "synthetic-extraction-key";
+const sealKey = "f9".repeat(32);
 const reviewToken = "a".repeat(64);
 const staleMode = ["--withdraw-before-approval"];
 
@@ -42,6 +46,10 @@ async function fixture(t) {
     calls.push({ method: request.method, url: request.url, key: request.headers["idempotency-key"],
       authorization: request.headers.authorization, body: parts.length ? JSON.parse(Buffer.concat(parts).toString()) : null });
     const [status, body] = responses.shift() ?? [500, { error: { code: "internal_error", message: "Unexpected request" } }];
+    if (status === "disconnect") {
+      response.destroy();
+      return;
+    }
     response.writeHead(status, { "Content-Type": "application/json", "X-Request-Id": requestId });
     response.end(JSON.stringify(typeof body === "function" ? body(calls[0].body) : body));
   });
@@ -59,13 +67,18 @@ function successful(result) {
   return { preview: JSON.parse(preview), prompt, status: JSON.parse(status) };
 }
 
-async function run(args, env, input = "APPROVE\n") {
+async function invoke(args, env, input = "APPROVE\n") {
   let output = "";
   const terminal = new Writable({ write(chunk, _encoding, callback) {
     output += chunk.toString();
     callback();
   } });
   const status = await runReviewedExtraction(args, env, Readable.from([input]), terminal);
+  return { status, output };
+}
+
+async function run(args, env, input = "APPROVE\n") {
+  const { status, output } = await invoke(args, env, input);
   const [preview, prompt] = output.trimEnd().split("\n");
   return { preview: JSON.parse(preview), prompt, status };
 }
@@ -163,4 +176,143 @@ test("compiled extraction command prints its cancellation result on EOF", async 
   const { preview, status } = successful(await runCli([], env, ""));
   assert.deepEqual(status, { event: "cancelled", proposal_id: preview.metadata.extraction.proposal_id });
   assert.deepEqual(calls, []);
+});
+
+async function checkpointFixture(t) {
+  const service = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), "reviewed-extraction-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "proposal.json");
+  const env = { ...service.env, MEMORY_EXTRACTION_SCOPE_KEY: sealKey };
+  const prepared = await runCli(["--prepare", path], env, "");
+  assert.equal(prepared.exit, 0);
+  assert.equal(prepared.err, "");
+  return { ...service, env, path, directory, prepared: JSON.parse(prepared.out) };
+}
+
+test("a fresh process reviews and replays the immutable proposal after an ambiguous response", async (t) => {
+  const { env, path, directory, prepared, calls, responses } = await checkpointFixture(t);
+  const checkpoint = await readFile(path, "utf8");
+  const { proposal } = JSON.parse(checkpoint);
+  const { userId, text, metadata, evidenceRefs, source } = proposal;
+  const { proposal_id } = metadata.extraction;
+  assert.deepEqual(prepared, { event: "prepared", proposal_id });
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal(checkpoint.includes(apiKey), false);
+  assert.equal(checkpoint.includes(sealKey), false);
+  assert.equal((await runCli(["--prepare", path], env, "")).exit, 1);
+  assert.equal(await readFile(path, "utf8"), checkpoint);
+  await assert.rejects(invoke(["--prepare", path], env, ""), { code: "EEXIST" });
+  const directPath = join(directory, "direct.json");
+  const direct = await invoke(["--prepare", directPath], env, "");
+  assert.equal(direct.status.event, "prepared");
+  assert.equal(direct.output, "");
+
+  const resume = ["--resume", path];
+  const cancelled = successful(await runCli(resume, env, "APPROVE \n"));
+  assert.deepEqual(cancelled.preview, { event: "proposal", user_id: userId, text, metadata, evidenceRefs, source });
+  assert.deepEqual(cancelled.status, { event: "cancelled", proposal_id });
+  assert.deepEqual(await run(resume, env, ""), cancelled);
+  assert.deepEqual(calls, []);
+
+  const receipt = { id, created_at: date };
+  responses.push(["disconnect"], [201, receipt], [201, receipt], [201, receipt]);
+  const ambiguous = await runCli(resume, env);
+  assert.equal(ambiguous.exit, 1);
+  assert.deepEqual(JSON.parse(ambiguous.err), { error: "network" });
+  for (const _ of [1, 2]) {
+    const result = successful(await runCli(resume, env));
+    assert.deepEqual(result.preview, cancelled.preview);
+    assert.deepEqual(result.status, { event: "saved", proposal_id, memory_id: id, created_at: date });
+  }
+  assert.deepEqual(await run(resume, env), {
+    ...cancelled, status: { event: "saved", proposal_id, memory_id: id, created_at: date },
+  });
+  const write = {
+    method: "POST", url: memory, key: proposal_id, authorization: `Bearer ${apiKey}`,
+    body: { user_id: userId, text, metadata, evidence_refs: evidenceRefs },
+  };
+  assert.deepEqual(calls, [write, write, write, write]);
+  assert.deepEqual(responses, []);
+  assert.equal(await readFile(path, "utf8"), checkpoint);
+});
+
+test("invalid or differently scoped checkpoints fail before preview and HTTP", async (t) => {
+  const { env, path, directory, calls } = await checkpointFixture(t);
+  const checkpoint = await readFile(path, "utf8");
+  const original = JSON.parse(checkpoint);
+  const invalid = [
+    JSON.stringify({ ...original, version: 2 }),
+    JSON.stringify({ ...original, seal: "x".repeat(64) }),
+    JSON.stringify({ ...original, seal: "a".repeat(62) }),
+    JSON.stringify({ ...original, unexpected: true }),
+    JSON.stringify({ ...original, proposal: null }),
+    JSON.stringify({ ...original, proposal: { ...original.proposal, text: "Unreviewed" } }),
+    "x".repeat(4097),
+    "{",
+  ];
+  async function expectClosed(args, credentials = env, expected = "Example failed.") {
+    const emitted = [];
+    const terminal = new Writable({ write(chunk, _encoding, callback) {
+      emitted.push(chunk.toString());
+      callback();
+    } });
+    await assert.rejects(runReviewedExtraction(args, credentials, Readable.from(["APPROVE\n"]), terminal));
+    assert.deepEqual(emitted, []);
+    const result = await runCli(args, credentials);
+    assert.equal(result.exit, 1);
+    assert.equal(result.out, "");
+    assert.deepEqual(JSON.parse(result.err), { error: expected });
+  }
+  for (const content of invalid) {
+    await writeFile(path, content);
+    await expectClosed(["--resume", path]);
+  }
+
+  const mismatchedScope = [
+    { MEMORY_BASE_URL: `${env.MEMORY_BASE_URL}/` },
+    { MEMORY_API_KEY: "wrong-key-in-another-workspace" },
+    { MEMORY_EXTRACTION_SCOPE_KEY: "ab".repeat(32) },
+  ];
+  await writeFile(path, checkpoint);
+  for (const diff of mismatchedScope) await expectClosed(["--resume", path], { ...env, ...diff });
+  for (const key of [undefined, "ab", "zz".repeat(32)]) {
+    await expectClosed(["--resume", path], { ...env, MEMORY_EXTRACTION_SCOPE_KEY: key },
+      "Set MEMORY_EXTRACTION_SCOPE_KEY to 64 lowercase hex characters.");
+  }
+
+  const alias = join(directory, "link.json");
+  await symlink(path, alias);
+  await expectClosed(["--resume", alias]);
+  await expectClosed(["--resume", directory]);
+  await chmod(path, 0o644);
+  await expectClosed(["--resume", path]);
+
+  // A valid seal does not make a malformed payload a fixture proposal.
+  await chmod(path, 0o600);
+  for (const edit of [{ userId: "unknown-user" }, { text: "Different fixture text" }]) {
+    const proposal = { ...original.proposal, ...edit };
+    const seal = createHmac("sha256", Buffer.from(sealKey, "hex"))
+      .update(JSON.stringify(["lucidllm:reviewed-extraction:v1", env.MEMORY_BASE_URL, apiKey, proposal]))
+      .digest("hex");
+    await writeFile(path, JSON.stringify({ version: 1, proposal, seal }));
+    await expectClosed(["--resume", path]);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("resume reports a withdrawn source and preserves unrelated errors", async (t) => {
+  const { env, path, prepared, calls, responses } = await checkpointFixture(t);
+  const revoked = [409, { error: { code: "evidence_revoked", message: "Withdrawn source", request_id: requestId } }];
+  const conflict = [409, { error: { code: "idempotency_conflict", message: "Different request", request_id: requestId } }];
+  responses.push(revoked, conflict, revoked, conflict);
+  const blocked = successful(await runCli(["--resume", path], env));
+  assert.deepEqual(blocked.status, { event: "blocked", proposal_id: prepared.proposal_id, reason: "evidence_revoked" });
+  const failure = await runCli(["--resume", path], env);
+  assert.equal(failure.exit, 1);
+  assert.deepEqual(JSON.parse(failure.err), { error: "idempotency_conflict", request_id: requestId });
+  assert.deepEqual(await run(["--resume", path], env), blocked);
+  await assert.rejects(run(["--resume", path], env), { status: 409, code: "idempotency_conflict" });
+  assert.deepEqual(calls, Array(4).fill(calls[0]));
+  assert.deepEqual(responses, []);
 });

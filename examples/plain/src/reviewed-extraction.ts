@@ -1,25 +1,81 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { constants } from "node:fs";
+import { link, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { createMemoryClient } from "@lucidllm/memory";
+import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 import { formatFailure } from "./cli.js";
 
 const source = { id: "Fixture.Extraction-Meeting", text: "Decision: Send a written agenda before each meeting." };
 const prompt = "Return the meeting decision without the Decision: prefix. Preserve its wording.";
+const userPrefix = "reviewed-extraction-demo-";
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const hex = /^[0-9a-f]{64}$/u;
+const maxCheckpointBytes = 4096;
 
-function propose(message: typeof source) {
+function propose(userId: string, proposalId: string) {
   return {
-    text: message.text.slice("Decision: ".length),
-    evidenceRefs: [message.id],
+    userId,
+    source,
+    text: source.text.slice("Decision: ".length),
+    evidenceRefs: [source.id],
     metadata: {
       extraction: {
-        proposal_id: randomUUID(), model: "synthetic-meeting-extractor", model_version: "1",
+        proposal_id: proposalId, model: "synthetic-meeting-extractor", model_version: "1",
         prompt_version: "1", prompt_sha256: createHash("sha256").update(prompt, "utf8").digest("hex"),
       },
     },
   };
+}
+
+function newProposal() {
+  return propose(`${userPrefix}${randomUUID()}`, randomUUID());
+}
+
+type Proposal = ReturnType<typeof propose>;
+type CheckpointScope = { baseUrl: string; apiKey: string; sealKey: Buffer };
+
+function proposalSeal(proposal: Proposal, { baseUrl, apiKey, sealKey }: CheckpointScope) {
+  return createHmac("sha256", sealKey)
+    .update(JSON.stringify(["lucidllm:reviewed-extraction:v1", baseUrl, apiKey, proposal]))
+    .digest();
+}
+
+async function writeCheckpoint(path: string, proposal: Proposal, scope: CheckpointScope) {
+  const checkpoint = { version: 1, proposal, seal: proposalSeal(proposal, scope).toString("hex") };
+  const staging = await mkdtemp(join(dirname(path), ".reviewed-extraction-"));
+  const stagedFile = join(staging, "proposal.json");
+  await writeFile(stagedFile, JSON.stringify(checkpoint) + "\n", { flag: "wx", mode: 0o600 })
+    .then(() => link(stagedFile, path))
+    .finally(() => rm(staging, { recursive: true }));
+}
+
+async function readCheckpoint(path: string, scope: CheckpointScope): Promise<Proposal> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    assert.ok(stat.isFile() && (stat.mode & 0o077) === 0 && stat.uid === process.getuid?.());
+    const bytes = Buffer.alloc(maxCheckpointBytes + 1);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    assert.ok(bytesRead <= maxCheckpointBytes);
+    const checkpoint = JSON.parse(bytes.toString("utf8", 0, bytesRead)) as {
+      version: unknown; proposal: Proposal; seal: string;
+    } | null;
+    assert.ok(checkpoint?.version === 1 && Object.keys(checkpoint).length === 3 && checkpoint.proposal &&
+      typeof checkpoint.seal === "string" && hex.test(checkpoint.seal) && checkpoint.seal.length === 64);
+    const { proposal } = checkpoint;
+    assert.ok(timingSafeEqual(Buffer.from(checkpoint.seal, "hex"), proposalSeal(proposal, scope)));
+    const { proposal_id: proposalId } = proposal.metadata.extraction;
+    assert.ok(typeof proposal.userId === "string" && proposal.userId.startsWith(userPrefix) &&
+      uuid.test(proposal.userId.slice(userPrefix.length)) && typeof proposalId === "string" && uuid.test(proposalId));
+    assert.deepEqual(proposal, propose(proposal.userId, proposalId));
+    return proposal;
+  } finally {
+    await handle.close();
+  }
 }
 
 async function review(withdrawBeforeApproval: boolean, input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
@@ -37,22 +93,49 @@ async function review(withdrawBeforeApproval: boolean, input: NodeJS.ReadableStr
 
 export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessEnv,
   input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
-  const withdrawBeforeApproval = args.length === 1 && args[0] === "--withdraw-before-approval";
-  if (args.length > 0 && !withdrawBeforeApproval) throw new Error("Invalid example argument.");
+  const [command, path] = args;
+  const withdrawBeforeApproval = args.length === 1 && command === "--withdraw-before-approval";
+  const checkpointPath = args.length === 2 && (command === "--prepare" || command === "--resume") ? path : undefined;
+  if (args.length > 0 && !withdrawBeforeApproval && !checkpointPath) throw new Error("Invalid example argument.");
   const baseUrl = env.MEMORY_BASE_URL;
   const apiKey = env.MEMORY_API_KEY;
   if (!baseUrl || !apiKey) throw new Error("Set MEMORY_BASE_URL and MEMORY_API_KEY for the disposable service.");
 
-  const userId = `reviewed-extraction-demo-${randomUUID()}`;
-  const proposal = propose(source);
-  const { proposal_id: proposalId } = proposal.metadata.extraction;
-  output.write(JSON.stringify({ event: "proposal", user_id: userId, source, ...proposal }) + "\n");
+  let proposal: Proposal;
+  if (checkpointPath) {
+    const key = env.MEMORY_EXTRACTION_SCOPE_KEY;
+    if (!key || key.length !== 64 || !hex.test(key)) throw new Error("Set MEMORY_EXTRACTION_SCOPE_KEY to 64 lowercase hex characters.");
+    const scope = { baseUrl, apiKey, sealKey: Buffer.from(key, "hex") };
+    if (command === "--prepare") {
+      const proposal = newProposal();
+      await writeCheckpoint(checkpointPath, proposal, scope);
+      return { event: "prepared", proposal_id: proposal.metadata.extraction.proposal_id };
+    }
+    proposal = await readCheckpoint(checkpointPath, scope);
+  } else {
+    proposal = newProposal();
+  }
+
+  const { userId, source: reviewedSource, ...payload } = proposal;
+  const { proposal_id: proposalId } = payload.metadata.extraction;
+  output.write(JSON.stringify({ event: "proposal", user_id: userId, source: reviewedSource, ...payload }) + "\n");
   if (!await review(withdrawBeforeApproval, input, output)) {
     return { event: "cancelled", proposal_id: proposalId };
   }
 
   const client = createMemoryClient({ baseUrl, apiKey });
-  const save = () => client.add({ userId, ...proposal }, { idempotencyKey: proposalId });
+  const save = () => client.add({ userId, ...payload }, { idempotencyKey: proposalId });
+  if (command === "--resume") {
+    try {
+      const receipt = await save();
+      return { event: "saved", proposal_id: proposalId, memory_id: receipt.id, created_at: receipt.createdAt };
+    } catch (error) {
+      if (error instanceof MemoryApiError && error.status === 409 && error.code === "evidence_revoked") {
+        return { event: "blocked", proposal_id: proposalId, reason: "evidence_revoked" };
+      }
+      throw error;
+    }
+  }
   if (withdrawBeforeApproval) {
     const selection = { userId, evidenceRef: source.id };
     const preview = await client.previewEvidenceWithdrawal(selection);
