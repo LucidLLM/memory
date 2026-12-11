@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { link, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -8,25 +8,23 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 import { formatFailure } from "./cli.js";
+import { evaluateFixture, extractFixture, fixtureProvenance, meetingSource as source } from "./extraction-fixture.js";
 
-const source = { id: "Fixture.Extraction-Meeting", text: "Decision: Send a written agenda before each meeting." };
-const prompt = "Return the meeting decision without the Decision: prefix. Preserve its wording.";
 const userPrefix = "reviewed-extraction-demo-";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hex = /^[0-9a-f]{64}$/u;
 const maxCheckpointBytes = 4096;
 
 function propose(userId: string, proposalId: string) {
+  const extracted = extractFixture(source);
+  assert.ok(extracted);
   return {
     userId,
     source,
-    text: source.text.slice("Decision: ".length),
-    evidenceRefs: [source.id],
+    text: extracted.text,
+    evidenceRefs: [extracted.evidenceRef],
     metadata: {
-      extraction: {
-        proposal_id: proposalId, model: "synthetic-meeting-extractor", model_version: "1",
-        prompt_version: "1", prompt_sha256: createHash("sha256").update(prompt, "utf8").digest("hex"),
-      },
+      extraction: { proposal_id: proposalId, ...fixtureProvenance },
     },
   };
 }
@@ -94,6 +92,7 @@ async function review(withdrawBeforeApproval: boolean, input: NodeJS.ReadableStr
 export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessEnv,
   input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
   const [command, path] = args;
+  if (args.length === 1 && command === "--evaluate") return evaluateFixture();
   const withdrawBeforeApproval = args.length === 1 && command === "--withdraw-before-approval";
   const checkpointPath = args.length === 2 && (command === "--prepare" || command === "--resume") ? path : undefined;
   if (args.length > 0 && !withdrawBeforeApproval && !checkpointPath) throw new Error("Invalid example argument.");

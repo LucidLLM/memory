@@ -24,6 +24,37 @@
       ]
     }
   },
+  "examples/plain/src/extraction-fixture.ts": {
+    "2974f584fddd2194bc025360dfd6dd573b0a75d4bb2ed536b290512af3fb440b": {
+      "reviews": [
+        {
+          "owners": [
+            51,
+            53,
+            63,
+            65,
+            69,
+            70,
+            71
+          ],
+          "anchors": {
+            "51": 2,
+            "53": 2,
+            "63": 1,
+            "65": 3,
+            "68": 1,
+            "69": 2,
+            "70": 2,
+            "71": 2
+          },
+          "checks": [
+            "offline evaluation reports exact labeled results without contacting a configured service",
+            "approved extraction saves the exact reviewed input and replays its receipt"
+          ]
+        }
+      ]
+    }
+  },
   "examples/plain/src/recall-receipts.ts": {
     "b3ad61a74efea30067aeccb8c34ab127079d60c64962a61d0ee96ab3fa045ca9": {
       "reviews": [
@@ -207,6 +238,96 @@
             "164": 1
           },
           "checks": [
+            "extraction cancels on nonexact approval or EOF without calling the service",
+            "approved extraction saves the exact reviewed input and replays its receipt",
+            "stale extraction confirms an empty withdrawal before attempting the reviewed save",
+            "stale extraction rejects a conflicting write with a different error code",
+            "extraction reports configuration and service failures without leaking upstream details",
+            "compiled extraction command prints its cancellation result on EOF",
+            "a fresh process reviews and replays the immutable proposal after an ambiguous response",
+            "invalid or differently scoped checkpoints fail before preview and HTTP",
+            "resume reports a withdrawn source and preserves unrelated errors"
+          ]
+        }
+      ]
+    },
+    "acc905ca8c936500e0faedec3606355900b414def2e61846ca05a200f8ebb20c": {
+      "reviews": [
+        {
+          "owners": [
+            95
+          ],
+          "anchors": {
+            "95": 3
+          },
+          "checks": [
+            "offline evaluation reports exact labeled results without contacting a configured service",
+            "offline evaluation rejects trailing arguments before accessing the service"
+          ]
+        },
+        {
+          "owners": [
+            56,
+            58,
+            65,
+            70,
+            81,
+            82,
+            95,
+            96,
+            97,
+            98,
+            101,
+            104,
+            106,
+            108,
+            121,
+            127,
+            128,
+            131,
+            132,
+            138,
+            160
+          ],
+          "anchors": {
+            "58": 2,
+            "60": 1,
+            "65": 4,
+            "66": 2,
+            "70": 2,
+            "71": 2,
+            "74": 1,
+            "83": 1,
+            "84": 1,
+            "95": 3,
+            "96": 1,
+            "97": 4,
+            "98": 4,
+            "101": 3,
+            "104": 1,
+            "106": 4,
+            "108": 1,
+            "110": 1,
+            "112": 1,
+            "113": 1,
+            "114": 1,
+            "116": 1,
+            "121": 1,
+            "123": 1,
+            "127": 1,
+            "129": 1,
+            "131": 1,
+            "132": 1,
+            "137": 1,
+            "138": 1,
+            "144": 1,
+            "149": 1,
+            "161": 1,
+            "163": 1
+          },
+          "checks": [
+            "offline evaluation reports exact labeled results without contacting a configured service",
+            "offline evaluation rejects trailing arguments before accessing the service",
             "extraction cancels on nonexact approval or EOF without calling the service",
             "approved extraction saves the exact reviewed input and replays its receipt",
             "stale extraction confirms an empty withdrawal before attempting the reviewed save",

@@ -169,6 +169,21 @@ Resume validates the file before displaying the saved proposal and asking for `A
 
 The credential binding intentionally rejects changes to the URL, bearer or seal key. The file is a synthetic proposal for process restarts, with approval requested each time. When finished, delete the checkpoint file and its temporary directory and dispose of the fixture service state.
 
+### Evaluate the fixture extractor offline
+
+From the repository root, build the examples and run the evaluation command.
+
+```sh
+npm run build:examples
+node examples/plain/dist/reviewed-extraction.js --evaluate
+```
+
+The command runs the same versioned fixture extractor used for the reviewed proposal against seven labeled synthetic sources. It needs no running service or credentials. It exits after printing one JSON report with corpus, model and prompt versions, the prompt digest, and aggregate counts.
+
+A match requires the exact labeled text and its source evidence ID. A proposal for a source labeled as having no fact counts as a false positive. An omitted fact counts as a false negative. A proposal that differs from the labeled fact counts as both. Abstaining on a source labeled as having no fact counts as a true negative.
+
+Corpus version 1 yields two true positives, two false positives, two false negatives and two true negatives. Precision is the fraction of proposals that match their label. Recall is the fraction of labeled facts matched by a proposal. Both are 0.5 for this fixture. The corpus exercises scoring and captures the limits of an extractor that recognizes a literal prefix. Measuring a hosted model requires a separate evaluation on labeled data.
+
 ## Inspect an opt-in revision history
 
 From the repository root, use the same environment and a local service on schema revision 10. This example selects the oldest of two retained preferences, restores it as a new live revision, and refreshes the affected profile field. Use a dedicated synthetic scope. Success prints `{"recovered":true}` after deleting the fixture.

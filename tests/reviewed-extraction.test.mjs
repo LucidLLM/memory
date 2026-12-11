@@ -83,6 +83,34 @@ async function run(args, env, input = "APPROVE\n") {
   return { preview: JSON.parse(preview), prompt, status };
 }
 
+test("offline evaluation reports exact labeled results without contacting a configured service", async (t) => {
+  const { calls, env } = await fixture(t);
+  const prompt = "Return the meeting decision without the Decision: prefix. Preserve its wording.";
+  const expected = {
+    event: "evaluation", corpus_version: "1", case_count: 7,
+    model: "synthetic-meeting-extractor", model_version: "1", prompt_version: "1",
+    prompt_sha256: createHash("sha256").update(prompt, "utf8").digest("hex"),
+    true_positives: 2, false_positives: 2, false_negatives: 2, true_negatives: 2,
+    precision: 0.5, recall: 0.5,
+  };
+  const result = await runCli(["--evaluate"], {}, "");
+  assert.deepEqual(result, { exit: 0, out: JSON.stringify(expected) + "\n", err: "" });
+  assert.deepEqual(await runCli(["--evaluate"], env), result);
+  assert.deepEqual(await invoke(["--evaluate"], {}, ""), { status: expected, output: "" });
+  assert.deepEqual(calls, []);
+});
+
+test("offline evaluation rejects trailing arguments before accessing the service", async (t) => {
+  const { calls, env } = await fixture(t);
+  for (const args of [["--evaluate", "file.json"], ["--evaluate", "--withdraw-before-approval"]]) {
+    const result = await runCli(args, env);
+    assert.equal(result.exit, 1);
+    assert.equal(result.out, "");
+    assert.deepEqual(JSON.parse(result.err), { error: "Example failed." });
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("extraction cancels on nonexact approval or EOF without calling the service", async (t) => {
   const { calls, env } = await fixture(t);
   for (const input of ["APPROVE \n", ""]) {
