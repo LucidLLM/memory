@@ -320,6 +320,12 @@ export const schemas = {
   }),
   ListQuery: z.strictObject({ user_id: userId, limit: page.optional(), cursor: cursor.optional() }),
   UserQuery: z.strictObject({ user_id: userId }),
+  GetMemoryQuery: z.strictObject({
+    user_id: userId,
+    as_of: creationCutoff.meta({
+      description: "Database-effective time for a point-in-time read, in UTC with exactly three fractional digits and a year from 0001 to 9999. Requires service opt-in.",
+    }).optional(),
+  }),
   IdPath: z.strictObject({ id: uuid }),
   AuditSequencePath: z.strictObject({ sequence: auditSequence }),
   AuditEventHeader: auditEventHeader,

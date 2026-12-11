@@ -167,6 +167,30 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
     assert calls == [vector["request"]["method"]] * 2
 
 
+def test_point_in_time_get_rejects_malformed_instants_and_preserves_scoped_missing_errors():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get" and "as_of" in vector["args"])
+    sent = 0
+
+    def handler(request):
+        nonlocal sent
+        check_request(request, vector)
+        sent += 1
+        return reply(404, {"error": {"code": "not_found", "message": "The resource was not found.", "request_id": _ID}})
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for as_of in ("0000-01-01T00:00:00.000Z", "2026-01-02T03:04:05Z", None):
+            with pytest.raises(MemoryApiError) as invalid:
+                client.get(user_id=_USER, id=_ID, as_of=as_of)
+            assert invalid.value.kind == "validation"
+        assert sent == 0
+        with pytest.raises(MemoryApiError) as missing:
+            client.get(**vector["args"])
+        assert (missing.value.kind, missing.value.status, missing.value.code, missing.value.request_id) == (
+            "http", 404, "not_found", _ID,
+        )
+    assert sent == 1
+
+
 def test_audit_event_header_denies_invalid_sequences_mismatched_evidence_and_missing_permissions():
     vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get_audit_event_header")
     calls = 0

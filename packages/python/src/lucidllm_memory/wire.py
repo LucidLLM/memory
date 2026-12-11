@@ -619,8 +619,12 @@ def preview_consolidation(user_id: str, keep_id: str, remove_id: str) -> Request
                        lambda data: _consolidation_preview(data, keep_id, remove_id), body=body)
 
 
-def get(user_id: str, id: str) -> RequestSpec[Memory]:
-    return RequestSpec("GET", _get_path(user_id, _uuid(id)), 200, _memory)
+def get(user_id: str, id: str, as_of: str | Unset = UNSET) -> RequestSpec[Memory]:
+    path = _get_path(user_id, _uuid(id))
+    if not isinstance(as_of, Unset):
+        _date(as_of)
+        path += "&" + urlencode({"as_of": as_of})
+    return RequestSpec("GET", path, 200, _memory)
 
 
 def get_audit_event_header(user_id: str, sequence: str) -> RequestSpec[AuditEventHeader]:

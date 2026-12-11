@@ -82,6 +82,8 @@ if record.revision is not None:
                             patch={"text": "A reviewed fact.", "if_revision": record.revision})
 ```
 
+On an enabled service, pass `as_of="2026-01-02T03:04:05.678Z"` to either client's `get` for a retained revision. Handle `404 not_found` when the selected time is outside available coverage. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+
 When a guarded write receives `409 revision_conflict`, fetch the current record and review it before deciding whether to resubmit. Both synchronous and asynchronous clients expose the same error fields and treat the conflict as terminal for that request.
 
 ## Inspect several revisions

@@ -8,7 +8,7 @@ const migrationFiles = [
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
   "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
   "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql",
-  "020_normalized_revisions.sql",
+  "020_normalized_revisions.sql", "021_point_in_time.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -113,10 +113,11 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
     `);
     if (!capability[0]?.usable) return "unavailable";
     await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,
-                             evidence_refs, embedding_revision, embedding_identity, embedding
+                             evidence_refs, embedding_revision, embedding_identity, embedding, history_at, history_tracked, history_cutoff
                       FROM lucid_memory.memories LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, memory_id, position, revision, text, metadata, updated_at,
-                             evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision
+                             evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision,
+                             history_from, history_until, history_source_ref
                       FROM lucid_memory.memory_revisions LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at
                       FROM lucid_memory.add_receipts LIMIT 0`);

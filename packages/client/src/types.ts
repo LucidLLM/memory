@@ -28,6 +28,7 @@ export type AuditEventHeader = {
   previousHash: string; eventHash: string;
 };
 export type MemoryId = UserScope & { id: string };
+export type GetMemoryInput = MemoryId & { asOf?: string };
 export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string; evidenceRefs?: string[] };
 export type ListInput = UserScope & { limit?: number; cursor?: string };
 export type SearchInput<Mode extends SearchMode = "lexical"> = UserScope & {
@@ -116,7 +117,7 @@ export interface MemoryClient<Mode extends SearchMode = "lexical"> {
   discoverConsolidationCandidates?(input: UserScope, options?: RequestOptions): Promise<ConsolidationCandidates>;
   previewConsolidation?(input: ConsolidationPreviewInput, options?: RequestOptions): Promise<ConsolidationPreview>;
   decideConsolidation?(input: ConsolidationDecisionInput, options?: RequestOptions): Promise<ConsolidationDecisionReceipt>;
-  get(input: MemoryId, options?: RequestOptions): Promise<Memory>;
+  get(input: GetMemoryInput, options?: RequestOptions): Promise<Memory>;
   previous?(input: MemoryId, options?: RequestOptions): Promise<PreviousResult>;
   history?(input: MemoryId, options?: RequestOptions): Promise<RevisionHistoryResult>;
   update(input: MemoryId & { patch: Patch }, options?: RequestOptions): Promise<Memory>;

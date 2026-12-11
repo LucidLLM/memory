@@ -284,9 +284,9 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenc
       } }, options);
     },
     async get(input, options) {
-      fields(input, ["userId", "id"]);
+      fields(input, ["userId", "id", "asOf"]);
       const { id } = validate(schemas.IdPath, { id: input.id });
-      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      const query = validate(schemas.GetMemoryQuery, { user_id: input.userId, as_of: input.asOf });
       return send("getMemory", { id, query, decode: (value) => memory(schemas.Memory.parse(value)) }, options);
     },
     async previous(input, options) {

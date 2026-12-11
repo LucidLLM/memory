@@ -42,6 +42,49 @@ Supply the ID explicitly when editing or deleting. Keep records after the creati
 
 Successful commands print one JSON line to stdout. A missing record exits with status 1 and prints only the safe error code and request ID to stderr.
 
+## Read a tracked revision
+
+Use a local [enabled test service](../../docs/operations.md#enable-point-in-time-reads). Run the `add` command above with fresh synthetic text, wait for its receipt, and export its ID as `MEMORY_RECORD_ID`. Record the UTC instant in the same terminal before editing.
+
+```sh
+export MEMORY_AS_OF="$(node -p 'new Date().toISOString()')"
+```
+
+Then edit the new record and retain its initial revision. Use the new record's ID as the initial revision guard.
+
+```sh
+curl --fail --silent --show-error --request PATCH \
+  --url-query "user_id=${MEMORY_USER_ID}" \
+  --header "Authorization: Bearer ${MEMORY_API_KEY}" \
+  --header 'Content-Type: application/json' \
+  --data-binary "{\"if_revision\":\"${MEMORY_RECORD_ID}\",\"text\":\"Keep synthetic meeting notes.\",\"retain_history\":true}" \
+  "${MEMORY_BASE_URL}/v1/memories/${MEMORY_RECORD_ID}"
+```
+
+Read the predecessor at the instant recorded above.
+
+```sh
+node --input-type=module <<'JS'
+import { createMemoryClient } from "@lucidllm/memory";
+
+const asOf = process.env.MEMORY_AS_OF;
+if (!asOf) throw new Error("Set MEMORY_AS_OF to the recorded UTC instant.");
+
+const client = createMemoryClient({
+  baseUrl: process.env.MEMORY_BASE_URL,
+  apiKey: process.env.MEMORY_API_KEY,
+});
+const selected = await client.get({
+  userId: process.env.MEMORY_USER_ID,
+  id: process.env.MEMORY_RECORD_ID,
+  asOf,
+});
+console.log(selected.revision);
+JS
+```
+
+The service returns the scoped revision at that instant, or `404 not_found` if coverage is unavailable. [Point-in-time API](../../docs/api.md#read-one-memory-at-a-point-in-time)
+
 ## Preview and verify an evidence withdrawal
 
 Build the examples with `npm run build:examples`. Start a disposable service on schema revision 11 and set `MEMORY_BASE_URL` and `MEMORY_API_KEY` in the example terminal. This walkthrough creates its own fresh synthetic user and needs no embedding provider.

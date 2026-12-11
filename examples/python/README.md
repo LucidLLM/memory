@@ -38,6 +38,45 @@ Use `show RECORD_ID` to display text and metadata deliberately. If a write needs
 
 Optionally write with the [plain TypeScript integration](../plain/README.md) and read the same record in Python, then do the reverse. Reuse the same test workspace and user mapping with explicit IDs. This is the quickest visible proof that the languages use one protocol and one database.
 
+## Read a tracked revision
+
+Use a local [enabled test service](../../docs/operations.md#enable-point-in-time-reads). Run the `add` command above with fresh synthetic text, wait for its receipt, and export its ID as `MEMORY_RECORD_ID`. Record the UTC instant in the same terminal before editing.
+
+```sh
+export MEMORY_AS_OF="$(python3.12 -c 'from datetime import UTC, datetime; print(datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"))')"
+```
+
+Then edit the new record and retain its initial revision. Use the new record's ID as the initial revision guard.
+
+```sh
+curl --fail --silent --show-error --request PATCH \
+  --url-query "user_id=${MEMORY_USER_ID}" \
+  --header "Authorization: Bearer ${MEMORY_API_KEY}" \
+  --header 'Content-Type: application/json' \
+  --data-binary "{\"if_revision\":\"${MEMORY_RECORD_ID}\",\"text\":\"Keep synthetic meeting notes.\",\"retain_history\":true}" \
+  "${MEMORY_BASE_URL}/v1/memories/${MEMORY_RECORD_ID}"
+```
+
+Read the predecessor at the instant recorded above.
+
+```sh
+uv run --project packages/python --locked python - <<'PYTHON'
+import os
+
+from lucidllm_memory import MemoryClient
+
+with MemoryClient(base_url=os.environ["MEMORY_BASE_URL"], api_key=os.environ["MEMORY_API_KEY"]) as client:
+    selected = client.get(
+        user_id=os.environ["MEMORY_USER_ID"],
+        id=os.environ["MEMORY_RECORD_ID"],
+        as_of=os.environ["MEMORY_AS_OF"],
+    )
+    print(selected.revision)
+PYTHON
+```
+
+The service returns the scoped revision at that instant, or `404 not_found` if coverage is unavailable. [Point-in-time API](../../docs/api.md#read-one-memory-at-a-point-in-time)
+
 ## Export live memories
 
 Set the same operator-approved workspace credential and exact `MEMORY_USER_ID` used for the other commands. On Linux, choose a new absolute path in an existing private directory you own. Keep the directory outside the checkout on an operator-controlled filesystem with hard-link and sync support.

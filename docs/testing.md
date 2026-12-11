@@ -236,6 +236,10 @@ The JSON identifies the Git revision, source tree, harness hash, machine, Postgr
 
 Keep the harness hash, fixture, PostgreSQL image and runtime constant for the before-and-after comparison. Copy the same benchmark file into the older source checkout before building and running both revisions. The harness uses the readiness monitor when the server exports it. The measured current host validates on its background cadence during the benchmark. Use an idle reference host and separate JSON files for repeated invocations. Run the correctness tests separately from timing and establish latency ceilings, throughput floors and an error budget from the observed variance before evaluating a readiness change.
 
+## Point-in-time reads
+
+The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 21, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+
 ## Executable Gherkin
 
 Run the [service feature](../tests/acceptance/service.feature) after the locked npm install and workspace build. Use Node 24 and a local Docker Unix socket. Set `LUCID_TEST_DOCKER_SOCKET` to `/run/user/<uid>/docker.sock` for rootless Docker or `/var/run/docker.sock` for system Docker.

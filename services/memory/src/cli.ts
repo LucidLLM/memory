@@ -87,6 +87,7 @@ async function serve() {
   const app = createMemoryApp({
     pool: database, ...authority,
     cursorSecret: settings.cursorSecret, accepting: shutdown.accepting, log, embedding, readiness,
+    pointInTimeReads: settings.pointInTimeReads,
   });
   const server = createServer({ requestTimeout: 8_000, headersTimeout: 5_000, keepAliveTimeout: 2_000 }, app);
   const listening = await bind(server, settings.port, settings.host).then(() => true, () => false);

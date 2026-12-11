@@ -189,8 +189,10 @@ class AsyncMemoryClient:
         return await self._request(wire.decide_consolidation, user_id, keep_id, remove_id,
                                    keep_revision, remove_revision, decision, timeout=timeout)
 
-    async def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
-        return await self._request(wire.get, user_id, id, timeout=timeout)
+    async def get(
+        self, *, user_id: str, id: str, as_of: str | wire.Unset = wire.UNSET, timeout: float | None = None,
+    ) -> Memory:
+        return await self._request(wire.get, user_id, id, as_of, timeout=timeout)
 
     async def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
         return await self._request(wire.get_audit_event_header, user_id, sequence, timeout=timeout)
@@ -345,8 +347,10 @@ class MemoryClient:
         return self._run(self._async.decide_consolidation, user_id=user_id, keep_id=keep_id, remove_id=remove_id,
                          keep_revision=keep_revision, remove_revision=remove_revision, decision=decision, timeout=timeout)
 
-    def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
-        return self._run(self._async.get, user_id=user_id, id=id, timeout=timeout)
+    def get(
+        self, *, user_id: str, id: str, as_of: str | wire.Unset = wire.UNSET, timeout: float | None = None,
+    ) -> Memory:
+        return self._run(self._async.get, user_id=user_id, id=id, as_of=as_of, timeout=timeout)
 
     def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
         return self._run(self._async.get_audit_event_header, user_id=user_id, sequence=sequence, timeout=timeout)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 21 adds an opt-in point-in-time read for a single memory. Historical coverage starts at a tracked write. Existing history flags, scoped reads and deletion behavior carry forward. [Point-in-time reads](docs/api.md#read-one-memory-at-a-point-in-time)
+
 - PostgreSQL schema revision 20 stores retained revisions in scoped rows and preserves existing HTTP history behavior and receipts. Stop the service and take a compatible backup before upgrading. [Upgrade and rollback](docs/operations.md#upgrade-and-rollback)
 
 - A subject-bound `auditor` credential can read one ledger event header without access to memory operations. The trusted TypeScript client and both Python clients expose this scoped read. [Audit event header](docs/api.md#read-one-audit-event-header)

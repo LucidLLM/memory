@@ -53,6 +53,8 @@ const exactFilters = `
 const searchFilters = `AND ($8::timestamptz IS NULL OR created_at >= $8::timestamptz) ${exactFilters}`;
 const maxSemanticCandidates = 256;
 const indexedForModel = "embedding_identity = $3 AND embedding_revision = coalesce(edit_revision, id)";
+const historyClock = "date_trunc('milliseconds', pg_catalog.clock_timestamp())";
+const historyFloor = "greatest(created_at, coalesce(history_at, updated_at))";
 const revisionScope = "workspace_id = $1 AND user_id = $2 AND memory_id = $3";
 const retainedForMemory = `retained.workspace_id = memory.workspace_id AND retained.user_id = memory.user_id
   AND retained.memory_id = memory.id`;
@@ -128,7 +130,9 @@ async function attachesWithdrawnEvidence(client: PoolClient, scope: Scope, refs:
 }
 
 export class MemoryStore {
-  constructor(private readonly pool: Pool, private readonly cursorSecret: string) {}
+  constructor(
+    private readonly pool: Pool, private readonly cursorSecret: string, private readonly pointInTimeReads = false,
+  ) {}
 
   async add(scope: Scope, principalId: string, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
     const fingerprint = addFingerprint(input);
@@ -143,10 +147,11 @@ export class MemoryStore {
       `, [scope.workspace, scope.user, key, fingerprint, id]);
       if (inserted) {
         const { rowCount } = await client.query(`
-          INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)
+          INSERT INTO lucid_memory.memories
+            (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs, history_at, history_tracked)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, CASE WHEN $9 THEN greatest($7, ${historyClock}) END, $9)
         `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
-          input.source_ref ?? null, inserted.created_at, input.evidence_refs ?? null]);
+          input.source_ref ?? null, inserted.created_at, input.evidence_refs ?? null, this.pointInTimeReads]);
         if (rowCount !== 1) throw new Error("The memory could not be stored.");
         const created = receipt(inserted);
         await appendCreateAudit(client, scope, principalId, created);
@@ -170,6 +175,27 @@ export class MemoryStore {
       SELECT ${projection} FROM lucid_memory.memories WHERE ${scopedId} AND deleted_at IS NULL
     `, [scope.workspace, scope.user, id]);
     return rows[0] && memory(rows[0]);
+  }
+
+  async getAsOf(scope: Scope, id: string, at: string): Promise<Memory | undefined> {
+    const { rows: [row] } = await this.pool.query<MemoryRow>(`
+      SELECT memory.id, memory.user_id, memory.created_at, version.*
+      FROM lucid_memory.memories AS memory
+      CROSS JOIN LATERAL (
+        SELECT memory.text, memory.metadata, memory.source_ref, memory.evidence_refs,
+          coalesce(memory.edit_revision, memory.id) AS revision, memory.updated_at
+        WHERE memory.history_tracked AND memory.history_at <= $4::timestamptz
+        UNION ALL
+        SELECT retained.text, retained.metadata, retained.history_source_ref, retained.evidence_refs,
+          retained.revision, retained.updated_at
+        FROM lucid_memory.memory_revisions AS retained
+        WHERE ${retainedForMemory} AND retained.history_from <= $4::timestamptz AND $4::timestamptz < retained.history_until
+      ) AS version
+      WHERE memory.workspace_id = $1 AND memory.user_id = $2 AND memory.id = $3 AND memory.deleted_at IS NULL
+        AND memory.created_at <= $4::timestamptz AND $4::timestamptz <= statement_timestamp()
+        AND (memory.history_cutoff IS NULL OR memory.history_cutoff <= $4::timestamptz)
+    `, [scope.workspace, scope.user, id, at]);
+    return row && memory(row);
   }
 
   async discoverConsolidationCandidates(scope: Scope): Promise<ConsolidationCandidates> {
@@ -467,10 +493,15 @@ export class MemoryStore {
     // Text and metadata are unchanged. Rebind an existing vector to the new
     // revision and preserve updated_at so profile winner ordering stays stable.
     const { rowCount } = await client.query(`
+      WITH boundary AS MATERIALIZED (SELECT ${historyClock} AS at)
       UPDATE lucid_memory.memories SET edit_revision = $4::uuid, evidence_refs = nullif($5::text[], '{}'::text[]),
-        embedding_revision = CASE WHEN embedding_revision IS NOT NULL THEN $4::uuid END
+        embedding_revision = CASE WHEN embedding_revision IS NOT NULL THEN $4::uuid END,
+        history_at = CASE WHEN $7 OR history_at IS NOT NULL THEN greatest(${historyFloor}, boundary.at) END,
+        history_cutoff = CASE WHEN $7 OR history_at IS NOT NULL THEN greatest(${historyFloor}, boundary.at) END,
+        history_tracked = $7
+      FROM boundary
       WHERE ${scopedId} AND deleted_at IS NULL AND coalesce(edit_revision, id) = $6::uuid
-    `, [...target, revision, item.remaining_evidence_refs, item.revision]);
+    `, [...target, revision, item.remaining_evidence_refs, item.revision, this.pointInTimeReads]);
     if (rowCount !== 1) throw new Error("The reviewed evidence record could not be updated.");
     const evidenceMatches = `$4::text COLLATE "C" = ANY(evidence_refs)`;
     const remainingEvidence = `array_remove(evidence_refs COLLATE "C", $4::text)`;
@@ -630,26 +661,34 @@ export class MemoryStore {
           evidence_refs = nullif($6::text[], '{}'::text[]), source_ref = coalesce($7::text, source_ref),
           edit_revision = coalesce($8::uuid, pg_catalog.gen_random_uuid()),
           embedding_revision = NULL, embedding_identity = NULL, embedding = NULL,
-          updated_at = greatest(clock_timestamp()::timestamptz(3), updated_at)
-        WHERE ${scopedId} AND deleted_at IS NULL RETURNING ${projection}
+          updated_at = greatest(clock_timestamp()::timestamptz(3), updated_at),
+          history_at = CASE WHEN $13 OR history_at IS NOT NULL THEN greatest(${historyFloor}, ${historyClock}) END,
+          history_tracked = $13
+        WHERE ${scopedId} AND deleted_at IS NULL RETURNING ${projection}, history_at
       ),
       saved AS (
         INSERT INTO lucid_memory.memory_revisions (
           workspace_id, user_id, memory_id, position, revision, text, metadata, updated_at,
-          evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision
+          evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision,
+          history_from, history_until, history_source_ref
         )
         SELECT memory.workspace_id, memory.user_id, memory.id,
           coalesce((SELECT max(position) FROM lucid_memory.memory_revisions WHERE ${revisionScope}), 0) + 1,
           coalesce(memory.edit_revision, memory.id), memory.text, memory.metadata, memory.updated_at,
-          memory.evidence_refs, $10::text, $11::uuid, $12::uuid
+          memory.evidence_refs, $10::text, $11::uuid, $12::uuid,
+          CASE WHEN $13 AND memory.history_tracked THEN memory.history_at END,
+          CASE WHEN $13 AND memory.history_tracked THEN updated.history_at END,
+          CASE WHEN $13 AND memory.history_tracked THEN memory.source_ref END
         FROM lucid_memory.memories AS memory JOIN updated USING (id)
         WHERE memory.workspace_id = $1 AND memory.user_id = $2 AND memory.id = $3 AND $9::boolean
         RETURNING position
       )
-      SELECT updated.*, (SELECT count(*)::int FROM saved) AS retained FROM updated
+      SELECT id, user_id, text, metadata, source_ref, evidence_refs, revision, created_at, updated_at,
+        (SELECT count(*)::int FROM saved) AS retained FROM updated
     `, [...target, patch.text ?? null, patch.metadata === undefined ? null : canonicalJson(patch.metadata),
       patch.evidence_refs ?? null, approval?.sourceRef ?? null, approval?.revision ?? null, keep > 0,
-      patch.change_reason ?? null, approval?.consolidatedFrom.id ?? null, approval?.consolidatedFrom.revision ?? null]);
+      patch.change_reason ?? null, approval?.consolidatedFrom.id ?? null, approval?.consolidatedFrom.revision ?? null,
+      this.pointInTimeReads]);
     if (!row) return undefined;
     const { retained, ...live } = row;
     if (retained !== Number(keep > 0)) throw new Error("The replaced memory revision could not be retained.");
@@ -705,7 +744,7 @@ export class MemoryStore {
       UPDATE lucid_memory.memories AS target SET text = NULL, metadata = NULL, source_ref = NULL, edit_revision = NULL,
         evidence_refs = NULL,
         embedding_revision = NULL, embedding_identity = NULL, embedding = NULL,
-        deleted_at = deletion_time.stamp, updated_at = deletion_time.stamp
+        deleted_at = deletion_time.stamp, updated_at = deletion_time.stamp, history_tracked = false
       FROM deletion_time
       WHERE target.workspace_id = deletion_time.workspace_id AND target.user_id = deletion_time.user_id
         AND target.id = deletion_time.id

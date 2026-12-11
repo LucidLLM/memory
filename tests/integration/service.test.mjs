@@ -96,6 +96,109 @@ async function proveAuditorScope({ database, workspace, cursorSecret }) {
   }
 }
 
+async function provePointInTimeReads({ database, service, apiKey, workspace, workspaceBKey, cursorSecret }) {
+  const userId = "point-in-time-fixture +/青";
+  const principals = [{ key: apiKey, workspace }, { key: workspaceBKey, workspace: "timeline-other-workspace" }];
+  const app = createMemoryApp({ pool: database, cursorSecret, principals, pointInTimeReads: true });
+  const server = createServer(app);
+  const baseUrl = `http://127.0.0.1:${await listen(server)}`;
+  const sdk = createMemoryClient({ baseUrl, apiKey });
+  const liveSdk = createMemoryClient({ baseUrl: service, apiKey });
+  const boundary = async (id) => {
+    const { rows: [row] } = await database.query(`
+      SELECT history_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+    `, [workspace, userId, id]);
+    return row.history_at.toISOString();
+  };
+  const later = () => database.query("SELECT pg_sleep(0.004)");
+  const missing = { status: 404, code: "not_found" };
+  const path = (id, asOf) => `${endpoint}/${id}?${new URLSearchParams({ user_id: userId, as_of: asOf })}`;
+  try {
+    const legacy = await liveSdk.add({ userId, text: "Synthetic legacy revision" });
+    const legacyTarget = { userId, id: legacy.id };
+    await assert.rejects(sdk.get({ ...legacyTarget, asOf: legacy.createdAt }), missing);
+    error(await request(service, path(legacy.id, legacy.createdAt), { key: apiKey }), 400, "validation_error");
+    await later();
+    await sdk.update({ ...legacyTarget, patch: { text: "Synthetic first tracked revision", retainHistory: true, ifRevision: legacy.id } });
+    await assert.rejects(sdk.get({ ...legacyTarget, asOf: legacy.createdAt }), missing);
+    assert.equal((await sdk.history(legacyTarget)).items[0].text, "Synthetic legacy revision");
+
+    // A future stored modification simulates a clock moving backwards before the first tracked edit.
+    const regressed = await liveSdk.add({ userId, text: "Synthetic legacy clock fixture" });
+    const regressedTarget = { userId, id: regressed.id };
+    const { rows: [{ updated_at: future }] } = await database.query(`
+      UPDATE lucid_memory.memories SET updated_at = clock_timestamp() + interval '1 minute'
+      WHERE workspace_id = $1 AND user_id = $2 AND id = $3 RETURNING updated_at
+    `, [workspace, userId, regressed.id]);
+    await sdk.update({ ...regressedTarget, patch: { text: "Synthetic edit after clock drift", ifRevision: regressed.id } });
+    assert.equal(await boundary(regressed.id), future.toISOString());
+    await assert.rejects(sdk.get({ ...regressedTarget, asOf: new Date().toISOString() }), missing);
+
+    const evidenceRef = "fixture.timeline.withdrawal";
+    const safetyRef = "fixture.timeline.remaining";
+    const created = await sdk.add({
+      userId, text: "Synthetic first revision", metadata: { value: 1 }, sourceRef: "fixture.timeline.source",
+      evidenceRefs: [evidenceRef, safetyRef],
+    });
+    const target = { id: created.id, userId };
+    const start = await boundary(created.id);
+    const original = await sdk.get(target);
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+    error(await request(baseUrl, path(created.id, "2026-01-01T00:00:00Z"), { key: apiKey }), 400, "validation_error");
+    error(await request(baseUrl, path(created.id, start), { key: workspaceBKey }), 404, "not_found");
+    await assert.rejects(sdk.get({ ...target, userId: "other-user", asOf: start }), missing);
+    await assert.rejects(sdk.get({ ...target, asOf: "9999-01-01T00:00:00.000Z" }), missing);
+
+    await later();
+    const revised = await sdk.update({ ...target, patch: {
+      text: "Synthetic revised memory", metadata: { value: 2 }, evidenceRefs: [evidenceRef, safetyRef],
+      ifRevision: original.revision, retainHistory: true,
+    } });
+    const editAt = await boundary(created.id);
+    assert.ok(editAt > start);
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+    assert.deepEqual(await sdk.get({ ...target, asOf: editAt }), revised);
+    await assert.rejects(database.query(`
+      UPDATE lucid_memory.memory_revisions SET history_until = history_from - interval '1 millisecond'
+      WHERE workspace_id = $1 AND user_id = $2 AND memory_id = $3
+    `, [workspace, userId, created.id]), { code: "23514", constraint: "memory_revision_history_interval" });
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+
+    // This intervening disabled write preserves the legacy history view but establishes no captured revision.
+    await later();
+    const disabled = await liveSdk.update({ ...target, patch: { text: "Synthetic untracked edit", ifRevision: revised.revision, retainHistory: true } });
+    const gap = await boundary(created.id);
+    await later();
+    const resumed = await sdk.update({ ...target, patch: {
+      text: "Synthetic resumed revision", evidenceRefs: [evidenceRef, safetyRef], ifRevision: disabled.revision, retainHistory: true,
+    } });
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+    await assert.rejects(sdk.get({ ...target, asOf: editAt }), missing);
+    await assert.rejects(sdk.get({ ...target, asOf: gap }), missing);
+    assert.deepEqual(await sdk.get({ ...target, asOf: await boundary(created.id) }), resumed);
+
+    const withdrawal = { userId, evidenceRef };
+    const review = await sdk.previewEvidenceWithdrawal(withdrawal);
+    await later();
+    const receipt = await sdk.applyEvidenceWithdrawal({
+      ...withdrawal, reviewToken: review.reviewToken, items: review.items.map(({ id, revision }) => ({ id, revision })),
+    });
+    assert.deepEqual(receipt, { deletedIds: [], keptIds: [created.id] });
+    const withdrawnAt = await boundary(created.id);
+    const surviving = await sdk.get({ ...target, asOf: withdrawnAt });
+    assert.deepEqual(surviving.evidenceRefs, [safetyRef]);
+    assert.equal(surviving.updatedAt, resumed.updatedAt);
+    assert.notEqual(surviving.revision, resumed.revision);
+    await assert.rejects(sdk.get({ ...target, asOf: start }), missing);
+
+    await sdk.delete(target);
+    await assert.rejects(sdk.get({ ...target, asOf: withdrawnAt }), missing);
+    console.log("Point-in-time revision checks covered legacy adoption, boundaries, scope, interrupted coverage, withdrawal and deletion.");
+  } finally {
+    await closeServer(server);
+  }
+}
+
 async function proveBffReceiptRecovery({ service, database, apiKey, workspace }) {
   const owner = "demo-riley";
   const key = "fixture-bff-receipt-recovery";
@@ -1225,7 +1328,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1409,7 +1512,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1437,7 +1540,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
@@ -1699,6 +1802,13 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         const { sequence, event_hash } = historicalEvents.at(-1);
         historicalAnchor = { workspace_id: workspace, user_id: owner, sequence, event_hash };
       }
+      if (baselineVersion === 20) {
+        const normalized = await readFile(path + "020_normalized_revisions.sql", "utf8");
+        const checksum = "eae9e2f478e22c0864d0c2c89ceb78f904c3d9ad3cd5b0c26231518d75d2198b";
+        assert.equal(createHash("sha256").update(normalized).digest("hex"), checksum);
+        await previous.query(normalized);
+        await previous.query("INSERT INTO lucid_memory.schema_migrations VALUES (20, $1, $2)", [checksum, time]);
+      }
       const before = (await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
       const ledgerBefore = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
       await runCommand("status", 1, '"status":"unmigrated"', previousEnv);
@@ -1747,7 +1857,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
@@ -2091,6 +2201,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     key: apiKey, method: "POST", body: { user_id: user, query: "synthetic semantic request", mode: "semantic" },
   }), 503, "semantic_unavailable");
   await proveAuditorScope({ database, workspace, cursorSecret });
+  await provePointInTimeReads({ database, service, apiKey, workspace, workspaceBKey, cursorSecret });
   await proveConsolidationDiscovery({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
   await proveConsolidationPreview({ baseUrl: scoped, apiKey, workspaceBKey });
   await proveEvidenceLookup({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });

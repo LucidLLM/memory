@@ -43,7 +43,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | `POST /v1/memories/evidence/withdrawal/preview` | Body `{user_id,evidence_ref}` | `200`, `{items,review_token}` with the proposed effects and reviewed revisions |
 | `POST /v1/memories/evidence/withdrawal/apply` | Body `{user_id,evidence_ref,items,review_token}` with the complete reviewed `{id,revision}` set | `200`, `{deleted_ids,kept_ids}` |
 | `POST /v1/memories/profile/refresh` | Body `{user_id,keys}` | `200`, `{attributes}` with typed values and current revision evidence |
-| `GET /v1/memories/{id}` | Query `user_id` | `200`, Memory record |
+| `GET /v1/memories/{id}` | Query `user_id`, optional `as_of` on enabled services | `200`, Memory record |
 | `GET /v1/memories/{id}/previous` | Query `user_id` | `200`, `{current_revision,previous}` for a scoped live record |
 | `GET /v1/memories/{id}/history` | Query `user_id` | `200`, `{current_revision,items}` with up to five retained predecessors |
 | `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?,retain_history?,change_reason?,evidence_refs?}` with text, metadata or evidence | `200`, updated Memory record |
@@ -54,6 +54,16 @@ From schema revision 16, the first successful direct DELETE of a live record com
 Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
 
 A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when supplied at creation or inherited through an approved consolidation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
+
+## Read one memory at a point in time
+
+On schema 21 with [point-in-time reads enabled](operations.md#enable-point-in-time-reads), send `as_of` alongside `user_id` to `GET /v1/memories/{id}`. The instant must use UTC with exactly three fractional digits, for example `2026-01-02T03:04:05.678Z`. The bearer supplies the workspace and requires the existing read permission. The result uses the ordinary Memory shape with the selected revision's text, metadata, source, evidence and update time. Leave out `as_of` for the ordinary live read.
+
+Tracked history starts with a create, edit or consolidation performed while the feature is enabled. Earlier data still follows the ordinary history contract. The database assigns an effective write time while applying each committed state change. Boundaries for a record never move backwards. Each retained revision covers its start instant up to, but excluding, the next boundary. A later state wins when writes share a millisecond. Until a write commits, a concurrent reader can still see the previous revision even if the effective write time has passed. A failed or rolled-back write establishes no boundary.
+
+A retained snapshot needs both a tracked start and an edit that records its end while retaining it. The existing retention flags and five-predecessor bound still apply. Disabled writes, pruned snapshots and requests before the first tracked write can leave uncovered intervals. A successful evidence withdrawal starts fresh coverage for every touched survivor, and deletion via any path clears historical text. A new read of a touched survivor can start at the withdrawal's effective instant while tracking is enabled.
+
+Invalid timestamps or supplied `as_of` on a disabled service return `400 validation_error`. Future or uncovered times, instants before the new withdrawal boundary of a touched record, deleted records and unknown or out-of-scope IDs return `404 not_found`. List, search, previous and history routes keep their existing query parameters. The bundled demo accepts live reads only.
 
 ## Read one audit event header
 
@@ -189,7 +199,7 @@ PATCH can retain the immediate predecessor with `retain_previous: true` or `reta
 
 If PostgreSQL reaches its lock timeout during a guarded edit, the service returns `503 unavailable` and leaves the edit unapplied. After the lock clears, retry with the original `if_revision`. If another caller edited the record, the precondition still returns `409 revision_conflict`.
 
-Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or a previous object with `revision`, `text`, `metadata`, `updated_at` and optional `evidence_refs`. Missing, deleted and out-of-scope records return the existing 404 response. The retained snapshot is available only from the history routes. Search indexes live text.
+Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or a previous object with `revision`, `text`, `metadata`, `updated_at` and optional `evidence_refs`. Missing, deleted and out-of-scope records return the existing 404 response. History routes return the retained snapshot. Enabled deployments can also query tracked snapshots with a [point-in-time read](#read-one-memory-at-a-point-in-time). Search indexes live text.
 
 A pre-E03 service rejects `retain_previous` and does not serve the `/previous` route.
 

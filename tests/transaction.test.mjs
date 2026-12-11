@@ -362,7 +362,7 @@ test("create rejects withdrawn evidence and still honors the scoped create recei
           return { rows: [{ ...prior, memory_id: insertedId }] };
         } else if (statement.startsWith("INSERT INTO lucid_memory.memories ")) {
           assert.ok(!revoked, name);
-          assert.deepEqual(values, [...scopeValues, insertedId, input.text, "{}", null, created, input.evidence_refs]);
+          assert.deepEqual(values, [...scopeValues, insertedId, input.text, "{}", null, created, input.evidence_refs, false]);
           return { rowCount: 1 };
         } else if (statement.startsWith("SELECT pg_catalog.pg_advisory_xact_lock(")) {
           assert.deepEqual(values, scopeValues);

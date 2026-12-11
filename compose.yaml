@@ -43,6 +43,7 @@ services:
       MEMORY_WORKSPACE_ID: ${MEMORY_WORKSPACE_ID:-local-memory}
       MEMORY_HOST: 0.0.0.0
       MEMORY_PORT: "8787"
+      MEMORY_POINT_IN_TIME_READS: "${MEMORY_POINT_IN_TIME_READS:-false}"
     ports:
       - target: 8787
         published: "${MEMORY_PUBLISHED_PORT:-8787}"

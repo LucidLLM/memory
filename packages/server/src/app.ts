@@ -110,6 +110,7 @@ export type MemoryAppOptions = {
   embedding?: MemoryEmbeddingProvider | undefined;
   accepting?: () => boolean;
   readiness?: ReadinessGate;
+  pointInTimeReads?: boolean;
   log?: (event: RequestEvent) => void;
 };
 export type MemoryAppCredentialOptions = Omit<MemoryAppOptions, "principals"> & {
@@ -145,7 +146,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
     return embedding;
   }
 
-  const store = new MemoryStore(options.pool, options.cursorSecret);
+  const store = new MemoryStore(options.pool, options.cursorSecret, options.pointInTimeReads);
   const cursors = listCursors(options.cursorSecret);
   const evidencePages = evidenceCursors(options.cursorSecret);
   const retentionPages = retentionCursors(options.cursorSecret);
@@ -440,22 +441,31 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             response.status(200).json(result);
             return;
           }
-          case "getMemory":
-          case "patchMemory":
+          case "getMemory": {
+            const { user_id: user, as_of: at } = parse(schemas.GetMemoryQuery, query);
+            const { id } = parse(schemas.IdPath, request.params);
+            if (at !== undefined && !options.pointInTimeReads) throw badRequest();
+            await requireReady();
+            const scope = { workspace: authority, user };
+            const result = at === undefined ? await store.get(scope, id) : await store.getAsOf(scope, id, at);
+            if (!result) throw missing();
+            response.status(200).json(result);
+            return;
+          }
           case "deleteMemory": {
             const { user_id: user } = parse(schemas.UserQuery, query);
             const { id } = parse(schemas.IdPath, request.params);
-            const scope = { workspace: authority, user };
-            const patch = operation.id === "patchMemory" ? parse(schemas.Patch, await readJson(request, response)) : undefined;
             await requireReady();
-            if (operation.id === "deleteMemory") {
-              if (!await store.delete(scope, requireAuthority(principalId), id)) throw missing();
-              response.status(204).end();
-              return;
-            }
-            const result = patch
-              ? await store.patch(scope, requireAuthority(principalId), id, patch)
-              : await store.get(scope, id);
+            if (!await store.delete({ workspace: authority, user }, requireAuthority(principalId), id)) throw missing();
+            response.status(204).end();
+            return;
+          }
+          case "patchMemory": {
+            const { user_id: user } = parse(schemas.UserQuery, query);
+            const { id } = parse(schemas.IdPath, request.params);
+            const patch = parse(schemas.Patch, await readJson(request, response));
+            await requireReady();
+            const result = await store.patch({ workspace: authority, user }, requireAuthority(principalId), id, patch);
             if (result === "conflict") throw new HttpError(409, "revision_conflict");
             if (result === "evidence_revoked") throw new HttpError(409, result);
             if (!result) throw missing();

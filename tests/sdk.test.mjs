@@ -22,7 +22,7 @@ function publicArgs(call, args) {
   const {
     user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, evidence_refs: evidenceRefs,
     evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
-    metadata_equals: metadataEquals, ...rest
+    metadata_equals: metadataEquals, as_of: asOf, ...rest
   } = args;
   if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
   if (call === "preview_consolidation") return [{ userId, keepId: rest.keep_id, removeId: rest.remove_id }];
@@ -43,6 +43,7 @@ function publicArgs(call, args) {
   return [{ userId, ...rest, ...(sourceRef === undefined ? {} : { sourceRef }),
     ...(createdFrom === undefined ? {} : { createdFrom }),
     ...(createdThrough === undefined ? {} : { createdThrough }),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(evidenceRef === undefined ? {} : { evidenceRef }),
     ...(reviewToken === undefined ? {} : { reviewToken }),
     ...(evidenceRefs === undefined ? {} : { evidenceRefs }),
@@ -561,6 +562,20 @@ test("public SDK error constructors preserve kind, fixed messages and correlatio
     const { kind, status, code, requestId, retryable } = failure;
     assert.deepEqual({ kind, status, code, requestId, retryable }, expected);
   }
+});
+
+test("point-in-time get rejects malformed instants and preserves scoped missing errors", async () => {
+  let sent = 0;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => {
+    sent++;
+    return response(404, { error: { code: "not_found", message: "The resource was not found.", request_id: sampleId } });
+  } });
+  await assert.rejects(sdk.get({ userId: user, id: sampleId, asOf: "0000-01-01T00:00:00.000Z" }), { kind: "validation" });
+  assert.equal(sent, 0);
+  await assert.rejects(sdk.get({ userId: user, id: sampleId, asOf: receipt.created_at }), {
+    kind: "http", status: 404, code: "not_found", requestId: sampleId,
+  });
+  assert.equal(sent, 1);
 });
 
 test("safe error categories preserve bounded correlation without messages or injected faults", async () => {

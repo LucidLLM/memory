@@ -87,6 +87,8 @@ if (memory.revision) {
 }
 ```
 
+On an enabled service, `client.get({ userId, id, asOf })` reads the retained revision at a UTC instant with millisecond precision, for example `"2026-01-02T03:04:05.678Z"`. Handle `404 not_found` when the time is outside available coverage. A browser host must explicitly authorize and forward this parameter. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+
 A stale guarded write reports `MemoryApiError` with status 409 and code `revision_conflict`. Read the latest record and let the caller decide how to reconcile the draft. This applies to the Node and browser clients. Older servers reject the supplied guard.
 
 ## Inspect several revisions

@@ -18,6 +18,7 @@ This workspace runs LucidLLM Memory as an independently deployable Node.js 24 ES
 | `MEMORY_WORKSPACE_ID` | Trusted workspace in single-bearer mode. File mode takes the workspace from each configured credential. |
 | `MEMORY_CURSOR_SECRET` | Stable high-entropy signing key for list cursors. |
 | `MEMORY_PORT` | HTTP port, default `8787` for the local service. |
+| `MEMORY_POINT_IN_TIME_READS` | Defaults to `false`. Set `true` after schema 21 migration to enable [point-in-time reads and capture](../../docs/operations.md#enable-point-in-time-reads). |
 | `MEMORY_HOST` | Bind address, default `127.0.0.1`. |
 
 The local default binds to loopback. Wider deployment uses TLS at the ingress and an explicit network binding. The environment table gives the configuration names for source installs. Inject secrets through the operator's process environment.
