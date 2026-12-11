@@ -34,7 +34,7 @@ Run the fast contributor gate from the repository root.
 bash scripts/autodev-verify quality
 ```
 
-The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only browser verification workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C on pull requests and pushes to `main` or `automation/lucid-memory-subscription`, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
+The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only browser verification workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C on pull requests and pushes to `main`, `automation/lucid-memory-subscription` or `roadmap/auditable-memory`, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
 
 For a behavior change, record the oldest supported caller or stored state, add a matching regression or acceptance check, and include the focused and cumulative results against the tested commit. Record coverage for changed executable code and name the test that proves each changed critical branch. Preserve first-failure evidence before retrying and record the reason for any exclusion and its compensating check.
 
@@ -539,6 +539,20 @@ The browser also refuses a changed or deleted predecessor and holds a genuine re
 Use the [synthetic CLI walkthrough](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal) against a disposable service on schema 11 or later. Confirm that preview leaves both facts searchable. Approve the displayed revisions, then check that the withdrawn-only fact is absent, the independently supported fact is still searchable with its remaining evidence, affected profile fields reflect the live records and evidence lookup has no matches.
 
 Use the disposable PostgreSQL integration gate to check the write and replay boundary. Exercise an intervening edit or additional matching record before approval, a changed or cross-scope review token, retained-history removal and trimming, unaffected workspace and user scopes, a repeated exact approval and rejection of a later attempt to attach the same ID. Check lexical and semantic visibility independently. A synthetic embedding test verifies vector lifecycle and scope without measuring external provider quality.
+
+## Audit conformance
+
+The 1C gate includes [audit conformance](../tests/integration/audit-conformance.mjs) on a disposable PostgreSQL 16 database. The fixture uses the compiled standalone service and public TypeScript SDK. Build the workspace and set the local Docker socket before running the focused check.
+
+```sh
+node --test --test-name-pattern 'audit conformance' tests/integration/service.test.mjs
+```
+
+- Submit a reviewed withdrawal concurrently and compare the two receipts and the single ledger event. Verify that recall drops the withdrawn-only fact and retains the independently supported fact.
+- Run the consumer walkthrough and match the exact ordered returned revision IDs and principal to the stored receipt by request ID. Compare the application's model input with its separate invocation record and confirm erased content is unavailable.
+- Capture and sign the sequence boundaries independently of the HTTP export. Verify the exact scoped range offline after removing the disposable service and database. Reject wrong-role, wrong-user and wrong-workspace requests, modified data, missing events and a mismatched signing key.
+
+The PostgreSQL suite separately covers [receipt persistence failures](../tests/integration/lexical-recall-receipts.mjs), expired history, and withdrawal rollback and replay. These fixtures cover LucidLLM Memory behavior through HTTP v1. A cross-vendor suite requires a shared contract and a participating second implementation.
 
 ## Root commands and CI
 

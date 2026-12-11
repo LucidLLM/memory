@@ -234,11 +234,22 @@ def check_lexical_evaluation(report):
 
 def check_live(tap_path, phase):
     report = tap_path.read_text(encoding="utf-8")
-    fields = dict(re.findall(r"^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]+)$", report, re.MULTILINE))
-    expected = {"tests": "1", "pass": "1", "fail": "0", "cancelled": "0", "skipped": "0", "todo": "0"}
-    if fields != expected or len(re.findall(r"^# Phase 1A verified:", report, re.MULTILINE)) != 10:
+    summary = re.findall(r"^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]+)$", report, re.MULTILINE)
+    fields = dict(summary)
+    if (len(summary) != 6 or len(fields) != 6 or fields["tests"] == "0" or fields["pass"] != fields["tests"]
+            or any(fields[label] != "0" for label in ("fail", "cancelled", "skipped", "todo"))):
+        raise SystemExit("The live PostgreSQL suite must run every selected test successfully.")
+    if len(re.findall(r"^# Phase 1A verified:", report, re.MULTILINE)) != 10:
         raise SystemExit("The live PostgreSQL suite must execute every Phase 1A acceptance group.")
     print("Verified all 10 live PostgreSQL and HTTP acceptance groups.")
+    for case in (
+        "audit conformance joins reviewed withdrawal, durable recall and independently verified export",
+        "opt-in lexical recall receipts record exactly the scoped response before success",
+        "operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL",
+    ):
+        if len(re.findall(rf"^ok [1-9][0-9]* - {re.escape(case)}$", report, re.MULTILINE)) != 1:
+            raise SystemExit(f"The live PostgreSQL suite must pass the required audit case: {case}.")
+    print("Verified audit conformance, receipt persistence and history expiry.")
     if phase in ("1B", "1C", "1D", "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11", "E12"):
         if len(re.findall(r"^# Phase 1B verified:", report, re.MULTILINE)) != 2:
             raise SystemExit("The live SDK suite must prove both installed-consumer acceptance groups.")

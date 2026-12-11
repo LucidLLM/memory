@@ -23,6 +23,7 @@ import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
 import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
+import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveLexicalRecallReceipts } from "./lexical-recall-receipts.mjs";
 import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
 import { proveStandaloneCliMatrix, proveStartupDrain } from "./standalone-cli-matrix.mjs";
@@ -1276,6 +1277,7 @@ test("reviewed memory erasure rolls back failed projections, audit or receipt wr
 test("scoped history pruning batches expired revisions and preserves authorized replay", { timeout }, proveHistoryPrune);
 
 test("history pruning rolls back incomplete deletes, audit or receipt writes", { timeout }, proveHistoryPruneRollback);
+test("audit conformance joins reviewed withdrawal, durable recall and independently verified export", { timeout }, proveAuditConformance);
 test("opt-in lexical recall receipts record exactly the scoped response before success", { timeout }, proveLexicalRecallReceipts);
 
 test("scoped history hold protects destructive writes and survives restart", { timeout }, proveHistoryHold);
