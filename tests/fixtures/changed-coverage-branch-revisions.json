@@ -340,6 +340,158 @@
           ]
         }
       ]
+    },
+    "4e930d2763636be553c167c7c850294be444b15d3bedcc4c340dfbe4092aead8": {
+      "reviews": [
+        {
+          "owners": [
+            22,
+            30,
+            99,
+            101,
+            102,
+            104,
+            105,
+            106,
+            112,
+            122,
+            124
+          ],
+          "anchors": {
+            "22": 1,
+            "30": 2,
+            "99": 2,
+            "101": 2,
+            "102": 2,
+            "104": 2,
+            "105": 3,
+            "106": 5,
+            "112": 1,
+            "114": 4,
+            "116": 1,
+            "118": 1,
+            "120": 1,
+            "121": 1,
+            "122": 2,
+            "123": 1,
+            "124": 2,
+            "126": 1,
+            "128": 1
+          },
+          "checks": [
+            "offline evaluation reports exact labeled results without contacting a configured service",
+            "offline evaluation rejects trailing arguments before accessing the service",
+            "extraction cancels on nonexact approval or EOF without calling the service",
+            "approved extraction saves the exact reviewed input and replays its receipt",
+            "stale extraction confirms an empty withdrawal before attempting the reviewed save",
+            "stale extraction rejects a conflicting write with a different error code",
+            "extraction reports configuration and service failures without leaking upstream details",
+            "compiled extraction command prints its cancellation result on EOF",
+            "opt-in Ollama saves the exact approved evidence and provenance using the public SDK",
+            "local model extraction can abstain or await approval without contacting Memory",
+            "withdrawal blocks the exact reviewed Ollama proposal",
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "invalid or drifting Ollama replies fail without service calls or upstream details",
+            "a fresh process reviews and replays the immutable proposal after an ambiguous response",
+            "invalid or differently scoped checkpoints fail before preview and HTTP",
+            "resume reports a withdrawn source and preserves unrelated errors"
+          ]
+        },
+        {
+          "owners": [
+            22,
+            30,
+            59,
+            61,
+            68,
+            73,
+            84,
+            85,
+            98,
+            99,
+            101,
+            102,
+            104,
+            105,
+            106,
+            109,
+            112,
+            114,
+            116,
+            122,
+            124,
+            133,
+            139,
+            140,
+            143,
+            144,
+            150,
+            172
+          ],
+          "anchors": {
+            "22": 1,
+            "30": 2,
+            "61": 2,
+            "63": 1,
+            "68": 4,
+            "69": 2,
+            "73": 2,
+            "74": 2,
+            "77": 1,
+            "86": 1,
+            "87": 1,
+            "98": 3,
+            "99": 2,
+            "101": 2,
+            "102": 2,
+            "104": 2,
+            "105": 3,
+            "106": 5,
+            "109": 3,
+            "112": 1,
+            "114": 4,
+            "116": 1,
+            "118": 1,
+            "120": 1,
+            "121": 1,
+            "122": 2,
+            "123": 1,
+            "124": 2,
+            "126": 1,
+            "128": 1,
+            "133": 1,
+            "135": 1,
+            "139": 1,
+            "141": 1,
+            "143": 1,
+            "144": 1,
+            "149": 1,
+            "150": 1,
+            "156": 1,
+            "161": 1,
+            "173": 1,
+            "175": 1
+          },
+          "checks": [
+            "offline evaluation reports exact labeled results without contacting a configured service",
+            "offline evaluation rejects trailing arguments before accessing the service",
+            "extraction cancels on nonexact approval or EOF without calling the service",
+            "approved extraction saves the exact reviewed input and replays its receipt",
+            "stale extraction confirms an empty withdrawal before attempting the reviewed save",
+            "stale extraction rejects a conflicting write with a different error code",
+            "extraction reports configuration and service failures without leaking upstream details",
+            "compiled extraction command prints its cancellation result on EOF",
+            "opt-in Ollama saves the exact approved evidence and provenance using the public SDK",
+            "local model extraction can abstain or await approval without contacting Memory",
+            "withdrawal blocks the exact reviewed Ollama proposal",
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "invalid or drifting Ollama replies fail without service calls or upstream details",
+            "a fresh process reviews and replays the immutable proposal after an ambiguous response",
+            "invalid or differently scoped checkpoints fail before preview and HTTP",
+            "resume reports a withdrawn source and preserves unrelated errors"
+          ]
+        }
+      ]
     }
   },
   "examples/plain/src/withdraw-evidence.ts": {
@@ -6663,6 +6815,56 @@
             "Revision history verified: schema-21 snapshots stayed readable without invented reasons after upgrade.",
             "standalone history retention requires a bounded day count and point-in-time reads",
             "operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL"
+          ]
+        }
+      ]
+    }
+  },
+  "examples/plain/src/ollama-extraction.ts": {
+    "670600c7c3e1b5e36b7c3146ed98826e04b635d5b845b92608993210a5ec95a3": {
+      "reviews": [
+        {
+          "owners": [
+            21,
+            26,
+            33,
+            43,
+            44,
+            46,
+            50,
+            51,
+            53,
+            57,
+            79,
+            82,
+            85,
+            88
+          ],
+          "anchors": {
+            "21": 2,
+            "26": 1,
+            "29": 1,
+            "37": 1,
+            "43": 1,
+            "44": 2,
+            "46": 1,
+            "50": 1,
+            "51": 2,
+            "53": 3,
+            "55": 1,
+            "57": 2,
+            "59": 1,
+            "79": 4,
+            "82": 2,
+            "85": 2,
+            "88": 2
+          },
+          "checks": [
+            "opt-in Ollama saves the exact approved evidence and provenance using the public SDK",
+            "local model extraction can abstain or await approval without contacting Memory",
+            "withdrawal blocks the exact reviewed Ollama proposal",
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "invalid or drifting Ollama replies fail without service calls or upstream details"
           ]
         }
       ]

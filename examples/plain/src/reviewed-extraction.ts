@@ -9,28 +9,31 @@ import { pathToFileURL } from "node:url";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 import { formatFailure } from "./cli.js";
 import { evaluateFixture, extractFixture, fixtureProvenance, meetingSource as source } from "./extraction-fixture.js";
+import { extractWithOllama } from "./ollama-extraction.js";
 
 const userPrefix = "reviewed-extraction-demo-";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hex = /^[0-9a-f]{64}$/u;
 const maxCheckpointBytes = 4096;
 
-function propose(userId: string, proposalId: string) {
-  const extracted = extractFixture(source);
+type ModelFact = NonNullable<Awaited<ReturnType<typeof extractWithOllama>>>;
+
+function propose(userId: string, proposalId: string, modelFact?: ModelFact) {
+  const extracted = modelFact ?? extractFixture(source);
   assert.ok(extracted);
   return {
     userId,
     source,
     text: extracted.text,
-    evidenceRefs: [extracted.evidenceRef],
+    evidenceRefs: [source.id],
     metadata: {
-      extraction: { proposal_id: proposalId, ...fixtureProvenance },
+      extraction: { proposal_id: proposalId, ...(modelFact?.provenance ?? fixtureProvenance) },
     },
   };
 }
 
-function newProposal() {
-  return propose(`${userPrefix}${randomUUID()}`, randomUUID());
+function newProposal(modelFact?: ModelFact) {
+  return propose(`${userPrefix}${randomUUID()}`, randomUUID(), modelFact);
 }
 
 type Proposal = ReturnType<typeof propose>;
@@ -93,9 +96,14 @@ export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessE
   input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
   const [command, path] = args;
   if (args.length === 1 && command === "--evaluate") return evaluateFixture();
-  const withdrawBeforeApproval = args.length === 1 && command === "--withdraw-before-approval";
-  const checkpointPath = args.length === 2 && (command === "--prepare" || command === "--resume") ? path : undefined;
-  if (args.length > 0 && !withdrawBeforeApproval && !checkpointPath) throw new Error("Invalid example argument.");
+  const withModelWithdrawal = args.length === 2 && args.includes("--ollama") &&
+    args.includes("--withdraw-before-approval");
+  const ollama = (args.length === 1 && command === "--ollama") || withModelWithdrawal;
+  const withdrawBeforeApproval = (args.length === 1 && command === "--withdraw-before-approval") ||
+    withModelWithdrawal;
+  const checkpointPath = args.length === 2 && path !== "--ollama" &&
+    (command === "--prepare" || command === "--resume") ? path : undefined;
+  if (args.length > 0 && !withdrawBeforeApproval && !checkpointPath && !ollama) throw new Error("Invalid example argument.");
   const baseUrl = env.MEMORY_BASE_URL;
   const apiKey = env.MEMORY_API_KEY;
   if (!baseUrl || !apiKey) throw new Error("Set MEMORY_BASE_URL and MEMORY_API_KEY for the disposable service.");
@@ -111,6 +119,10 @@ export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessE
       return { event: "prepared", proposal_id: proposal.metadata.extraction.proposal_id };
     }
     proposal = await readCheckpoint(checkpointPath, scope);
+  } else if (ollama) {
+    const modelFact = await extractWithOllama(env);
+    if (!modelFact) return { event: "no_proposal" };
+    proposal = newProposal(modelFact);
   } else {
     proposal = newProposal();
   }

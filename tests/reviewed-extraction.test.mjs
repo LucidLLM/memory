@@ -206,6 +206,168 @@ test("compiled extraction command prints its cancellation result on EOF", async 
   assert.deepEqual(calls, []);
 });
 
+const model = "local/extraction:synthetic";
+const modelDigest = "c1".repeat(32);
+const modelText = "Send a written agenda before each meeting.";
+const tags = { models: [{ name: model, digest: modelDigest }] };
+
+function generation(text = modelText) {
+  return { model, done: true, done_reason: "stop", response: JSON.stringify({ text }) };
+}
+
+async function ollamaFixture(t) {
+  const provider = await fixture(t);
+  const service = await fixture(t);
+  return { provider, service, env: {
+    ...service.env,
+    MEMORY_OLLAMA_BASE_URL: provider.env.MEMORY_BASE_URL,
+    MEMORY_OLLAMA_MODEL: model,
+    MEMORY_OLLAMA_MODEL_DIGEST: modelDigest,
+  } };
+}
+
+test("opt-in Ollama saves the exact approved evidence and provenance using the public SDK", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  provider.responses.push([200, tags], [200, generation()], [200, tags]);
+  const receipt = { id, created_at: date };
+  service.responses.push([201, receipt], [201, receipt], [200, ({ user_id, text, metadata, evidence_refs }) => (
+    { id, revision: id, user_id, text, metadata, evidence_refs, created_at: date, updated_at: date }
+  )]);
+
+  const { preview, status } = successful(await runCli(["--ollama"], env));
+  const { source, user_id, text, metadata, evidenceRefs } = preview;
+  const { proposal_id } = metadata.extraction;
+  assert.equal(text, modelText);
+  assert.deepEqual(evidenceRefs, [source.id]);
+  assert.deepEqual(provider.calls.map(({ method, url }) => [method, url]), [
+    ["GET", "/api/tags"], ["POST", "/api/generate"], ["GET", "/api/tags"],
+  ]);
+  assert.ok(provider.calls.every(({ authorization, key }) => authorization === undefined && key === undefined));
+  const { system, ...request } = provider.calls[1].body;
+  assert.deepEqual(request, {
+    model, prompt: source.text, stream: false,
+    format: { type: "object", properties: { text: { type: ["string", "null"], maxLength: 512 } },
+      required: ["text"], additionalProperties: false },
+    options: { temperature: 0, num_predict: 256 },
+  });
+  assert.equal(typeof system, "string");
+  assert.deepEqual(metadata.extraction, {
+    model, model_version: modelDigest, prompt_version: "1",
+    prompt_sha256: createHash("sha256").update(system, "utf8").digest("hex"), proposal_id,
+  });
+  assert.deepEqual(status, { event: "saved", proposal_id, memory_id: id });
+  assert.deepEqual(service.calls.slice(0, 2), Array.from({ length: 2 }, () => ({
+    method: "POST", url: memory, key: proposal_id, authorization: `Bearer ${apiKey}`,
+    body: { user_id, text, metadata, evidence_refs: evidenceRefs },
+  })));
+  assert.equal(service.calls[2].url, `${memory}/${id}?user_id=${user_id}`);
+});
+
+test("local model extraction can abstain or await approval without contacting Memory", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  const { preview: fixturePreview } = await run([], env, "");
+  assert.equal(fixturePreview.metadata.extraction.model, "synthetic-meeting-extractor");
+  assert.equal((await invoke(["--evaluate"], env)).status.event, "evaluation");
+  const directory = await mkdtemp(join(tmpdir(), "reviewed-extraction-ollama-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "proposal.json");
+  const checkpointEnv = { ...env, MEMORY_EXTRACTION_SCOPE_KEY: sealKey };
+  assert.equal((await invoke(["--prepare", path], checkpointEnv)).status.event, "prepared");
+  assert.equal((await run(["--resume", path], checkpointEnv, "")).status.event, "cancelled");
+  assert.deepEqual(provider.calls, []);
+
+  provider.responses.push([200, tags], [200, generation(null)], [200, tags]);
+  assert.deepEqual(await invoke(["--ollama"], env), {
+    status: { event: "no_proposal" }, output: "",
+  });
+  provider.responses.push([200, tags], [200, generation()], [200, tags]);
+  const { preview, status } = await run(["--ollama"], env, "APPROVE \n");
+  assert.deepEqual(status, { event: "cancelled", proposal_id: preview.metadata.extraction.proposal_id });
+  assert.equal(provider.calls.length, 6);
+  assert.deepEqual(service.calls, []);
+});
+
+test("withdrawal blocks the exact reviewed Ollama proposal", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  provider.responses.push([200, tags], [200, generation()], [200, tags]);
+  service.responses.push([200, { items: [], review_token: reviewToken }], [200, { deleted_ids: [], kept_ids: [] }],
+    [409, { error: { code: "evidence_revoked", message: "Withdrawn", request_id: requestId } }],
+    [200, { items: [], next_cursor: null }]);
+  const { preview, status } = await run([...staleMode, "--ollama"], env);
+  const { source, user_id, text, metadata, evidenceRefs } = preview;
+  const { proposal_id } = metadata.extraction;
+  assert.deepEqual(status, { event: "blocked", proposal_id, reason: "evidence_revoked" });
+  assert.deepEqual(service.calls.map(({ method, url, body, key }) => [method, url, body, key]), [
+    ["POST", `${memory}/evidence/withdrawal/preview`, { user_id, evidence_ref: source.id }, undefined],
+    ["POST", `${memory}/evidence/withdrawal/apply`, { user_id, evidence_ref: source.id, items: [], review_token: reviewToken }, undefined],
+    ["POST", memory, { user_id, text, metadata, evidence_refs: evidenceRefs }, proposal_id],
+    ["GET", `${memory}?user_id=${user_id}`, null, undefined],
+  ]);
+  assert.equal(provider.calls.length, 3);
+});
+
+test("Ollama configuration and mode validation prevents unintended provider calls", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  for (const args of [
+    ["--ollama", "--prepare", "proposal.json"], ["--prepare", "--ollama"], ["--resume", "--ollama"],
+    ["--ollama", "--evaluate"], ["--ollama", "--ollama"],
+  ]) {
+    await assert.rejects(invoke(args, env), { message: "Invalid example argument." });
+  }
+  await assert.rejects(invoke(["--ollama"], service.env), /Set MEMORY_OLLAMA_MODEL /);
+  for (const [key, value] of [
+    ["MEMORY_OLLAMA_BASE_URL", "http://127.1:11434"],
+    ["MEMORY_OLLAMA_BASE_URL", "http://127.0.0.1:11434/api"],
+    ["MEMORY_OLLAMA_BASE_URL", "https://127.0.0.1:11434"],
+    ["MEMORY_OLLAMA_MODEL", ""],
+    ["MEMORY_OLLAMA_MODEL", "untagged"],
+    ["MEMORY_OLLAMA_MODEL", `${"x".repeat(129)}:tag`],
+    ["MEMORY_OLLAMA_MODEL_DIGEST", ""],
+    ["MEMORY_OLLAMA_MODEL_DIGEST", "bad-digest"],
+  ]) {
+    await assert.rejects(invoke(["--ollama"], { ...env, [key]: value }), new RegExp("Set " + key + " "));
+  }
+  assert.deepEqual(provider.calls, []);
+  assert.deepEqual(service.calls, []);
+});
+
+test("invalid or drifting Ollama replies fail without service calls or upstream details", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  const unavailable = { models: [null, { name: "different:tag", digest: modelDigest }] };
+  const drifted = { models: [{ name: model, digest: "ff".repeat(32) }] };
+  for (const replies of [
+    [[302, { hidden: "provider details" }]],
+    [[200, { hidden: "provider details".repeat(5000) }]],
+    [[200, null]], [[200, unavailable]],
+    [[200, { models: [tags.models[0], tags.models[0]] }]],
+    [[200, drifted]],
+    ...[
+      null,
+      { ...generation(), model: "wrong:tag" },
+      { ...generation(), done: false },
+      { ...generation(), done_reason: "length" },
+      { ...generation(), response: {} },
+      { ...generation(), response: "broken JSON" },
+      { ...generation(), response: "null" },
+      { ...generation(), response: '{"evidence":"forged"}' },
+      { ...generation(), response: '{"text":"Send","evidence":"forged"}' },
+      generation(42), generation(""), generation("x".repeat(513)),
+      generation(" Send"), generation("Decision: Send"), generation("Send"), generation("Unsupported fact."),
+    ].map((result) => [[200, tags], [200, result]]),
+    [[200, tags], [200, generation()], [200, drifted]],
+  ]) {
+    provider.responses.push(...replies);
+    await assert.rejects(invoke(["--ollama"], env));
+    assert.deepEqual(provider.responses, []);
+  }
+
+  provider.responses.push([503, { hidden: "private upstream provider detail" }]);
+  const result = await runCli(["--ollama"], env);
+  assert.deepEqual(result, { exit: 1, out: "", err: '{"error":"Example failed."}\n' });
+  assert.deepEqual(provider.responses, []);
+  assert.deepEqual(service.calls, []);
+});
+
 async function checkpointFixture(t) {
   const service = await fixture(t);
   const directory = await mkdtemp(join(tmpdir(), "reviewed-extraction-test-"));

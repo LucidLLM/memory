@@ -153,6 +153,19 @@ Run `node examples/plain/dist/reviewed-extraction.js --withdraw-before-approval`
 
 The Memory service records the authenticated principal and created revision in its content-free audit event. The model and prompt provenance stays in memory metadata, and the source ID stays in the revision evidence. Use a disposable service because the walkthrough can commit an audit event, a scoped revocation or a synthetic memory. Dispose of the fixture after verification. [Mutation audit coverage](../../docs/operations.md#mutation-audit-coverage)
 
+### Review a proposal from local Ollama
+
+Use the same disposable Memory service with a separately running Ollama instance bound to `127.0.0.1`. Disable Ollama cloud features before starting it with `OLLAMA_NO_CLOUD=1` or its equivalent server configuration. Use a locally installed model that supports structured outputs and keep its tag fixed during the walkthrough. Set `MEMORY_OLLAMA_MODEL` to the model's explicit name and tag and `MEMORY_OLLAMA_MODEL_DIGEST` to the matching lowercase SHA-256 digest from the model list. The example checks the digest before and after generation. [Ollama local configuration](https://docs.ollama.com/faq) · [List models](https://docs.ollama.com/api/tags)
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:11434/api/tags
+node examples/plain/dist/reviewed-extraction.js --ollama
+```
+
+For a different Ollama port, set `MEMORY_OLLAMA_BASE_URL` to the HTTP origin on `127.0.0.1` and use that port when listing models. The CLI sends its fixed synthetic meeting note and extraction instructions to Ollama. It uses a 30-second deadline for the provider calls and accepts a bounded JSON response. The pilot accepts only the note's full verbatim decision or an abstention. The host supplies the evidence ID, and the preview shows the exact text, tag, manifest digest, and prompt version and digest. The manifest checks detect a visible tag change during the call.
+
+Type `APPROVE` to submit the preview to Memory or press Enter to cancel. A model abstention prints `no_proposal`. A provider failure, invalid output, or changed digest exits with a safe error before issuing a Memory request. Add `--withdraw-before-approval` and use the disposable admin credential to verify that the save is blocked after source withdrawal. Ollama proposals use this interactive path. The separate `--prepare`, `--resume`, and `--evaluate` modes use the fixture extractor. Stop the disposable Ollama and Memory instances after testing.
+
 ### Resume a saved proposal in a new process
 
 On Linux, run the two commands against the same disposable service and database. Keep the exact `MEMORY_BASE_URL`, `MEMORY_API_KEY` and bearer-to-workspace assignment for the life of the proposal. Set `MEMORY_EXTRACTION_SCOPE_KEY` in the private example environment to a separate random 32-byte value encoded as 64 lowercase hex characters. Preserve the key across processes and keep it out of the checkpoint directory.
