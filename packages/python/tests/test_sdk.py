@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AsyncMemoryClient, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, MemoryApiError, MemoryClient,
+    AsyncMemoryClient, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -43,6 +43,8 @@ def check_request(request, vector):
 
 
 def check_result(which, result, wire):
+    if which == "prune_history":
+        assert result == HistoryPruneReceipt(pruned_count=wire["pruned_count"])
     if which == "set_history_hold":
         assert result == HistoryHoldReceipt(held=wire["held"])
     if which == "get_audit_event_header":
@@ -167,6 +169,41 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_history_pruning_validates_counts_and_replays_the_explicit_key():
+    contracts = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    keys = []
+    payload = None
+
+    async def handler(request):
+        keys.append(request.headers["idempotency-key"])
+        if payload is None:
+            raise httpx.ReadError("response lost", request=request)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for user, key in ((_USER, ""), (_USER, None), ("", "fixture-prune")):
+            with pytest.raises(MemoryApiError) as failure:
+                client.prune_history(user_id=user, idempotency_key=key)
+            assert failure.value.kind == "validation"
+        assert keys == []
+        with pytest.raises(MemoryApiError) as failure:
+            client.prune_history(user_id=_USER, idempotency_key="fixture-prune")
+        assert failure.value.kind == "network"
+        assert keys == ["fixture-prune"]
+        for case in contracts["schemas"]:
+            if case["schema"] != "HistoryPruneReceipt":
+                continue
+            payload = case["input"]
+            if case["valid"]:
+                actual = client.prune_history(user_id=_USER, idempotency_key="fixture-prune")
+                assert actual == HistoryPruneReceipt(payload["pruned_count"])
+            else:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.prune_history(user_id=_USER, idempotency_key="fixture-prune")
+                assert failure.value.kind == "response"
+        assert set(keys) == {"fixture-prune"}
 
 
 def test_hold_rejects_bad_keys_and_malformed_or_mismatched_receipts():

@@ -15,6 +15,8 @@ The initial SDK supports health, readiness, add, list, search, get, update and d
 
 Use `retainHistory: true` on a guarded edit and `history({ userId, id })` to inspect up to five predecessors. Set optional `changeReason` on the guarded edit to explain why the previous revision was replaced. Reasons require schema revision 6. The browser host forwards the scoped history route. See the [history contract](../../docs/api.md#bounded-revision-history).
 
+In a trusted Node application with an admin credential, call `pruneHistory({ userId, idempotencyKey })` on a schema-24 or later service to remove one batch of expired predecessors. Reuse the key after a lost response. [Pruning API](../../docs/api.md#prune-expired-history)
+
 Use `evidenceRefs` on create or guarded edit to record the application-owned IDs that support that revision. Read them on live records and retained snapshots. See the [evidence contract](../../docs/api.md#revision-evidence).
 
 Call `discoverConsolidationCandidates({ userId })` for compact candidate ID groups. Inspect `truncated` and run pair preview before deciding. [Discovery contract](../../docs/api.md#discover-exact-duplicate-candidates).

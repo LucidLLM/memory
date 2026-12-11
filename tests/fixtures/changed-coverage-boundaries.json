@@ -160,5 +160,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Scoped history hold protects destructive writes and survives restart. The held history and its content-free receipt and audit outcome persist together.",
     "fault": "History hold rolls back on failed audit or receipt insertion. Attempt a hold event with an effect and verify PostgreSQL rejects it."
+  },
+  "packages/server/migrations/024_history_pruning.sql": {
+    "sha256": "e6f6778dec9fdfec33e0bcc5906b5b721b48b18a8628cd4b26c33ae6c5f76acb",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Scoped history pruning batches expired revisions and preserves authorized replay. The existing audit formats and ledger history carry forward from schema 23.",
+    "fault": "History pruning rolls back incomplete deletes, audit or receipt writes. PostgreSQL rejects a malformed, duplicate, unordered or oversized audit effect list."
   }
 }

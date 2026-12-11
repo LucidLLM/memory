@@ -26,6 +26,7 @@ A downstream app reads service URL and key from its secret configuration, author
 | `search(...)` | Keyword-only `user_id`, `query`, optional `limit`, `source_ref`, `created_from`, `metadata_equals` and `explain`. | Ordered `items` and an optional `SearchExplanation`. |
 | `discover_consolidation_candidates(...)` | Keyword-only `user_id`. | `ConsolidationCandidates` with disjoint ID groups, examined-record count and overflow. |
 | `preview_consolidation(...)` | Keyword-only `user_id`, `keep_id` and `remove_id`. | `ConsolidationPreview` with reviewed IDs, revisions, evidence, and proposed replacement. |
+| `prune_history(...)` | Admin credential, keyword-only `user_id` and caller-supplied `idempotency_key`. | `HistoryPruneReceipt` with the original `pruned_count`. |
 | `set_history_hold(...)` | Admin credential, keyword-only `user_id`, boolean `held` and caller-supplied `idempotency_key`. | `HistoryHoldReceipt` with the original `held` state. [HTTP contract](api.md#set-or-release-a-history-hold) |
 | `apply_retention(...)` | Keyword-only `user_id`, `created_through`, selected `items`, optional `source_ref` and `metadata_equals`. | `RetentionApplyReceipt` with sorted `deleted_ids`. |
 | `refresh_profile(...)` | Keyword-only `user_id` and ordered `keys`. | `DerivedProfile` with typed attributes and `ProfileEvidence`. |
@@ -73,6 +74,10 @@ Call `client.apply_retention(user_id=user_id, created_through=cutoff, items=appr
 ## Manage a scoped history hold
 
 Call `client.set_history_hold(user_id=user_id, held=True, idempotency_key=key)` or await the async equivalent with an admin credential. Use `held=False` and a new key for a release. The application stores the key with the instruction and reuses the original input to recover a lost response. The receipt describes that instruction even after later changes. [Operator procedure](operations.md#set-or-release-a-scoped-history-hold)
+
+## Prune expired history
+
+Call `client.prune_history(user_id=user_id, idempotency_key=key)` or await the same method on `AsyncMemoryClient` with an admin credential and schema revision 24 or later. The receipt's `pruned_count` comes from the original batch. Retry with the same explicit key and user ID after a lost response. Use a fresh key for each new batch. [Pruning API](api.md#prune-expired-history)
 
 ## Refresh a derived profile
 

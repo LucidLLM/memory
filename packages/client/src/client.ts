@@ -2,7 +2,7 @@ import {
   schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryHistoryHoldClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type Memory, type MemoryHistoryPruneClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -56,7 +56,7 @@ function createIdempotencyKey(): string {
   }
 }
 
-export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryHistoryHoldClient, "getAuditEventHeader" | "setHistoryHold"> {
+export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryHistoryPruneClient, "getAuditEventHeader" | "setHistoryHold" | "pruneHistory"> {
   return {
     async getAuditEventHeader(input, options) {
       fields(input, ["userId", "sequence"]);
@@ -68,6 +68,15 @@ export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryHi
         return { workspaceId: item.workspace_id, userId: item.user_id, sequence: item.sequence,
           formatVersion: item.format_version, operation: item.operation, occurredAt: item.occurred_at,
           principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
+      } }, options);
+    },
+    async pruneHistory(input, options) {
+      fields(input, ["userId", "idempotencyKey"]);
+      const body = validate(schemas.HistoryPruneInput, { user_id: input.userId });
+      const key = validate(schemas.IdempotencyKey, input.idempotencyKey);
+      return send("pruneHistory", { key, body, decode(value) {
+        const { pruned_count } = schemas.HistoryPruneReceipt.parse(value);
+        return { prunedCount: pruned_count };
       } }, options);
     },
     async setHistoryHold(input, options) {

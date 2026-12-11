@@ -21,7 +21,7 @@ type Mutation =
   | [format: 2, operation: "memory.deleted", digest: null, effects: [[id: string, previousRevision: string]]]
   | [format: 2, operation: "memory.indexed", digest: null, effects: [[id: string, revision: string]]]
   | [format: 2, operation: "consolidation.applied" | "consolidation.rejected", digest: null, effects: ConsolidationEffects]
-  | [format: 2, operation: "retention.applied", digest: null, effects: RevisionEffect[]]
+  | [format: 2, operation: "retention.applied" | "history.pruned", digest: null, effects: RevisionEffect[]]
   | [format: 2, operation: "history.hold_set" | "history.hold_released", digest: null, effects: []];
 
 const genesisHash = "0".repeat(64);
@@ -131,6 +131,12 @@ export function appendRetentionAudit(
   client: PoolClient, scope: Scope, principalId: string, effects: RevisionEffect[], occurredAt: Date,
 ): Promise<string> {
   return appendAudit(client, scope, principalId, occurredAt.toISOString(), [2, "retention.applied", null, effects]);
+}
+
+export function appendHistoryPruneAudit(
+  client: PoolClient, scope: Scope, principalId: string, effects: RevisionEffect[], occurredAt: Date,
+): Promise<string> {
+  return appendAudit(client, scope, principalId, occurredAt.toISOString(), [2, "history.pruned", null, effects]);
 }
 
 export function appendHistoryHoldAudit(

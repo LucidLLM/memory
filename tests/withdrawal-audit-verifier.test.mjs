@@ -73,6 +73,25 @@ test("withdrawal verifier accepts content-free hold transitions and expanded his
   }
 });
 
+test("withdrawal verifier checks ordered unique predecessor pairs in history prune events", (t) => {
+  const mutation = { format_version: 2, operation: "history.pruned", approval_digest: null,
+    effects: [[firstId, before], [firstId, after], [secondId, before]] };
+  const pruned = makeEvent(2, first.event_hash, mutation);
+  const valid = run(t, checkpoint(pruned), [first, pruned], receipt);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(JSON.parse(valid.stdout).anchored_through, "2");
+  for (const invalid of [
+    { effects: [] }, { effects: [mutation.effects[0], mutation.effects[0]] },
+    { effects: [[firstId, after], [firstId, before]] }, { effects: [[secondId, before], [firstId, before]] },
+    { effects: [[firstId, true]] }, { effects: [[firstId, before, "unexpected"]] },
+    { effects: [[firstId.toUpperCase(), before]] }, { approval_digest: zero }, { format_version: 1 },
+    { effects: Array.from({ length: 101 }, (_, i) => [firstId, `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`]) },
+  ]) {
+    const event = makeEvent(2, first.event_hash, { ...mutation, ...invalid });
+    rejected(run(t, checkpoint(event), [first, event]));
+  }
+});
+
 function runCommand(folder, command, files) {
   const stdout = join(folder, "stdout");
   const stderr = join(folder, "stderr");

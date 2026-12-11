@@ -383,6 +383,17 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             response.status(200).json(result);
             return;
           }
+          case "pruneHistory": {
+            const key = idempotencyKey(request);
+            const { user_id } = parse(schemas.HistoryPruneInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.pruneHistory(
+              { workspace: authority, user: user_id }, requireAuthority(principalId), key,
+            );
+            if (result === "history_hold") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
           case "setHistoryHold": {
             const key = idempotencyKey(request);
             const { user_id, held } = parse(schemas.HistoryHoldInput, await readJson(request, response));

@@ -28,6 +28,7 @@ Construction validates configuration without making a network call. The factory 
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
 | `search(input, options?)` | Explicit `userId`, `query`, optional `limit`, `sourceRef`, `createdFrom`, `metadataEquals` and `explain`. | Ordered `items` and an optional `explanation`. |
 | `previewConsolidation(input, options?)` | Explicit `userId`, `keepId` and `removeId`. | Reviewed IDs, revisions, source evidence, and proposed replacement. |
+| `pruneHistory(input, options?)` | Trusted Node client with an admin bearer. Explicit `userId` and caller-supplied `idempotencyKey`. | `HistoryPruneReceipt` with the original `prunedCount`. |
 | `setHistoryHold(input, options?)` | Trusted Node client with an admin bearer. Explicit `userId`, boolean `held` and caller-supplied `idempotencyKey`. | `HistoryHoldReceipt` with the original `held` state. [HTTP contract](api.md#set-or-release-a-history-hold) |
 | `applyRetention(input, options?)` | Explicit `userId`, `createdThrough`, selected `items` with `id` and `revision`, and optional `sourceRef` and `metadataEquals`. | `RetentionApplyReceipt` with sorted `deletedIds`. |
 | `lookupEvidence(input, options?)` | Explicit `userId`, exact `evidenceRef`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with IDs, current revisions, membership flags and `nextCursor`. |
@@ -75,6 +76,10 @@ Both client factories expose `previewRetention({ userId, createdThrough, limit, 
 ## Manage a scoped history hold
 
 Call `client.setHistoryHold({ userId, held: true, idempotencyKey })` with an admin credential in your trusted Node application. Use `held: false` and a new key for a release. The application stores the key with the instruction and reuses the original input to recover a lost response. The receipt describes that instruction even after later changes. [Operator procedure](operations.md#set-or-release-a-scoped-history-hold)
+
+## Prune expired history
+
+Call `await client.pruneHistory({ userId, idempotencyKey })` from a trusted Node application with an admin credential and schema revision 24 or later. The `prunedCount` is the number of predecessors removed by the original batch. Retry with the same explicit key and user ID after a lost response. Use a fresh key for each new batch. [Pruning API](api.md#prune-expired-history)
 
 ## Refresh a derived profile
 

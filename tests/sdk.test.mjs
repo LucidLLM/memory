@@ -24,6 +24,7 @@ function publicArgs(call, args) {
     evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
     metadata_equals: metadataEquals, as_of: asOf, ...rest
   } = args;
+  if (call === "prune_history") return [{ userId, idempotencyKey }];
   if (call === "set_history_hold") return [{ userId, held: rest.held, idempotencyKey }];
   if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
   if (call === "preview_consolidation") return [{ userId, keepId: rest.keep_id, removeId: rest.remove_id }];
@@ -204,6 +205,34 @@ test("browser semantic coverage binds the scoped query and validates counts", as
   }
 });
 
+test("TypeScript history pruning validates counts and reuses an explicit key after an ambiguous response", async () => {
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const input = { userId: user, idempotencyKey: "prune-fixture" };
+  const sent = [];
+  let payload;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (url, init) => {
+    assert.equal(new URL(url).pathname, "/memory-host/v1/memories/history/prune");
+    sent.push(init.headers.get("idempotency-key"));
+    if (payload === undefined) throw new TypeError("response lost");
+    return response(200, payload);
+  } });
+  for (const invalid of [{ ...input, idempotencyKey: undefined }, { ...input, userId: "" }, { ...input, workspaceId: "other" }]) {
+    await assert.rejects(sdk.pruneHistory(invalid), { kind: "validation" });
+  }
+  assert.equal(sent.length, 0);
+  await assert.rejects(sdk.pruneHistory(input), { kind: "network" });
+  assert.deepEqual(sent, [input.idempotencyKey]);
+  for (const { input: wire, valid } of schemas.filter(({ schema }) => schema === "HistoryPruneReceipt")) {
+    payload = wire;
+    const pending = sdk.pruneHistory(input);
+    if (valid) assert.deepEqual(await pending, { prunedCount: wire.pruned_count });
+    else await assert.rejects(pending, { kind: "response" });
+  }
+  assert.ok(sent.every((replay) => replay === input.idempotencyKey));
+  const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "fixture-csrf" });
+  assert.equal(browser.pruneHistory, undefined);
+});
+
 test("TypeScript hold requires a replay key and rejects malformed or mismatched receipts", async () => {
   let sent = 0;
   let payload;
@@ -246,7 +275,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     } });
     const methods = {
       get_audit_event_header: "getAuditEventHeader",
-      set_history_hold: "setHistoryHold",
+      set_history_hold: "setHistoryHold", prune_history: "pruneHistory",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
       apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
       apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory",
@@ -282,6 +311,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     if (vector.call === "apply_evidence_withdrawal") assert.deepEqual(result,
       { deletedIds: incoming.body.deleted_ids, keptIds: incoming.body.kept_ids });
     if (vector.call === "apply_retention") assert.deepEqual(result, { deletedIds: incoming.body.deleted_ids });
+    if (vector.call === "prune_history") assert.deepEqual(result, { prunedCount: incoming.body.pruned_count });
     if (vector.call === "set_history_hold") assert.deepEqual(result, { held: incoming.body.held });
     if (vector.call === "preview_retention") assert.deepEqual(result, {
       items: incoming.body.items.map(({ id, revision, created_at }) => ({ id, revision, createdAt: created_at })),

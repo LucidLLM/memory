@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 24 adds admin-controlled pruning for up to 100 expired predecessors per authorized scope and batch. A nonempty batch records the removed revision IDs in the audit ledger and can replay its original count. Active holds block new batches. [Scoped history pruning](docs/operations.md#prune-expired-retained-revisions)
+
 - PostgreSQL schema revision 23 adds an admin-controlled hold for one workspace and user. Holds protect retained history across edits and destructive operations. Hold changes are audited, and ambiguous submissions can replay their original receipts. Upgrade withdrawal clients and the offline verifier before enabling expanded history. [Scoped history holds](docs/operations.md#set-or-release-a-scoped-history-hold)
 
 - Reviewed evidence withdrawal checks the affected snapshots of records with point-in-time history, even when the live revision is unchanged. Committed approvals still replay from their original receipts. [Reviewed evidence withdrawal](docs/api.md#preview-and-apply-an-evidence-withdrawal)

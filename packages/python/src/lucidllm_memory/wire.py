@@ -14,7 +14,7 @@ from uuid import uuid4
 from .models import (
     AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
     ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
-    EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, Json, JsonObject, Memory,
+    EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
     SearchExplanation, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -31,7 +31,7 @@ _REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
 _AUDIT_SEQUENCE = re.compile(r"[1-9][0-9]{0,18}")
 _AUDIT_FORMAT_2_OPERATIONS = frozenset((
     "memory.created", "memory.patched", "memory.deleted", "memory.indexed",
-    "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released",
+    "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released", "history.pruned",
 ))
 _MAX_RETAINED_IMPACT = 2_147_483_647
 _WITHDRAWAL_ACTOR = re.compile(r"[A-Za-z0-9._~:-]{1,128}")
@@ -394,6 +394,19 @@ def apply_retention(
     body: JsonObject = {"user_id": _text(user_id, 256, user=True), "created_through": created_through,
                         "items": targets, **_exact_filters(source_ref, metadata_equals)}
     return RequestSpec("POST", _ROOT + "/retention/apply", 200, decode, body=body)
+
+
+def prune_history(user_id: str, key: str) -> RequestSpec[HistoryPruneReceipt]:
+    _require(isinstance(key, str) and bool(_KEY.fullmatch(key)))
+
+    def decode(value: object) -> HistoryPruneReceipt:
+        count = _object(value).get("pruned_count")
+        _require(type(count) is int and 0 <= count <= 100)
+        assert isinstance(count, int)
+        return HistoryPruneReceipt(count)
+
+    return RequestSpec("POST", _ROOT + "/history/prune", 200, decode,
+                       body={"user_id": _text(user_id, 256, user=True)}, key=key)
 
 
 def set_history_hold(user_id: str, held: bool, key: str) -> RequestSpec[HistoryHoldReceipt]:

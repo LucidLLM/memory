@@ -164,6 +164,12 @@ export type MemoryHistoryHoldClient = MemoryAuditClient & {
   setHistoryHold(input: HistoryHoldInput, options?: RequestOptions): Promise<HistoryHoldReceipt>;
 };
 
+export type HistoryPruneInput = UserScope & { idempotencyKey: string };
+export type HistoryPruneReceipt = { prunedCount: number };
+export type MemoryHistoryPruneClient = MemoryHistoryHoldClient & {
+  pruneHistory(input: HistoryPruneInput, options?: RequestOptions): Promise<HistoryPruneReceipt>;
+};
+
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {
   http: "The Memory request was rejected.",

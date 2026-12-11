@@ -10,6 +10,7 @@ export const limits = {
   defaultPage: 20,
   maxPage: 100,
   maxHistory: 5,
+  historyPruneBatch: 100,
   changeReason: 512,
   maxEvidenceRefs: 8,
   consolidationScan: 256,
@@ -65,7 +66,7 @@ const auditEventHeader = z.looseObject({
   sequence: auditSequence,
   format_version: z.union([z.literal(1), z.literal(2)]),
   operation: z.enum(["evidence.withdrawn", "memory.created", "memory.patched", "memory.deleted", "memory.indexed",
-    "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released"]),
+    "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released", "history.pruned"]),
   occurred_at: timestamp,
   principal_id: sourceReference,
   previous_hash: auditHash,
@@ -303,6 +304,10 @@ export const schemas = {
   HistoryHoldReceipt: z.looseObject({ held: z.boolean() }).meta({
     description: "The state returned by the original operation, including on replay.",
   }),
+  HistoryPruneInput: z.strictObject({ user_id: userId }),
+  HistoryPruneReceipt: z.looseObject({
+    pruned_count: z.number().int().min(0).max(limits.historyPruneBatch),
+  }).meta({ description: "Count of predecessor rows removed by the original operation, including on replay." }),
   RetentionPreview: z.looseObject({
     items: z.array(z.looseObject({ ...receiptFields, revision: uuid })).max(limits.maxPage),
     has_more: z.boolean().meta({ description: "True when additional matching live records are outside the returned batch." }),
@@ -380,6 +385,8 @@ export type EvidenceWithdrawalPreview = { review_token: string; items: EvidenceW
 export type EvidenceWithdrawalReceipt = { deleted_ids: string[]; kept_ids: string[] };
 export type RetentionApplyInput = z.infer<typeof schemas.RetentionApplyInput>;
 export type RetentionApplyReceipt = { deleted_ids: string[] };
+export type HistoryPruneInput = z.infer<typeof schemas.HistoryPruneInput>;
+export type HistoryPruneReceipt = Pick<z.infer<typeof schemas.HistoryPruneReceipt>, "pruned_count">;
 export type HistoryHoldInput = z.infer<typeof schemas.HistoryHoldInput>;
 export type HistoryHoldReceipt = Pick<z.infer<typeof schemas.HistoryHoldReceipt>, "held">;
 export type RetentionPreviewInput = z.infer<typeof schemas.RetentionPreviewInput>;

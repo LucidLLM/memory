@@ -48,6 +48,7 @@ The generated files are release artifacts checked into source after generation e
 | Semantic index coverage | Strict scoped query or JSON selector, bounded scan and match counts, and a checked overflow flag. Projection counts use the configured identity and current live revision. |
 | Consolidation discovery | Scoped query, exact live text and JSON metadata, disjoint UUID groups from at most 256 records, and explicit overflow. |
 | Consolidation preview | Distinct case-insensitive UUIDs, server-scoped pair, required typed revisions and optional opaque evidence in the preview response. Decoders reject mismatched IDs. |
+| Expired history pruning | Admin-only scoped request with an explicit replay key. The durable count ranges from 0 to 100. Both SDKs reuse the original count and reject malformed receipts. |
 | Retention apply | One to 100 distinct reviewed IDs with current revision guards, atomic scoped purge, a content-free replay marker, and a receipt belonging to the exact approved set. |
 | Retention preview | Inclusive UTC cutoff and strict filters, stable oldest-first order, scope and deletion boundaries, bounded items with required current revisions and an overflow flag. Opt-in continuation binds to the selector and both scope boundaries. |
 | Consolidation decision | Explicit decision and both reviewed revisions, scoped atomic approval or durable rejection, content-free replay and history lineage. |

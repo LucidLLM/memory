@@ -10,7 +10,7 @@ import httpx
 from . import wire
 from .models import (
     AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
-    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
+    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
 from .wire import UNSET, RequestSpec, Unset
@@ -143,6 +143,11 @@ class AsyncMemoryClient:
     ) -> RetentionApplyReceipt:
         return await self._request(wire.apply_retention, user_id, created_through, items, source_ref,
                                    metadata_equals, timeout=timeout)
+
+    async def prune_history(
+        self, *, user_id: str, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryPruneReceipt:
+        return await self._request(wire.prune_history, user_id, idempotency_key, timeout=timeout)
 
     async def set_history_hold(
         self, *, user_id: str, held: bool, idempotency_key: str, timeout: float | None = None,
@@ -304,6 +309,11 @@ class MemoryClient:
     ) -> RetentionApplyReceipt:
         return self._run(self._async.apply_retention, user_id=user_id, created_through=created_through, items=items,
                          source_ref=source_ref, metadata_equals=metadata_equals, timeout=timeout)
+
+    def prune_history(
+        self, *, user_id: str, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryPruneReceipt:
+        return self._run(self._async.prune_history, user_id=user_id, idempotency_key=idempotency_key, timeout=timeout)
 
     def set_history_hold(
         self, *, user_id: str, held: bool, idempotency_key: str, timeout: float | None = None,

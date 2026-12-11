@@ -143,6 +143,16 @@ function validMutation(format, operation, digest, effects) {
   if (operation === "consolidation.applied" || operation === "consolidation.rejected") {
     return validConsolidationEffects(effects, operation);
   }
+  if (operation === "history.pruned") {
+    return Array.isArray(effects) && effects.length > 0 && effects.length <= maxEffects &&
+      effects.every((effect, index) => {
+        if (!validRevisionPair(effect)) return false;
+        if (index === 0) return true;
+        const [previousId, previousRevision] = effects[index - 1];
+        const [id, revision] = effect;
+        return previousId < id || (previousId === id && previousRevision < revision);
+      });
+  }
   if (operation === "retention.applied") {
     return Array.isArray(effects) && effects.length > 0 && effects.length <= maxEffects &&
       effects.every((effect, index) => validRevisionPair(effect) && (index === 0 || effects[index - 1][0] < effect[0]));

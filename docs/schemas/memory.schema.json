@@ -1198,6 +1198,36 @@
       "additionalProperties": {},
       "description": "The state returned by the original operation, including on replay."
     },
+    "HistoryPruneInput": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        }
+      },
+      "required": [
+        "user_id"
+      ],
+      "additionalProperties": false
+    },
+    "HistoryPruneReceipt": {
+      "type": "object",
+      "properties": {
+        "pruned_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "pruned_count"
+      ],
+      "additionalProperties": {},
+      "description": "Count of predecessor rows removed by the original operation, including on replay."
+    },
     "RetentionPreview": {
       "type": "object",
       "properties": {
@@ -1509,7 +1539,8 @@
             "consolidation.rejected",
             "retention.applied",
             "history.hold_set",
-            "history.hold_released"
+            "history.hold_released",
+            "history.pruned"
           ]
         },
         "occurred_at": {

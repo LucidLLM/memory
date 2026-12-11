@@ -107,6 +107,11 @@ class RetentionApplyReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class HistoryPruneReceipt:
+    pruned_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryHoldReceipt:
     held: bool
 

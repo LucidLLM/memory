@@ -1,5 +1,15 @@
 {
   "schemas": [
+    {"name":"prune-history-scoped","schema":"HistoryPruneInput","valid":true,"input":{"user_id":"fixture +/青"}},
+    {"name":"prune-history-scope-required","schema":"HistoryPruneInput","valid":false,"input":{}},
+    {"name":"prune-history-workspace-forgery","schema":"HistoryPruneInput","valid":false,"input":{"user_id":"fixture +/青","workspace_id":"not-authority"}},
+    {"name":"prune-history-empty","schema":"HistoryPruneReceipt","valid":true,"input":{"pruned_count":0}},
+    {"name":"prune-history-full","schema":"HistoryPruneReceipt","valid":true,"input":{"pruned_count":100,"future":true}},
+    {"name":"prune-history-missing-count","schema":"HistoryPruneReceipt","valid":false,"input":{}},
+    {"name":"prune-history-overfull","schema":"HistoryPruneReceipt","valid":false,"input":{"pruned_count":101}},
+    {"name":"prune-history-negative-count","schema":"HistoryPruneReceipt","valid":false,"input":{"pruned_count":-1}},
+    {"name":"prune-history-fractional-count","schema":"HistoryPruneReceipt","valid":false,"input":{"pruned_count":1.5}},
+    {"name":"prune-history-boolean-count","schema":"HistoryPruneReceipt","valid":false,"input":{"pruned_count":true}},
     {"name":"point-in-time-query","schema":"GetMemoryQuery","valid":true,"input":{"user_id":"fixture +/青","as_of":"2026-01-02T03:04:06.789Z"}},
     {"name":"point-in-time-query-omitted","schema":"GetMemoryQuery","valid":true,"input":{"user_id":"fixture +/青"}},
     {"name":"point-in-time-query-rejects-year-zero","schema":"GetMemoryQuery","valid":false,"input":{"user_id":"fixture +/青","as_of":"0000-01-01T00:00:00.000Z"}},

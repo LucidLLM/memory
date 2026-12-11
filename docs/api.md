@@ -16,7 +16,7 @@ File-mode credentials can select a role with the [standalone configuration](oper
 | --- | --- |
 | `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
 | `write` | All reads plus create, patch, delete and semantic indexing |
-| `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply and history hold changes |
+| `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes and expired history pruning |
 | `auditor` | Read one audit event header for the credential's configured workspace and user |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
@@ -38,6 +38,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | `POST /v1/memories/consolidation/preview` | Body `{user_id,keep_id,remove_id}` | `200`, reviewed records and proposed replacement |
 | `POST /v1/memories/consolidation/decision` | Body `{user_id,keep_id,remove_id,keep_revision,remove_revision,decision}` | `200`, content-free decision receipt |
 | `POST /v1/memories/retention/preview` | Body `{user_id,created_through,limit?,source_ref?,metadata_equals?,cursor?}` | `200`, `{items,has_more,next_cursor?}` with current candidate revisions |
+| `POST /v1/memories/history/prune` | Header `Idempotency-Key`, body `{user_id}` | `200`, `{pruned_count}` for the original operation |
 | `POST /v1/memories/history/hold` | Header `Idempotency-Key`, body `{user_id,held}` | `200`, `{held}` for the original operation |
 | `POST /v1/memories/retention/apply` | Body `{user_id,created_through,items,source_ref?,metadata_equals?}` | `200`, `{deleted_ids}` for the reviewed batch |
 | `POST /v1/memories/evidence/lookup` | Body `{user_id,evidence_ref,limit?,cursor?}` | `200`, `{items,next_cursor}` with current revisions and evidence membership |
@@ -332,13 +333,21 @@ Apply is additive in HTTP v1 and requires schema revision 10. Older service buil
 
 ## Set or release a history hold
 
-On schema revision 23, send `POST /v1/memories/history/hold` with an admin bearer, an explicit `Idempotency-Key`, and `{"user_id":"example-user","held":true}`. Use `false` to release. The bearer supplies the workspace and authenticated principal. The trusted host supplies the authorized user ID. The key uses the same syntax as a create key and is scoped to this operation, workspace and user.
+On schema revision 23 or later, send `POST /v1/memories/history/hold` with an admin bearer, an explicit `Idempotency-Key`, and `{"user_id":"example-user","held":true}`. Use `false` to release. The bearer supplies the workspace and authenticated principal. The trusted host supplies the authorized user ID. The key uses the same syntax as a create key and is scoped to this operation, workspace and user.
 
 A new key sets the desired state in transaction order. Success returns `200` and `{"held":true}` or `{"held":false}`. The first accepted request fixes the receipt for that key, including when the requested state was already in effect. If the response is lost, resend the original body and key. This returns the original receipt even after a later change. Sending the opposite state with that key returns `409 idempotency_conflict`. Use a new key for a new instruction. The response describes the accepted operation.
 
-An active hold protects the live records and retained history for the workspace and user. New direct deletes, consolidation approvals, retention applies and evidence withdrawal applies return `409 history_hold` when they would otherwise succeed. Already committed approvals can replay and a repeated delete of an existing tombstone still returns `204`. Consolidation rejection remains available. A successful edit during the hold preserves its predecessor and skips legacy trimming. Normal read deadlines and history response limits still apply. Release re-enables the ordinary write rules, and a later write can trim or delete retained snapshots under the configured policy.
+An active hold protects the live records and retained history for the workspace and user. New direct deletes, consolidation approvals, retention applies, evidence withdrawal applies and expired history pruning requests return `409 history_hold` when they would otherwise succeed. Already committed approvals can replay and a repeated delete of an existing tombstone still returns `204`. Consolidation rejection remains available. A successful edit during the hold preserves its predecessor and skips legacy trimming. Normal read deadlines and history response limits still apply. Release re-enables the ordinary write rules, and a later write can trim or delete retained snapshots under the configured policy.
 
 See the [operator hold procedure](operations.md#set-or-release-a-scoped-history-hold) for upgrade sequencing, audit coverage and restore.
+
+## Prune expired history
+
+On schema revision 24 or later, send `POST /v1/memories/history/prune` with an admin bearer, an explicit `Idempotency-Key` and `{"user_id":"example-user"}`. The trusted host supplies the authorized user ID. The bearer supplies the workspace and authenticated principal.
+
+Each new key selects up to 100 retained revisions whose recorded deadline has passed at the start of the batch's database statement, including a deadline equal to that instant. Selection orders by deadline, memory ID and revision ID. Predecessors with a future or unset deadline stay available under their existing policy. The operation leaves the live record and its revision unchanged. Pending withdrawal approval can become stale when affected snapshots are pruned. Refresh the preview after a conflict.
+
+A successful response is `200` with `{"pruned_count":0}` through `{"pruned_count":100}`. One receipt records the original count for the key in this operation, workspace and user. A nonempty batch also commits one content-free audit event. Reuse the key and scope after an uncertain outcome, including if a hold started since the original request. A new key during an active hold returns `409 history_hold` and can be used after release. See the [operator pruning procedure](operations.md#prune-expired-retained-revisions) for batching and restore.
 
 ## Refresh a derived profile
 

@@ -1,11 +1,11 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
-  type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type HistoryHoldReceipt } from "@lucidllm/memory-contracts";
+  type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type HistoryHoldReceipt, type HistoryPruneReceipt } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
 import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendHistoryHoldAudit, appendIndexAudit, appendPatchAudit,
-  appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
+  appendHistoryPruneAudit, appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
 export type Position = { id: string; created_at: string };
@@ -116,7 +116,7 @@ function reviewedPairs(items: ReadonlyArray<{ id: string; revision: string }>) {
 }
 
 async function lockEvidenceScope(client: PoolClient, scope: Scope, exclusive: boolean) {
-  // Hold transitions and withdrawals take the exclusive lock. Shared holders
+  // Hold transitions, pruning and withdrawals take the exclusive lock. Shared holders
   // may attach evidence or change retained history after examining scope state.
   // Acquire the scope lock before parent rows and the audit chain.
   const operation = exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
@@ -229,6 +229,48 @@ export class MemoryStore {
       FROM live_window
     `, [scope.workspace, scope.user, limits.consolidationScan]);
     return result!;
+  }
+
+  async pruneHistory(scope: Scope, principalId: string, key: string): Promise<HistoryPruneReceipt | "history_hold"> {
+    const receiptKey = [scope.workspace, scope.user, withdrawalHash(key)];
+    return transaction(this.pool, async (client) => {
+      await lockEvidenceScope(client, scope, true);
+      const { rows: [existing] } = await client.query<HistoryPruneReceipt>(`
+        SELECT pruned_count FROM lucid_memory.history_prune_receipts
+        WHERE workspace_id = $1 AND user_id = $2 AND key_hash = $3
+      `, receiptKey);
+      if (existing) return existing;
+      if (await hasHistoryHold(client, scope)) return "history_hold";
+
+      const { rows } = await client.query<{ memory_id: string; revision: string; deleted: boolean; occurred_at: Date }>(`
+        WITH candidates AS MATERIALIZED (
+          SELECT memory_id, revision FROM lucid_memory.memory_revisions
+          WHERE workspace_id = $1 AND user_id = $2 AND history_expires_at <= statement_timestamp()
+          ORDER BY history_expires_at, memory_id, revision LIMIT $3
+        ), removed AS (
+          DELETE FROM lucid_memory.memory_revisions AS retained USING candidates
+          WHERE retained.workspace_id = $1 AND retained.user_id = $2
+            AND retained.memory_id = candidates.memory_id AND retained.revision = candidates.revision
+          RETURNING retained.memory_id, retained.revision
+        )
+        SELECT candidates.memory_id, candidates.revision, removed.revision IS NOT NULL AS deleted,
+          statement_timestamp() AS occurred_at
+        FROM candidates LEFT JOIN removed USING (memory_id, revision)
+        ORDER BY candidates.memory_id, candidates.revision
+      `, [scope.workspace, scope.user, limits.historyPruneBatch]);
+
+      if (rows.some(({ deleted }) => !deleted)) throw new Error("The expired history batch could not be removed.");
+      if (rows[0]) {
+        await appendHistoryPruneAudit(client, scope, principalId,
+          rows.map(({ memory_id, revision }) => [memory_id, revision]), rows[0].occurred_at);
+      }
+      const receipt = await client.query(`
+        INSERT INTO lucid_memory.history_prune_receipts (workspace_id, user_id, key_hash, pruned_count)
+        VALUES ($1, $2, $3, $4)
+      `, [...receiptKey, rows.length]);
+      if (receipt.rowCount !== 1) throw new Error("The history prune receipt could not be stored.");
+      return { pruned_count: rows.length };
+    });
   }
 
   async setHistoryHold(scope: Scope, principalId: string, key: string, held: boolean):
@@ -507,8 +549,8 @@ export class MemoryStore {
         const { review_hash, ...receipt } = existing;
         return review_hash === reviewHash ? receipt : "evidence_withdrawal_conflict";
       }
-      // The scope lock prevents new matches. Edits, deletes and any independent
-      // retained-history removals must hold the parent lock before changing the review.
+      // The exclusive scope lock covers all retained-history writes, including
+      // pruning. Parent row locks also serialize changes to the reviewed live rows.
       await client.query(`
         SELECT id FROM lucid_memory.memories WHERE ${scopedIds} ORDER BY id FOR NO KEY UPDATE
       `, [scope.workspace, scope.user, pairs.map(([id]) => id)]);

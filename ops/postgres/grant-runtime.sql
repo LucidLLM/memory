@@ -24,6 +24,12 @@ BEGIN
   IF to_regclass('lucid_memory.history_hold_receipts') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO memory_runtime;
   END IF;
+  IF to_regclass('lucid_memory.history_prune_receipts') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.history_prune_receipts TO memory_runtime;
+  END IF;
+  IF to_regprocedure('lucid_memory.valid_history_prune_audit_effects(jsonb)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) TO memory_runtime;
+  END IF;
   IF to_regclass('lucid_memory.withdrawal_audit_events') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.withdrawal_audit_events TO memory_runtime;
   END IF;
