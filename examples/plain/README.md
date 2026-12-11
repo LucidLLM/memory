@@ -182,7 +182,7 @@ In an application, present the selected snapshot and current revision for review
 
 ## Verify a correction after a lost response
 
-Use the same Node environment and a disposable local service on schema revision 10. The example discards a successful correction response and uses public history to confirm the result. It checks when later edits remove that evidence, compares an application checkpoint, and tests an equivalent write by another client. Success prints `{"verified":true,"lastConfirmationAfter":4,"evidenceEvictedAfter":5}` after deleting the fixture.
+Use the same Node environment and a disposable local service with the default history policy. The example discards a successful correction response and uses contiguous public history to confirm the result. It checks when later edits remove that evidence, compares an application checkpoint, and tests an equivalent write by another client. Success prints `{"verified":true,"lastConfirmationAfter":4,"evidenceEvictedAfter":5}` after deleting the fixture.
 
 ```sh
 node --input-type=module <<'JS'
@@ -572,7 +572,7 @@ The cursor continues below the first page, so the newer insert appears in fresh 
 
 ## Audit a revoked evidence ID
 
-Use a disposable service on schema revision 10 and a fresh synthetic user. The example compares compact lookup with the equivalent list and history fallback and a separate legacy-source search. A second writer then changes a record before a guarded edit. The example prints the initial read counts and UTF-8 JSON sizes, verifies the reference cleanup and deletes the live fixtures.
+Use a disposable service with the default history policy and a fresh synthetic user. The example compares compact lookup with the equivalent list and history fallback and a separate legacy-source search. A second writer then changes a record before a guarded edit. The example prints the initial read counts and UTF-8 JSON sizes, verifies the reference cleanup and deletes the live fixtures.
 
 ```sh
 node --input-type=module <<'JS'
@@ -718,7 +718,7 @@ The revoked ID appears on one live revision and in one record's retained history
 
 ## Recheck revoked evidence after consolidation
 
-Use the same environment, a disposable service on schema revision 10, and a fresh synthetic user. This example reads one record per lookup page. A second client approves a duplicate consolidation between pages. A new sweep finds the moved reference and a guarded edit clears it from live evidence and history while preserving unrelated live evidence. Success prints three match counts, and the example deletes its fixtures.
+Use the same environment, a disposable service with the default history policy, and a fresh synthetic user. This example reads one record per lookup page. A second client approves a duplicate consolidation between pages. A new sweep finds the moved reference and a guarded edit clears it from live evidence and history while preserving unrelated live evidence. Success prints three match counts, and the example deletes its fixtures.
 
 ```sh
 node --input-type=module <<'JS'

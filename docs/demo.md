@@ -95,7 +95,7 @@ Use Tab and Enter to select an alias, save, search, inspect and confirm deletion
 
 If two sessions inspect the same memory, an accepted save changes its revision. A save from the older view shows an edit conflict and retains the draft. Choose **Review latest** or reselect the current record to load the latest text beside the draft. Use **Save changes** if you still want to apply your edit.
 
-The edit form lets you opt in to keeping the current text and metadata as one previous version. Use **Show previous version** to read it separately from the live record. An ordinary successful edit or deletion clears the retained version. Selecting another record or switching identity clears the displayed predecessor. Reviewing a newer version after a conflict keeps the draft and requires a fresh opt-in to retain the newer text and metadata.
+The edit form lets you request retention of the current text and metadata as one previous version. Use **Show previous version** to read it separately from the live record. Under the default service policy, an ordinary edit clears the retained version. Deletion clears it under every policy. Selecting another record or switching identity clears the displayed predecessor. Reviewing a newer version after a conflict keeps the draft and clears the previous retention choice.
 
 ## Use previous text in a draft
 

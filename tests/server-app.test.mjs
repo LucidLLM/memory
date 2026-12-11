@@ -49,6 +49,20 @@ test("server requires resolved workspace authority for scoped operations", () =>
   }
 });
 
+test("embedded history retention configuration requires a supported duration and time capture", () => {
+  const options = { pool: {}, principals: [], cursorSecret: "synthetic-cursor-secret", pointInTimeReads: true };
+  const invalid = { message: "History retention requires point-in-time reads and a duration of 1 to 3650 days." };
+  for (const historyRetentionDays of [null, "1", 0, -1, 1.5, NaN, 3651]) {
+    assert.throws(() => createMemoryApp({ ...options, historyRetentionDays }), invalid);
+  }
+  for (const pointInTimeReads of [false, "false"]) {
+    assert.throws(() => createMemoryApp({ ...options, pointInTimeReads, historyRetentionDays: 1 }), invalid);
+  }
+  for (const historyRetentionDays of [undefined, 1, 3650]) {
+    assert.equal(typeof createMemoryApp({ ...options, historyRetentionDays }), "function");
+  }
+});
+
 test("every protected operation enforces its role before parsing inputs or accessing dependencies", async (t) => {
   const expected = {
     read: [

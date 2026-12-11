@@ -8,7 +8,7 @@ const migrationFiles = [
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
   "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
   "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql",
-  "020_normalized_revisions.sql", "021_point_in_time.sql",
+  "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -117,7 +117,7 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
                       FROM lucid_memory.memories LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, memory_id, position, revision, text, metadata, updated_at,
                              evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision,
-                             history_from, history_until, history_source_ref
+                             history_from, history_until, history_source_ref, history_expires_at
                       FROM lucid_memory.memory_revisions LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at
                       FROM lucid_memory.add_receipts LIMIT 0`);

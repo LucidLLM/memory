@@ -186,7 +186,12 @@ def test_watchdog_timeout_cleans_the_identified_fixture(monkeypatch):
     monkeypatch.setitem(GLOBALS, "docker_command", lambda _sock, *args: calls.append(args))
 
     def timed(command, timeout, *, extra):
-        assert timeout == 300 and command[0] == "node"
+        assert timeout == 300
+        assert command == [
+            "node", "--test",
+            "--test-name-pattern=^compiled service and migration commands use a real isolated PostgreSQL 16 database$",
+            "tests/integration/service.test.mjs",
+        ]
         assert extra["LUCID_MUTATION_DATABASE_OWNER"] == owner
         return Attempt(-9, 100, "", timed_out=True)
 

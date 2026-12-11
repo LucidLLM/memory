@@ -111,6 +111,7 @@ export type MemoryAppOptions = {
   accepting?: () => boolean;
   readiness?: ReadinessGate;
   pointInTimeReads?: boolean;
+  historyRetentionDays?: number | undefined;
   log?: (event: RequestEvent) => void;
 };
 export type MemoryAppCredentialOptions = Omit<MemoryAppOptions, "principals"> & {
@@ -135,6 +136,11 @@ export function requireAuthority(value: unknown): string {
 export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialOptions) {
   const app = express();
   const embedding = options.embedding;
+  const { historyRetentionDays, pointInTimeReads } = options;
+  if (historyRetentionDays !== undefined &&
+      (pointInTimeReads !== true || !Number.isInteger(historyRetentionDays) || historyRetentionDays < 1 || historyRetentionDays > 3650)) {
+    throw new Error("History retention requires point-in-time reads and a duration of 1 to 3650 days.");
+  }
   if (embedding && (!/^[a-f0-9]{64}$/.test(embedding.identity) || !Number.isInteger(embedding.dimensions) ||
       embedding.dimensions < 2 || embedding.dimensions > 4096)) {
     throw new Error("Invalid embedding configuration.");
@@ -146,7 +152,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
     return embedding;
   }
 
-  const store = new MemoryStore(options.pool, options.cursorSecret, options.pointInTimeReads);
+  const store = new MemoryStore(options.pool, options.cursorSecret, pointInTimeReads, historyRetentionDays);
   const cursors = listCursors(options.cursorSecret);
   const evidencePages = evidenceCursors(options.cursorSecret);
   const retentionPages = retentionCursors(options.cursorSecret);

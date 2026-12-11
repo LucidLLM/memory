@@ -124,3 +124,23 @@ test("standalone point-in-time reads require explicit opt-in", () => {
   assert.throws(() => readSettings({ ...environment, MEMORY_POINT_IN_TIME_READS: "TRUE" }),
     { message: "Set MEMORY_POINT_IN_TIME_READS to true or false." });
 });
+
+test("standalone history retention requires a bounded day count and point-in-time reads", () => {
+  const environment = {
+    MEMORY_DATABASE_URL: "postgresql://fixture@127.0.0.1:5432/memory",
+    MEMORY_API_KEY: "a".repeat(32), MEMORY_CURSOR_SECRET: "b".repeat(32), MEMORY_WORKSPACE_ID: "fixture",
+    MEMORY_POINT_IN_TIME_READS: "true",
+  };
+  assert.equal(readSettings(environment).historyRetentionDays, undefined);
+  assert.equal(readSettings({ ...environment, MEMORY_HISTORY_RETENTION_DAYS: "" }).historyRetentionDays, undefined);
+  for (const duration of [1, 3650]) {
+    assert.equal(readSettings({ ...environment, MEMORY_HISTORY_RETENTION_DAYS: String(duration) }).historyRetentionDays, duration);
+  }
+  const invalid = { message: "Set MEMORY_HISTORY_RETENTION_DAYS from 1 to 3650 and enable MEMORY_POINT_IN_TIME_READS." };
+  for (const duration of ["0", "-1", "01", " 1", "1.5", "1e2", "3651", "10000"]) {
+    assert.throws(() => readSettings({ ...environment, MEMORY_HISTORY_RETENTION_DAYS: duration }), invalid);
+  }
+  assert.throws(() => readSettings({
+    ...environment, MEMORY_HISTORY_RETENTION_DAYS: "1", MEMORY_POINT_IN_TIME_READS: "false",
+  }), invalid);
+});

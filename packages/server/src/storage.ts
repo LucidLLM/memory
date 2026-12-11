@@ -58,6 +58,7 @@ const historyFloor = "greatest(created_at, coalesce(history_at, updated_at))";
 const revisionScope = "workspace_id = $1 AND user_id = $2 AND memory_id = $3";
 const retainedForMemory = `retained.workspace_id = memory.workspace_id AND retained.user_id = memory.user_id
   AND retained.memory_id = memory.id`;
+const availableRetained = "(retained.history_expires_at IS NULL OR retained.history_expires_at > statement_timestamp())";
 const liveEvidenceMatch = `coalesce($3::text COLLATE "C" = ANY(memory.evidence_refs), false)`;
 const retainedEvidenceMatch = `EXISTS (
   SELECT 1 FROM lucid_memory.memory_revisions AS retained
@@ -132,6 +133,7 @@ async function attachesWithdrawnEvidence(client: PoolClient, scope: Scope, refs:
 export class MemoryStore {
   constructor(
     private readonly pool: Pool, private readonly cursorSecret: string, private readonly pointInTimeReads = false,
+    private readonly historyRetentionDays?: number,
   ) {}
 
   async add(scope: Scope, principalId: string, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
@@ -189,7 +191,8 @@ export class MemoryStore {
         SELECT retained.text, retained.metadata, retained.history_source_ref, retained.evidence_refs,
           retained.revision, retained.updated_at
         FROM lucid_memory.memory_revisions AS retained
-        WHERE ${retainedForMemory} AND retained.history_from <= $4::timestamptz AND $4::timestamptz < retained.history_until
+        WHERE ${retainedForMemory} AND ${availableRetained}
+          AND retained.history_from <= $4::timestamptz AND $4::timestamptz < retained.history_until
       ) AS version
       WHERE memory.workspace_id = $1 AND memory.user_id = $2 AND memory.id = $3 AND memory.deleted_at IS NULL
         AND memory.created_at <= $4::timestamptz AND $4::timestamptz <= statement_timestamp()
@@ -294,7 +297,7 @@ export class MemoryStore {
         SELECT jsonb_agg(${revisionJson} ORDER BY position DESC)
         FROM (
           SELECT retained.* FROM lucid_memory.memory_revisions AS retained
-          WHERE ${retainedForMemory}
+          WHERE ${retainedForMemory} AND ${availableRetained}
           ORDER BY position DESC LIMIT $4
         ) AS ordered
       ), '[]'::jsonb) AS items
@@ -652,6 +655,8 @@ export class MemoryStore {
   private async applyPatch(connection: PoolClient, scope: Scope, id: string, patch: Patch, approval?: Approval) {
     const target = [scope.workspace, scope.user, id];
     const keep = patch.retain_history === true ? limits.maxHistory : Number(patch.retain_previous === true);
+    const legacyHistoryLimit = this.historyRetentionDays === undefined ? keep : null;
+    const savePredecessor = legacyHistoryLimit !== 0;
     // Both callers already hold the parent lock. Read the replaced revision and
     // write its snapshot only when the live update returns a row.
     const { rows: [row] } = await connection.query<MemoryRow & { retained: number }>(`
@@ -670,7 +675,7 @@ export class MemoryStore {
         INSERT INTO lucid_memory.memory_revisions (
           workspace_id, user_id, memory_id, position, revision, text, metadata, updated_at,
           evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision,
-          history_from, history_until, history_source_ref
+          history_from, history_until, history_source_ref, history_expires_at
         )
         SELECT memory.workspace_id, memory.user_id, memory.id,
           coalesce((SELECT max(position) FROM lucid_memory.memory_revisions WHERE ${revisionScope}), 0) + 1,
@@ -678,7 +683,8 @@ export class MemoryStore {
           memory.evidence_refs, $10::text, $11::uuid, $12::uuid,
           CASE WHEN $13 AND memory.history_tracked THEN memory.history_at END,
           CASE WHEN $13 AND memory.history_tracked THEN updated.history_at END,
-          CASE WHEN $13 AND memory.history_tracked THEN memory.source_ref END
+          CASE WHEN $13 AND memory.history_tracked THEN memory.source_ref END,
+          updated.history_at + make_interval(secs => $14::double precision * 86400)
         FROM lucid_memory.memories AS memory JOIN updated USING (id)
         WHERE memory.workspace_id = $1 AND memory.user_id = $2 AND memory.id = $3 AND $9::boolean
         RETURNING position
@@ -686,13 +692,13 @@ export class MemoryStore {
       SELECT id, user_id, text, metadata, source_ref, evidence_refs, revision, created_at, updated_at,
         (SELECT count(*)::int FROM saved) AS retained FROM updated
     `, [...target, patch.text ?? null, patch.metadata === undefined ? null : canonicalJson(patch.metadata),
-      patch.evidence_refs ?? null, approval?.sourceRef ?? null, approval?.revision ?? null, keep > 0,
+      patch.evidence_refs ?? null, approval?.sourceRef ?? null, approval?.revision ?? null, savePredecessor,
       patch.change_reason ?? null, approval?.consolidatedFrom.id ?? null, approval?.consolidatedFrom.revision ?? null,
-      this.pointInTimeReads]);
+      this.pointInTimeReads, this.historyRetentionDays ?? null]);
     if (!row) return undefined;
     const { retained, ...live } = row;
-    if (retained !== Number(keep > 0)) throw new Error("The replaced memory revision could not be retained.");
-    await this.pruneRetained(connection, scope, [id], keep);
+    if (retained !== Number(savePredecessor)) throw new Error("The replaced memory revision could not be retained.");
+    if (legacyHistoryLimit !== null) await this.pruneRetained(connection, scope, [id], legacyHistoryLimit);
     return memory(live);
   }
 

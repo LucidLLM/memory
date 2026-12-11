@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 22 adds optional history capture on every accepted edit, with a persisted read deadline for each predecessor. Existing installs keep flag-driven history by default. [History retention settings](docs/operations.md#configure-a-history-read-window)
+
 - PostgreSQL schema revision 21 adds an opt-in point-in-time read for a single memory. Historical coverage starts at a tracked write. Existing history flags, scoped reads and deletion behavior carry forward. [Point-in-time reads](docs/api.md#read-one-memory-at-a-point-in-time)
 
 - PostgreSQL schema revision 20 stores retained revisions in scoped rows and preserves existing HTTP history behavior and receipts. Stop the service and take a compatible backup before upgrading. [Upgrade and rollback](docs/operations.md#upgrade-and-rollback)

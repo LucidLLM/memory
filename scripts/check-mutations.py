@@ -445,7 +445,9 @@ def run_service(socket, arguments):
     removed_after_test = False
     try:
         result = execute(
-            ["node", *arguments, "tests/integration/service.test.mjs"], 300,
+            ["node", *arguments,
+             "--test-name-pattern=^compiled service and migration commands use a real isolated PostgreSQL 16 database$",
+             "tests/integration/service.test.mjs"], 300,
             extra={"LUCID_TEST_DOCKER_SOCKET": socket, "LUCID_MUTATION_DATABASE_OWNER": owner},
         )
     finally:

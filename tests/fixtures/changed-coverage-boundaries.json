@@ -54,9 +54,9 @@
     "fault": "Attempt an over-cap reason through PostgreSQL and verify the rejection leaves the original scoped history intact"
   },
   "compose.yaml": {
-    "sha256": "a691534fe237cba12adf5d0191a16b9041b3de1c791635463a7e153800e92d60",
+    "sha256": "2544bc0da64747da06ef2e300123176a494c99649895b4a88ce9ddf0049574c7",
     "tests": "tests/integration/compose-release.mjs",
-    "acceptance": "A project-local built PostgreSQL image starts with four signed package fixes, linked libzstd and an unprivileged server. A rejected create logs the primary error without row values or credentials and the accepted retry replays after retained-volume recreation. Compose renders point-in-time reads disabled by default and forwards an explicit opt-in.",
+    "acceptance": "A project-local built PostgreSQL image starts with four signed package fixes, linked libzstd and an unprivileged server. A rejected create logs the primary error without row values or credentials and the accepted retry replays after retained-volume recreation. Compose defaults to legacy history and forwards explicit opt-in time reads and a predecessor read window.",
     "fault": "Remove the package upgrades from the disposable database Dockerfile to fail the installed-version assertion. Remove the terse logging command in a separate copy to fail the rejected-row redaction assertion. Remove the feature environment mapping to fail the settings assertions."
   },
   "packages/server/migrations/007_revision_evidence.sql": {
@@ -148,5 +148,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "On PostgreSQL 16, legacy snapshots carry forward and a new opt-in write establishes verified scoped coverage through retention, disabled gaps, withdrawal and deletion.",
     "fault": "Attempt to persist an interval ending before its start and verify the check rejects it while the exact snapshot remains readable."
+  },
+  "packages/server/migrations/022_history_retention.sql": {
+    "sha256": "a45d05997a94cde37633985f0903d7144dd08483de945c0a29af31b05e7b2b1b",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "A populated schema-21 upgrade preserves all stored predecessors with unset deadlines. New opt-in edits record a finite deadline and expired predecessors become unavailable through scoped content reads.",
+    "fault": "Attempt to persist an infinite deadline or one equal to the end of the retained interval. The check must reject both writes and leave scoped history intact."
   }
 }

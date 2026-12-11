@@ -12,7 +12,7 @@ The release was verified on the [private self-hosted profile](commercial-readine
 - Updates without a revision precondition use last committed write wins. For guarded edits, pass the revision from the current scoped read and resolve a conflict before trying to write again. Preserve the original key and request when replaying an uncertain create.
 - Existing integrations that use another service's API need a compatibility or migration adapter. Use the [HTTP v1 contract](api.md) to plan the mapping.
 
-Revision history requires explicit retention on each guarded edit and stores up to five prior versions. Standard edits clear extended history. The history endpoint covers one live record, and deletion clears its history. See the [history contract](api.md#bounded-revision-history).
+The default revision history requires explicit retention on guarded edits, stores up to five prior versions and clears extended history on standard edits. An optional [history window](operations.md#configure-a-history-read-window) retains more versions and applies read deadlines. Expired snapshots still occupy storage. The history endpoint covers one live record, and deletion clears its history. See the [history contract](api.md#bounded-revision-history).
 
 Derived profiles use up to 16 explicit attribute keys from live `metadata.profile` objects. The latest supported value wins and a deleted winner can reveal an earlier live value. Each refresh reads the scope on demand. Model-based inference and persisted profile caches remain future work. [Profile contract](api.md#refresh-a-derived-profile).
 
