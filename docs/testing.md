@@ -236,6 +236,25 @@ The JSON identifies the Git revision, source tree, harness hash, machine, Postgr
 
 Keep the harness hash, fixture, PostgreSQL image and runtime constant for the before-and-after comparison. Copy the same benchmark file into the older source checkout before building and running both revisions. The harness uses the readiness monitor when the server exports it. The measured current host validates on its background cadence during the benchmark. Use an idle reference host and separate JSON files for repeated invocations. Run the correctness tests separately from timing and establish latency ceilings, throughput floors and an error budget from the observed variance before evaluating a readiness change.
 
+### Evidence lookup and withdrawal benchmark
+
+Use the locked dependencies, Node.js 24.24.0 and a local Docker Unix socket. From the repository root on the revision you want to measure, run:
+
+```sh
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+npm run build
+LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
+  node tests/integration/evidence-benchmark.mjs > /tmp/lucid-evidence-baseline.json
+```
+
+Use `/var/run/docker.sock` for system Docker. Each invocation provisions its own PostgreSQL 16 container, applies the committed migration chain and starts the HTTP app on loopback with background readiness validation and no inference provider. It uses the schema and default history policy of the built service. The seed uses ordinary creates and guarded edits. It then assigns the same creation timestamp to the eight oldest matching rows in each scope to exercise UUID ordering. The harness vacuums and analyzes the affected tables before timing and removes its own container and volumes on exit.
+
+The two study scopes begin with 512 and 4,096 live records. Each has a group of eight sparse matches, four live-only and four retained-only, plus references that match exactly 100 and 101 records. Approximately one quarter of the remaining filler records have a retained revision. Matching fixtures in a different user and a different workspace check scope on both axes. The harness verifies exact inspected-row pages at a limit of 100, stable ordering, retries and empty continuing pages. It checks the complete 100-record preview and checks that preview and apply return a scope error at 101. [Evidence lookup and withdrawal API](api.md#find-records-that-reference-a-revoked-evidence-id).
+
+The single-client workloads run from smaller to larger scope. Before any apply in a scope, they measure the first empty lookup page, three sparse traversals and a dense 100-match traversal, and sparse and 100-record withdrawal previews. The two scopes run six and 41 lookup pages per full traversal. Each workload has three rounds of two unmeasured warmups and eight measured samples. In each write round, fresh applies use disjoint sets of four records, with a durable deletion, one live keep and two retained-only keeps. Each round then repeats the same approvals to measure committed receipt replay. Afterward, the harness checks withdrawal and audit counts, removal of a withdrawn reference, and neighboring scope results.
+
+Keep the JSON reports and compare runs with the same harness hash, PostgreSQL image, settings and host. Latency uses nearest-rank percentiles through HTTP and response parsing, including all pages for a full traversal. For eight samples both p95 and p99 are the maximum in the round. Fixture creation, fresh approval preparation and semantic assertions are outside the sample durations. Operations per second use the sum of measured durations. The SQL histogram counts query submissions in the measured HTTP operations, including transaction control. The report includes result counts with no memory contents, evidence IDs, approvals or credentials. A failed assertion or request exits nonzero. These warm-cache, single-client measurements characterize this fixture. Run the [service and PostgreSQL tests](#service-and-postgresql-tests) separately for broad behavior and failure coverage.
+
 ## Point-in-time reads
 
 The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 25, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
