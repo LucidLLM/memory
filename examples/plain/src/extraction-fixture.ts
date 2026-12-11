@@ -47,6 +47,8 @@ const corpus: LabeledSource[] = [
   },
 ];
 
+export const evaluationSources = corpus.map(({ source }) => source);
+
 export function extractFixture(source: Source) {
   if (!source.text.startsWith(decisionPrefix)) return null;
   const text = source.text.slice(decisionPrefix.length);
@@ -54,14 +56,20 @@ export function extractFixture(source: Source) {
   return { text, evidenceRef: source.id };
 }
 
-export function evaluateFixture() {
+function fraction(numerator: number, denominator: number) {
+  return denominator === 0 ? null : numerator / denominator;
+}
+
+export function scoreExtraction(
+  provenance: typeof fixtureProvenance, extract: (source: Source) => ReturnType<typeof extractFixture>,
+) {
   let truePositives = 0;
   let falsePositives = 0;
   let falseNegatives = 0;
   let trueNegatives = 0;
 
   for (const { source, expectedText } of corpus) {
-    const actual = extractFixture(source);
+    const actual = extract(source);
     if (actual?.evidenceRef === source.id && actual.text === expectedText) {
       truePositives++;
       continue;
@@ -75,12 +83,16 @@ export function evaluateFixture() {
     event: "evaluation",
     corpus_version: corpusVersion,
     case_count: corpus.length,
-    ...fixtureProvenance,
+    ...provenance,
     true_positives: truePositives,
     false_positives: falsePositives,
     false_negatives: falseNegatives,
     true_negatives: trueNegatives,
-    precision: truePositives / (truePositives + falsePositives),
-    recall: truePositives / (truePositives + falseNegatives),
+    precision: fraction(truePositives, truePositives + falsePositives),
+    recall: fraction(truePositives, truePositives + falseNegatives),
   };
+}
+
+export function evaluateFixture() {
+  return scoreExtraction(fixtureProvenance, extractFixture);
 }

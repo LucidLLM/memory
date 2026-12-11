@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 import { formatFailure } from "./cli.js";
 import { evaluateFixture, extractFixture, fixtureProvenance, meetingSource as source } from "./extraction-fixture.js";
-import { extractWithOllama, restoreOllamaFact } from "./ollama-extraction.js";
+import { evaluateOllama, extractWithOllama, restoreOllamaFact } from "./ollama-extraction.js";
 
 const userPrefix = "reviewed-extraction-demo-";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -99,6 +99,7 @@ export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessE
   input: NodeJS.ReadableStream, output: NodeJS.WritableStream) {
   const [command, path] = args;
   if (args.length === 1 && command === "--evaluate") return evaluateFixture();
+  if (args.length === 1 && command === "--evaluate-ollama") return evaluateOllama(env);
   const withModelWithdrawal = args.length === 2 && args.includes("--ollama") &&
     args.includes("--withdraw-before-approval");
   const ollama = (args.length === 1 && command === "--ollama") || withModelWithdrawal;

@@ -226,6 +226,83 @@ async function ollamaFixture(t) {
   } };
 }
 
+test("Ollama evaluation scores unfiltered text on the fixed corpus and emits only aggregate provenance", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  const notes = [
+    "Decision: Send a written agenda before each meeting.",
+    "Decision: Post a meeting recap every Friday.",
+    "Should we publish a weekly recap?",
+    "Decision: ",
+    "Decision: Move the workshop to June. This decision was retracted.",
+    "Agreed: Keep the workshop on Wednesdays.",
+    "Decision: Send a reminder on Tuesday. (Jordan took the minutes.)",
+  ];
+  const answers = [
+    modelText, "Post a recap weekly.", "Fabricated recap decision.", null, null,
+    "Keep the workshop on Wednesdays.", "Send a reminder on Tuesday.",
+  ];
+  for (const answer of answers) provider.responses.push([200, tags], [200, generation(answer)], [200, tags]);
+
+  const result = await runCli(["--evaluate-ollama"], env);
+  const posts = provider.calls.filter(({ method }) => method === "POST");
+  const system = posts[0]?.body.system;
+  assert.equal(typeof system, "string");
+  assert.deepEqual(provider.calls.map(({ method, url }) => [method, url]), notes.flatMap(() => [
+    ["GET", "/api/tags"], ["POST", "/api/generate"], ["GET", "/api/tags"],
+  ]));
+  assert.ok(provider.calls.every(({ authorization, key }) => authorization === undefined && key === undefined));
+  assert.deepEqual(posts.map(({ body }) => body), notes.map((prompt) => ({
+    model, system, prompt, stream: false,
+    format: { type: "object", properties: { text: { type: ["string", "null"], maxLength: 512 } },
+      required: ["text"], additionalProperties: false },
+    options: { temperature: 0, num_predict: 256 },
+  })));
+  assert.deepEqual(result, { exit: 0, err: "", out: JSON.stringify({
+    event: "evaluation", corpus_version: "1", case_count: 7,
+    model, model_version: modelDigest, prompt_version: "1",
+    prompt_sha256: createHash("sha256").update(system, "utf8").digest("hex"),
+    true_positives: 3, false_positives: 2, false_negatives: 1, true_negatives: 2,
+    precision: 0.6, recall: 0.75,
+  }) + "\n" });
+  assert.deepEqual(provider.responses, []);
+  assert.deepEqual(service.calls, []);
+});
+
+test("Ollama evaluation needs only provider configuration and handles all abstentions", async (t) => {
+  const { provider, env } = await ollamaFixture(t);
+  const { MEMORY_BASE_URL, MEMORY_API_KEY, ...providerEnv } = env;
+  for (let i = 0; i < 7; i++) provider.responses.push([200, tags], [200, generation(null)], [200, tags]);
+  const { status, output } = await invoke(["--evaluate-ollama"], providerEnv, "");
+  assert.equal(output, "");
+  assert.deepEqual(
+    [status.true_positives, status.false_positives, status.false_negatives, status.true_negatives,
+      status.precision, status.recall],
+    [0, 0, 4, 3, null, 0],
+  );
+  assert.deepEqual(provider.responses, []);
+});
+
+test("Ollama evaluation fails as a whole on invalid output or manifest drift", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  for (const invalid of [
+    [[200, generation(" ".repeat(3))]],
+    [[200, { ...generation(), response: "private malformed provider output" }]],
+    [[200, generation()], [200, { models: [{ name: model, digest: "ff".repeat(32) }] }]],
+  ]) {
+    provider.responses.push([200, tags], [200, generation()], [200, tags], [200, tags], ...invalid);
+    assert.deepEqual(await runCli(["--evaluate-ollama"], env), {
+      exit: 1, out: "", err: '{"error":"Example failed."}\n',
+    });
+    assert.deepEqual(provider.responses, []);
+  }
+  for (const args of [
+    ["--evaluate-ollama", "--ollama"], ["--evaluate-ollama", "proposal.json"],
+  ]) {
+    await assert.rejects(invoke(args, env), { message: "Invalid example argument." });
+  }
+  assert.deepEqual(service.calls, []);
+});
+
 test("opt-in Ollama saves the exact approved evidence and provenance using the public SDK", async (t) => {
   const { provider, service, env } = await ollamaFixture(t);
   provider.responses.push([200, tags], [200, generation()], [200, tags]);

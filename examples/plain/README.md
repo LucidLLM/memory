@@ -204,7 +204,19 @@ The command runs the same versioned fixture extractor used for the reviewed prop
 
 A match requires the exact labeled text and its source evidence ID. A proposal for a source labeled as having no fact counts as a false positive. An omitted fact counts as a false negative. A proposal that differs from the labeled fact counts as both. Abstaining on a source labeled as having no fact counts as a true negative.
 
-Corpus version 1 yields two true positives, two false positives, two false negatives and two true negatives. Precision is the fraction of proposals that match their label. Recall is the fraction of labeled facts matched by a proposal. Both are 0.5 for this fixture. The corpus exercises scoring and captures the limits of an extractor that recognizes a literal prefix. Measuring a hosted model requires a separate evaluation on labeled data.
+Corpus version 1 yields two true positives, two false positives, two false negatives and two true negatives. Precision is the fraction of proposals that match their label. Recall is the fraction of labeled facts matched by a proposal. Both are 0.5 for this fixture. The corpus exercises scoring and captures the limits of an extractor that recognizes a literal prefix.
+
+### Evaluate a local Ollama model
+
+Build the examples and set up a local Ollama instance, tagged model and pinned manifest digest as in the [Ollama walkthrough](#review-a-proposal-from-local-ollama). The evaluation uses only Ollama configuration.
+
+```sh
+node examples/plain/dist/reviewed-extraction.js --evaluate-ollama
+```
+
+This command sends each of the same seven synthetic notes to the configured model with the review prompt. It applies the offline scoring rules to each valid returned text or abstention. The host associates each prediction with its input evidence ID. A wrong or unsupported prediction counts against precision and a missed labeled fact counts against recall. Precision is `null` when the model always abstains. The aggregate report contains the corpus version, model tag and manifest digest, prompt version and digest, and the scores for this run.
+
+The CLI checks the manifest before and after each inference, with a 30-second deadline per note. An unavailable model, changed digest or invalid reply exits with a safe error. Success prints a single JSON line. The evaluation runs independently of proposal review and the Memory service. Keep the model tag, manifest and corpus fixed when reproducing a run. The seven synthetic cases measure exact matching on this corpus. Stop the disposable Ollama instance after testing.
 
 ## Inspect an opt-in revision history
 
