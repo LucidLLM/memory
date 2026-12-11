@@ -244,6 +244,7 @@ def check_live(tap_path, phase):
     print("Verified all 10 live PostgreSQL and HTTP acceptance groups.")
     for case in (
         "audit conformance joins reviewed withdrawal, durable recall and independently verified export",
+        "audit conformance verifies lexical recall through interrupted commit, outage and response loss",
         "opt-in lexical recall receipts record exactly the scoped response before success",
         "operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL",
     ):
