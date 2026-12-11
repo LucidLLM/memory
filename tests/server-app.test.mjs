@@ -71,7 +71,7 @@ test("every protected operation enforces its role before parsing inputs or acces
       "previewEvidenceWithdrawal", "refreshProfile", "getMemory", "getPreviousMemory", "getMemoryHistory",
     ],
     write: ["addMemory", "indexMemory", "patchMemory", "deleteMemory"],
-    admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal"],
+    admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal", "setHistoryHold"],
     auditor: ["getAuditEventHeader"],
   };
   const roles = ["read", "write", "admin"];

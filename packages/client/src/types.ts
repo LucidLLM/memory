@@ -158,6 +158,12 @@ export type MemoryAuditClient = MemoryEvidenceWithdrawalClient & {
   getAuditEventHeader(input: UserScope & { sequence: string }, options?: RequestOptions): Promise<AuditEventHeader>;
 };
 
+export type HistoryHoldInput = UserScope & { held: boolean; idempotencyKey: string };
+export type HistoryHoldReceipt = { held: boolean };
+export type MemoryHistoryHoldClient = MemoryAuditClient & {
+  setHistoryHold(input: HistoryHoldInput, options?: RequestOptions): Promise<HistoryHoldReceipt>;
+};
+
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {
   http: "The Memory request was rejected.",

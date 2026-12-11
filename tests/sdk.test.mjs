@@ -24,6 +24,7 @@ function publicArgs(call, args) {
     evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
     metadata_equals: metadataEquals, as_of: asOf, ...rest
   } = args;
+  if (call === "set_history_hold") return [{ userId, held: rest.held, idempotencyKey }];
   if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
   if (call === "preview_consolidation") return [{ userId, keepId: rest.keep_id, removeId: rest.remove_id }];
   if (call === "decide_consolidation") return [{
@@ -203,6 +204,27 @@ test("browser semantic coverage binds the scoped query and validates counts", as
   }
 });
 
+test("TypeScript hold requires a replay key and rejects malformed or mismatched receipts", async () => {
+  let sent = 0;
+  let payload;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => {
+    sent += 1;
+    return response(200, payload);
+  } });
+  const hold = { userId: user, held: false, idempotencyKey: "hold-release" };
+  for (const input of [{ ...hold, idempotencyKey: undefined }, { ...hold, held: "false" }, { ...hold, workspaceId: "other" }]) {
+    await assert.rejects(sdk.setHistoryHold(input), { kind: "validation" });
+  }
+  assert.equal(sent, 0);
+  for (const invalid of [{ held: true }, { held: "false" }, {}]) {
+    payload = invalid;
+    await assert.rejects(sdk.setHistoryHold(hold), { kind: "response" });
+  }
+  assert.equal(sent, 3);
+  const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "fixture-csrf" });
+  assert.equal(browser.setHistoryHold, undefined);
+});
+
 test("TypeScript executes shared routes, status and cross-language mapping vectors", async () => {
   for (const vector of fixture.vectors) {
     const incoming = vector.response;
@@ -224,6 +246,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     } });
     const methods = {
       get_audit_event_header: "getAuditEventHeader",
+      set_history_hold: "setHistoryHold",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
       apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
       apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory",
@@ -259,6 +282,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     if (vector.call === "apply_evidence_withdrawal") assert.deepEqual(result,
       { deletedIds: incoming.body.deleted_ids, keptIds: incoming.body.kept_ids });
     if (vector.call === "apply_retention") assert.deepEqual(result, { deletedIds: incoming.body.deleted_ids });
+    if (vector.call === "set_history_hold") assert.deepEqual(result, { held: incoming.body.held });
     if (vector.call === "preview_retention") assert.deepEqual(result, {
       items: incoming.body.items.map(({ id, revision, created_at }) => ({ id, revision, createdAt: created_at })),
       hasMore: incoming.body.has_more,

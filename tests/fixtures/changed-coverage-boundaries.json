@@ -154,5 +154,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "A populated schema-21 upgrade preserves all stored predecessors with unset deadlines. New opt-in edits record a finite deadline and expired predecessors become unavailable through scoped content reads.",
     "fault": "Attempt to persist an infinite deadline or one equal to the end of the retained interval. The check must reject both writes and leave scoped history intact."
+  },
+  "packages/server/migrations/023_history_holds.sql": {
+    "sha256": "80786d0fdf37b7ab1c2ef51fae9422e162362a63662f7a609975d0367db585de",
+    "tests": "tests/integration/service.test.mjs",
+    "acceptance": "Scoped history hold protects destructive writes and survives restart. The held history and its content-free receipt and audit outcome persist together.",
+    "fault": "History hold rolls back on failed audit or receipt insertion. Attempt a hold event with an effect and verify PostgreSQL rejects it."
   }
 }

@@ -238,7 +238,7 @@ Keep the harness hash, fixture, PostgreSQL image and runtime constant for the be
 
 ## Point-in-time reads
 
-The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 22, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+The [PostgreSQL integration suite](#service-and-postgresql-tests) checks fresh schema 23, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
 
 To run just the opt-in history window fixture, use the following after building and configuring the local Docker socket. It verifies unflagged capture, deadlines, the five-item view, scope, restart and withdrawal of an expired reference.
 

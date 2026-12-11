@@ -33,6 +33,10 @@ function parameters(name, location) {
 }
 
 const conflictDescriptions = {
+  applyEvidenceWithdrawal: "Withdrawal review conflict, scope too large or active history hold",
+  applyRetention: "Retention review conflict or active history hold",
+  decideConsolidation: "Consolidation review conflict or active history hold",
+  deleteMemory: "Active history hold",
   patchMemory: "Memory revision conflict",
   indexMemory: "Memory revision conflict",
   searchMemories: "Semantic candidate scope exceeds the limit",

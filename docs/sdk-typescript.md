@@ -28,6 +28,7 @@ Construction validates configuration without making a network call. The factory 
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
 | `search(input, options?)` | Explicit `userId`, `query`, optional `limit`, `sourceRef`, `createdFrom`, `metadataEquals` and `explain`. | Ordered `items` and an optional `explanation`. |
 | `previewConsolidation(input, options?)` | Explicit `userId`, `keepId` and `removeId`. | Reviewed IDs, revisions, source evidence, and proposed replacement. |
+| `setHistoryHold(input, options?)` | Trusted Node client with an admin bearer. Explicit `userId`, boolean `held` and caller-supplied `idempotencyKey`. | `HistoryHoldReceipt` with the original `held` state. [HTTP contract](api.md#set-or-release-a-history-hold) |
 | `applyRetention(input, options?)` | Explicit `userId`, `createdThrough`, selected `items` with `id` and `revision`, and optional `sourceRef` and `metadataEquals`. | `RetentionApplyReceipt` with sorted `deletedIds`. |
 | `lookupEvidence(input, options?)` | Explicit `userId`, exact `evidenceRef`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with IDs, current revisions, membership flags and `nextCursor`. |
 | `previewEvidenceWithdrawal(input, options?)` | Explicit `userId` and exact `evidenceRef`. | `EvidenceWithdrawalPreview` with the complete reviewed set, proposed actions, retained-revision counts and an opaque `reviewToken`. |
@@ -70,6 +71,10 @@ Both client factories expose the method. A same-origin host forwards the [decisi
 Pass `cursor: null` to start paging. Pass the returned `nextCursor` string with the same authorized scope, cutoff and filters to advance. Stop when `nextCursor` is null. Omit `cursor` for the original single-batch response, which omits `nextCursor`. [Pagination contract](api.md#continue-a-retention-review).
 
 Both client factories expose `previewRetention({ userId, createdThrough, limit, sourceRef, metadataEquals })`. Pass an inclusive UTC millisecond cutoff. Each item in `RetentionPreview` exposes `id`, `revision` and `createdAt`. Use `hasMore` to tell whether additional records meet the filter. To approve selected records, call `applyRetention({ userId, createdThrough, items, sourceRef, metadataEquals })` with their `{ id, revision }` pairs. Both factories expose this method on a schema-10 service. It checks the entire batch and returns sorted `deletedIds`. Repeating the same reviewed pairs within the same scope replays the receipt. The [HTTP contract](api.md#apply-reviewed-retention) describes conflicts. The demo host applies its session and CSRF policy to both operations. See the [Node example](../examples/plain/README.md#preview-scoped-retention).
+
+## Manage a scoped history hold
+
+Call `client.setHistoryHold({ userId, held: true, idempotencyKey })` with an admin credential in your trusted Node application. Use `held: false` and a new key for a release. The application stores the key with the instruction and reuses the original input to recover a lost response. The receipt describes that instruction even after later changes. [Operator procedure](operations.md#set-or-release-a-scoped-history-hold)
 
 ## Refresh a derived profile
 

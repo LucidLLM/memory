@@ -8,7 +8,7 @@ const migrationFiles = [
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
   "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
   "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql",
-  "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql",
+  "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql", "023_history_holds.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -107,6 +107,11 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.retention_batches', 'INSERT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_holds', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'UPDATE') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
              has_function_privilege('lucid_memory.valid_retention_audit_effects(jsonb)', 'EXECUTE') AS usable
@@ -126,6 +131,8 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
     await pool.query("SELECT workspace_id, user_id, batch FROM lucid_memory.retention_batches LIMIT 0");
     await pool.query(`SELECT workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor, audit_sequence
                       FROM lucid_memory.evidence_withdrawals LIMIT 0`);
+    await pool.query("SELECT workspace_id, user_id, held FROM lucid_memory.history_holds LIMIT 0");
+    await pool.query("SELECT workspace_id, user_id, key_hash, held FROM lucid_memory.history_hold_receipts LIMIT 0");
     await pool.query(`SELECT workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
                              approval_digest, effects, previous_hash, event_hash FROM lucid_memory.withdrawal_audit_events LIMIT 0`);
     return "ready";

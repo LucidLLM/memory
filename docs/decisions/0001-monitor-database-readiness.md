@@ -4,7 +4,7 @@ The standalone Memory host validates PostgreSQL at startup and refreshes that re
 
 ## Why
 
-A healthy validation runs eight SQL statements covering the engine, migration checksums, role grants, writable transaction mode and expected table columns. The previous gate ran all eight for each protected operation. Those queries competed for pool slots with operational SQL under concurrent load. The [concurrency benchmark](../testing.md#concurrent-readiness-benchmark) measures PostgreSQL queries, pool acquisition and request latency with a controlled workload.
+At the v1.1.1 benchmark baseline, a healthy validation ran eight SQL statements covering the engine, migration checksums, role grants, writable transaction mode and expected table columns. The previous gate ran all eight for each protected operation. Those queries competed for pool slots with operational SQL under concurrent load. The [concurrency benchmark](../testing.md#concurrent-readiness-benchmark) measures PostgreSQL queries, pool acquisition and request latency with a controlled workload.
 
 ## Lifecycle
 

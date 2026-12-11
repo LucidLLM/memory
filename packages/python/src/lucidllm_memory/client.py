@@ -10,7 +10,7 @@ import httpx
 from . import wire
 from .models import (
     AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
-    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
+    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
 from .wire import UNSET, RequestSpec, Unset
@@ -143,6 +143,11 @@ class AsyncMemoryClient:
     ) -> RetentionApplyReceipt:
         return await self._request(wire.apply_retention, user_id, created_through, items, source_ref,
                                    metadata_equals, timeout=timeout)
+
+    async def set_history_hold(
+        self, *, user_id: str, held: bool, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryHoldReceipt:
+        return await self._request(wire.set_history_hold, user_id, held, idempotency_key, timeout=timeout)
 
     async def refresh_profile(
         self, *, user_id: str, keys: builtins.list[str], timeout: float | None = None,
@@ -299,6 +304,12 @@ class MemoryClient:
     ) -> RetentionApplyReceipt:
         return self._run(self._async.apply_retention, user_id=user_id, created_through=created_through, items=items,
                          source_ref=source_ref, metadata_equals=metadata_equals, timeout=timeout)
+
+    def set_history_hold(
+        self, *, user_id: str, held: bool, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryHoldReceipt:
+        return self._run(self._async.set_history_hold, user_id=user_id, held=held,
+                         idempotency_key=idempotency_key, timeout=timeout)
 
     def refresh_profile(
         self, *, user_id: str, keys: builtins.list[str], timeout: float | None = None,

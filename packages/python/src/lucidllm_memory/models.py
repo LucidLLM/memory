@@ -107,6 +107,11 @@ class RetentionApplyReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class HistoryHoldReceipt:
+    held: bool
+
+
+@dataclass(frozen=True, slots=True)
 class RetentionCandidate(Receipt):
     revision: str
 

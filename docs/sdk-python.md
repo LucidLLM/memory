@@ -26,6 +26,7 @@ A downstream app reads service URL and key from its secret configuration, author
 | `search(...)` | Keyword-only `user_id`, `query`, optional `limit`, `source_ref`, `created_from`, `metadata_equals` and `explain`. | Ordered `items` and an optional `SearchExplanation`. |
 | `discover_consolidation_candidates(...)` | Keyword-only `user_id`. | `ConsolidationCandidates` with disjoint ID groups, examined-record count and overflow. |
 | `preview_consolidation(...)` | Keyword-only `user_id`, `keep_id` and `remove_id`. | `ConsolidationPreview` with reviewed IDs, revisions, evidence, and proposed replacement. |
+| `set_history_hold(...)` | Admin credential, keyword-only `user_id`, boolean `held` and caller-supplied `idempotency_key`. | `HistoryHoldReceipt` with the original `held` state. [HTTP contract](api.md#set-or-release-a-history-hold) |
 | `apply_retention(...)` | Keyword-only `user_id`, `created_through`, selected `items`, optional `source_ref` and `metadata_equals`. | `RetentionApplyReceipt` with sorted `deleted_ids`. |
 | `refresh_profile(...)` | Keyword-only `user_id` and ordered `keys`. | `DerivedProfile` with typed attributes and `ProfileEvidence`. |
 | `lookup_evidence(...)` | Keyword-only `user_id`, exact `evidence_ref`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with typed matches and `next_cursor`. |
@@ -68,6 +69,10 @@ Call `client.preview_retention(user_id=user_id, created_through="2026-01-02T03:0
 Pass `cursor=None` explicitly to opt in on the first request. In either client, pass the returned `next_cursor` string with the same cutoff and filters to inspect the next page. Stop when `next_cursor` is `None`. Omitting the cursor requests a single batch. [Pagination contract](api.md#continue-a-retention-review).
 
 Call `client.apply_retention(user_id=user_id, created_through=cutoff, items=approved)` or await the async equivalent on a schema-10 service. Build `approved` as `[{"id": item.id, "revision": item.revision} for item in selected]` from the candidates you reviewed. Pass any preview filters again. Retry the same reviewed pairs after an ambiguous outcome. If the server reports a conflict, preview the current set before submitting new revisions. See the [apply contract](api.md#apply-reviewed-retention).
+
+## Manage a scoped history hold
+
+Call `client.set_history_hold(user_id=user_id, held=True, idempotency_key=key)` or await the async equivalent with an admin credential. Use `held=False` and a new key for a release. The application stores the key with the instruction and reuses the original input to recover a lost response. The receipt describes that instruction even after later changes. [Operator procedure](operations.md#set-or-release-a-scoped-history-hold)
 
 ## Refresh a derived profile
 

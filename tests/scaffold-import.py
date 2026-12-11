@@ -24,13 +24,15 @@ import lucidllm_memory
 assert attempts == 0
 assert set(lucidllm_memory.__all__) == {
     "AsyncMemoryClient", "AuditEventHeader", "ConsolidationCandidates", "ConsolidationDecision", "ConsolidationDecisionReceipt", "ConsolidationLineage", "ConsolidationPreview", "ConsolidationRecord", "ConsolidationReplacement", "DerivedProfile", "EvidenceLookupPage", "EvidenceMatch",
-    "EvidenceWithdrawalItem", "EvidenceWithdrawalPreview", "EvidenceWithdrawalReceipt", "EvidenceWithdrawalTarget", "FilteredSemanticIndexCoverage", "FailureKind", "Json", "JsonObject", "Memory", "MemoryApiError",
+    "EvidenceWithdrawalItem", "EvidenceWithdrawalPreview", "EvidenceWithdrawalReceipt", "EvidenceWithdrawalTarget", "FilteredSemanticIndexCoverage", "FailureKind", "HistoryHoldReceipt", "Json", "JsonObject", "Memory", "MemoryApiError",
     "MemoryClient", "MetadataEquals", "Page", "Patch", "PreviousResult", "PreviousVersion", "ProfileAttribute", "ProfileEvidence", "Receipt",
     "RetentionApplyReceipt", "RetentionCandidate", "RetentionPreview", "RetentionTarget", "RevisionHistoryResult", "SearchExplanation", "SearchMode", "SearchResult", "SemanticIndexCoverage", "SemanticIndexReceipt", "Status", "scaffold_state",
 }
 assert callable(lucidllm_memory.MemoryClient) and callable(lucidllm_memory.AsyncMemoryClient)
 assert callable(lucidllm_memory.MemoryClient.get_audit_event_header)
 assert callable(lucidllm_memory.AsyncMemoryClient.get_audit_event_header)
+assert callable(lucidllm_memory.MemoryClient.set_history_hold)
+assert callable(lucidllm_memory.AsyncMemoryClient.set_history_hold)
 assert lucidllm_memory.MetadataEquals.__required_keys__ == {"key", "value"}
 assert lucidllm_memory.RetentionTarget.__required_keys__ == {"id", "revision"}
 assert lucidllm_memory.EvidenceWithdrawalTarget.__required_keys__ == {"id", "revision"}

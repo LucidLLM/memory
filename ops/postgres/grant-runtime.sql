@@ -18,6 +18,12 @@ BEGIN
   IF to_regclass('lucid_memory.evidence_withdrawals') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO memory_runtime;
   END IF;
+  IF to_regclass('lucid_memory.history_holds') IS NOT NULL THEN
+    GRANT SELECT, INSERT, UPDATE ON lucid_memory.history_holds TO memory_runtime;
+  END IF;
+  IF to_regclass('lucid_memory.history_hold_receipts') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO memory_runtime;
+  END IF;
   IF to_regclass('lucid_memory.withdrawal_audit_events') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.withdrawal_audit_events TO memory_runtime;
   END IF;

@@ -97,7 +97,7 @@ function validEffect(effect) {
   const [id, reviewed, resulting, removed, updated] = effect;
   return matches(id, uuid) && matches(reviewed, uuid) && (resulting === null || matches(resulting, uuid)) &&
     Number.isInteger(removed) && removed >= 0 && Number.isInteger(updated) && updated >= 0 &&
-    removed + updated <= 5 && (resulting !== null || updated === 0);
+    removed + updated <= 2_147_483_647 && (resulting !== null || updated === 0);
 }
 
 function validEffects(effects) {
@@ -134,6 +134,9 @@ function validConsolidationEffects(effects, operation) {
 function validMutation(format, operation, digest, effects) {
   if (format === 1 && operation === "evidence.withdrawn") return matches(digest, hash) && validEffects(effects);
   if (format !== 2 || digest !== null) return false;
+  if (operation === "history.hold_set" || operation === "history.hold_released") {
+    return Array.isArray(effects) && effects.length === 0;
+  }
   if (operation === "memory.created" || operation === "memory.deleted" || operation === "memory.indexed") {
     return validSingleRevisionEffect(effects, operation);
   }

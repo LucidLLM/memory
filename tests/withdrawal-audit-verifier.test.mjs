@@ -60,6 +60,19 @@ function run(t, anchor, rows, proof, mutateFiles) {
   return runCommand(folder, cli, files);
 }
 
+test("withdrawal verifier accepts content-free hold transitions and expanded history", (t) => {
+  const transition = { format_version: 2, operation: "history.hold_set", approval_digest: null, effects: [] };
+  const set = makeEvent(1, zero, transition);
+  const release = makeEvent(2, set.event_hash, { ...transition, operation: "history.hold_released" });
+  const withdrawal = makeEvent(3, release.event_hash, { effects: [[firstId, before, null, 7, 0]] });
+  const valid = run(t, checkpoint(withdrawal), [set, release, withdrawal]);
+  assert.equal(valid.status, 0, valid.stderr);
+  for (const invalid of [{ effects: [[firstId, before]] }, { approval_digest: zero }, { format_version: 1 }]) {
+    const event = makeEvent(1, zero, { ...transition, ...invalid });
+    rejected(run(t, checkpoint(event), [event]));
+  }
+});
+
 function runCommand(folder, command, files) {
   const stdout = join(folder, "stdout");
   const stderr = join(folder, "stderr");
@@ -145,7 +158,7 @@ test("withdrawal verifier rejects unsupported fields and invalid canonical value
     { principal_id: "operator\n" },
     { approval_digest: "F".repeat(64) },
     { effects: [[firstId, before, null, 0, 1]] },
-    { effects: [[firstId, before, after, 3, 3]] },
+    { effects: [[firstId, before, after, 2_147_483_647, 1]] },
     { effects: [[firstId, before, null, 0, 0], [firstId, before, null, 0, 0]] },
   ]) {
     const row = makeEvent(1, zero, changed);

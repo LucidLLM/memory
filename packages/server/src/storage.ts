@@ -1,10 +1,10 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
-  type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage } from "@lucidllm/memory-contracts";
+  type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type HistoryHoldReceipt } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
 import { transaction } from "./database.js";
-import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendIndexAudit, appendPatchAudit,
+import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendHistoryHoldAudit, appendIndexAudit, appendPatchAudit,
   appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
 
 export type Scope = { workspace: string; user: string };
@@ -39,7 +39,7 @@ type IndexedMemoryRow = MemoryRow & { embedding: number[] };
 type ReceiptRow = { memory_id: string; created_at: Date; fingerprint: string };
 
 type Approval = { revision: string; sourceRef?: string; consolidatedFrom: ConsolidationLineage };
-type DecisionConflict = "revision_conflict" | "consolidation_conflict";
+type DecisionConflict = "revision_conflict" | "consolidation_conflict" | "history_hold";
 
 const scopedPair = "workspace_id = $1 AND user_id = $2 AND id IN ($3, $4)";
 const decisionKey = "workspace_id = $1 AND user_id = $2 AND keep_id = $3 AND remove_id = $4 AND reviewed_keep_revision = $5 AND reviewed_remove_revision = $6";
@@ -116,8 +116,9 @@ function reviewedPairs(items: ReadonlyArray<{ id: string; revision: string }>) {
 }
 
 async function lockEvidenceScope(client: PoolClient, scope: Scope, exclusive: boolean) {
-  // Only evidence-introducing writes need a shared lock. Apply locks the scope
-  // exclusively before locking records so the exact reviewed set cannot grow.
+  // Hold transitions and withdrawals take the exclusive lock. Shared holders
+  // may attach evidence or change retained history after examining scope state.
+  // Acquire the scope lock before parent rows and the audit chain.
   const operation = exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
   await client.query(`SELECT pg_catalog.${operation}(pg_catalog.hashtextextended($1, 0))`,
     [JSON.stringify(["memory-evidence-withdrawal", scope.workspace, scope.user])]);
@@ -125,11 +126,17 @@ async function lockEvidenceScope(client: PoolClient, scope: Scope, exclusive: bo
 
 async function attachesWithdrawnEvidence(client: PoolClient, scope: Scope, refs: string[] | undefined) {
   if (!refs?.length) return false;
-  await lockEvidenceScope(client, scope, false);
   const matches = await client.query(`SELECT 1 FROM lucid_memory.evidence_withdrawals
     WHERE workspace_id = $1 AND user_id = $2 AND evidence_hash = ANY($3::text[]) LIMIT 1`,
   [scope.workspace, scope.user, refs.map(withdrawalHash)]);
   return matches.rowCount === 1;
+}
+
+async function hasHistoryHold(client: PoolClient, scope: Scope): Promise<boolean> {
+  const { rows: [state] } = await client.query<{ held: boolean }>(`
+    SELECT held FROM lucid_memory.history_holds WHERE workspace_id = $1 AND user_id = $2
+  `, [scope.workspace, scope.user]);
+  return state?.held === true;
 }
 
 export class MemoryStore {
@@ -142,6 +149,7 @@ export class MemoryStore {
     const fingerprint = addFingerprint(input);
     const id = randomUUID();
     return transaction(this.pool, async (client) => {
+      if (input.evidence_refs?.length) await lockEvidenceScope(client, scope, false);
       const revoked = await attachesWithdrawnEvidence(client, scope, input.evidence_refs);
       const { rows: [inserted] } = revoked ? { rows: [] } : await client.query<ReceiptRow>(`
         INSERT INTO lucid_memory.add_receipts (workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at)
@@ -223,6 +231,34 @@ export class MemoryStore {
     return result!;
   }
 
+  async setHistoryHold(scope: Scope, principalId: string, key: string, held: boolean):
+      Promise<HistoryHoldReceipt | "idempotency_conflict"> {
+    const keyHash = createHash("sha256").update(key, "utf8").digest("hex");
+    const receiptKey = [scope.workspace, scope.user, keyHash];
+    return transaction(this.pool, async (client) => {
+      await lockEvidenceScope(client, scope, true);
+      const { rows: [existing] } = await client.query<HistoryHoldReceipt>(`
+        SELECT held FROM lucid_memory.history_hold_receipts WHERE workspace_id = $1 AND user_id = $2 AND key_hash = $3
+      `, receiptKey);
+      if (existing) return existing.held === held ? existing : "idempotency_conflict";
+
+      if (held !== await hasHistoryHold(client, scope)) {
+        const { rows: [state] } = await client.query<{ occurred_at: Date }>(`
+          INSERT INTO lucid_memory.history_holds (workspace_id, user_id, held)
+          VALUES ($1, $2, $3) ON CONFLICT (workspace_id, user_id) DO UPDATE SET held = EXCLUDED.held
+          RETURNING pg_catalog.clock_timestamp() AS occurred_at
+        `, [scope.workspace, scope.user, held]);
+        if (!state) throw new Error("The history hold could not be changed.");
+        await appendHistoryHoldAudit(client, scope, principalId, held, state.occurred_at);
+      }
+      const receipt = await client.query(`
+        INSERT INTO lucid_memory.history_hold_receipts (workspace_id, user_id, key_hash, held) VALUES ($1, $2, $3, $4)
+      `, [...receiptKey, held]);
+      if (receipt.rowCount !== 1) throw new Error("The history hold receipt could not be stored.");
+      return { held };
+    });
+  }
+
   async previewConsolidation(scope: Scope, keepId: string, removeId: string): Promise<ConsolidationPreview | "conflict" | undefined> {
     const proposal = await this.reviewConsolidation(this.pool, scope, keepId, removeId);
     return proposal && (proposal.preview ?? "conflict");
@@ -270,9 +306,10 @@ export class MemoryStore {
 
       const revision = input.decision === "approve" ? randomUUID() : keepRevision;
       if (input.decision === "approve") {
+        if (await hasHistoryHold(client, scope)) return "history_hold";
         const survivor = await this.applyPatch(client, scope, keepId, {
           retain_history: true, ...(replacement.evidence_refs === undefined ? {} : { evidence_refs: replacement.evidence_refs }),
-        }, {
+        }, false, {
           revision, ...(replacement.source_ref === undefined ? {} : { sourceRef: replacement.source_ref }),
           consolidatedFrom: { id: removeId, revision: removeRevision },
         });
@@ -455,7 +492,7 @@ export class MemoryStore {
   }
 
   async applyEvidenceWithdrawal(scope: Scope, principalId: string, input: EvidenceWithdrawalApplyInput):
-      Promise<EvidenceWithdrawalReceipt | WithdrawalFailure> {
+      Promise<EvidenceWithdrawalReceipt | WithdrawalFailure | "history_hold"> {
     const pairs = reviewedPairs(input.items);
     const reviewed = new Map(pairs);
     const reviewHash = withdrawalHash(JSON.stringify([input.review_token, pairs]));
@@ -483,6 +520,7 @@ export class MemoryStore {
         return "evidence_withdrawal_conflict";
       }
 
+      if (await hasHistoryHold(client, scope)) return "history_hold";
       const deletedIds = items.filter(({ action }) => action === "delete").map(({ id }) => id);
       const keptIds = [];
       const effects: WithdrawalEffect[] = [];
@@ -554,12 +592,13 @@ export class MemoryStore {
   }
 
   async applyRetention(scope: Scope, principalId: string, input: RetentionApplyInput):
-      Promise<RetentionApplyReceipt | "revision_conflict" | "retention_conflict" | undefined> {
+      Promise<RetentionApplyReceipt | "revision_conflict" | "retention_conflict" | "history_hold" | undefined> {
     const revisions = new Map(input.items.map(({ id, revision }) => [id.toLowerCase(), revision.toLowerCase()]));
     const deletedIds = [...revisions.keys()].sort();
     // The reviewed set identifies a completed deletion. The eligibility selector is never stored.
     const batch = createHash("sha256").update(JSON.stringify(deletedIds.map((id) => [id, revisions.get(id)]))).digest("hex");
     return transaction(this.pool, async (client) => {
+      await lockEvidenceScope(client, scope, false);
       const { rows } = await client.query<{ id: string; revision: string; live: boolean; eligible: boolean | null }>(`
         SELECT id, coalesce(edit_revision, id) AS revision, deleted_at IS NULL AS live,
           (created_at <= $4::timestamptz ${exactFilters}) AS eligible
@@ -575,6 +614,7 @@ export class MemoryStore {
       if (rows.some(({ live }) => !live)) return undefined;
       if (rows.some(({ id, revision }) => revisions.get(id) !== revision)) return "revision_conflict";
       if (rows.some(({ eligible }) => eligible !== true)) return "retention_conflict";
+      if (await hasHistoryHold(client, scope)) return "history_hold";
 
       const deleted = await this.deleteMemories(client, scope, deletedIds);
       if (deleted.length !== deletedIds.length) {
@@ -668,10 +708,10 @@ export class MemoryStore {
     });
   }
 
-  private async applyPatch(connection: PoolClient, scope: Scope, id: string, patch: Patch, approval?: Approval) {
+  private async applyPatch(connection: PoolClient, scope: Scope, id: string, patch: Patch, held: boolean, approval?: Approval) {
     const target = [scope.workspace, scope.user, id];
     const keep = patch.retain_history === true ? limits.maxHistory : Number(patch.retain_previous === true);
-    const legacyHistoryLimit = this.historyRetentionDays === undefined ? keep : null;
+    const legacyHistoryLimit = this.historyRetentionDays === undefined && !held ? keep : null;
     const savePredecessor = legacyHistoryLimit !== 0;
     // Both callers already hold the parent lock. Read the replaced revision and
     // write its snapshot only when the live update returns a row.
@@ -721,6 +761,7 @@ export class MemoryStore {
   async patch(scope: Scope, principalId: string, id: string, patch: Patch): Promise<Memory | "conflict" | "evidence_revoked" | undefined> {
     const target = [scope.workspace, scope.user, id];
     return transaction(this.pool, async (client) => {
+      await lockEvidenceScope(client, scope, false);
       const revoked = patch.if_revision !== undefined && await attachesWithdrawnEvidence(client, scope, patch.evidence_refs);
       const { rows: [match] } = await client.query<{ matches: boolean; revision: string }>(`
         SELECT coalesce(edit_revision, id) AS revision,
@@ -731,14 +772,23 @@ export class MemoryStore {
       if (!match) return undefined;
       if (!match.matches) return "conflict";
       if (revoked) return "evidence_revoked";
-      const updated = await this.applyPatch(client, scope, id, patch);
+      const held = await hasHistoryHold(client, scope);
+      const updated = await this.applyPatch(client, scope, id, patch, held);
       if (updated) await appendPatchAudit(client, scope, principalId, match.revision, updated);
       return updated;
     });
   }
 
-  async delete(scope: Scope, principalId: string, id: string): Promise<boolean> {
+  async delete(scope: Scope, principalId: string, id: string): Promise<boolean | "history_hold"> {
     return transaction(this.pool, async (client) => {
+      await lockEvidenceScope(client, scope, false);
+      if (await hasHistoryHold(client, scope)) {
+        const { rows: [target] } = await client.query<{ deleted: boolean }>(`
+          SELECT deleted_at IS NOT NULL AS deleted FROM lucid_memory.memories WHERE ${scopedId}
+        `, [scope.workspace, scope.user, id]);
+        if (!target) return false;
+        return target.deleted ? true : "history_hold";
+      }
       const [deleted] = await this.deleteMemories(client, scope, [id]);
       if (!deleted) return false;
       if (deleted.live_revision !== null) {

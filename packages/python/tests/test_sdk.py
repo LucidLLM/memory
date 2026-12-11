@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AsyncMemoryClient, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, MemoryApiError, MemoryClient,
+    AsyncMemoryClient, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -43,6 +43,8 @@ def check_request(request, vector):
 
 
 def check_result(which, result, wire):
+    if which == "set_history_hold":
+        assert result == HistoryHoldReceipt(held=wire["held"])
     if which == "get_audit_event_header":
         assert isinstance(result, AuditEventHeader)
         expected = {key: value for key, value in wire.items() if key != "future"}
@@ -165,6 +167,27 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_hold_rejects_bad_keys_and_malformed_or_mismatched_receipts():
+    calls = []
+    payload = {"held": True}
+
+    async def handler(request):
+        calls.append(request.method)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for held, key in ((False, ""), (False, None), ("false", "hold-key")):
+            with pytest.raises(MemoryApiError) as failure:
+                client.set_history_hold(user_id=_USER, held=held, idempotency_key=key)
+            assert failure.value.kind == "validation"
+        assert calls == []
+        for payload in ({"held": True}, {"held": 0}, {"held": "false"}, {}):
+            with pytest.raises(MemoryApiError) as failure:
+                client.set_history_hold(user_id=_USER, held=False, idempotency_key="hold-key")
+            assert failure.value.kind == "response"
+        assert calls == ["POST"] * 4
 
 
 def test_point_in_time_get_rejects_malformed_instants_and_preserves_scoped_missing_errors():
@@ -371,7 +394,7 @@ def test_evidence_withdrawal_rejects_invalid_fields_before_transport():
     {"remaining_evidence_refs": ["Fixture.Revoked"]},
     {"remaining_evidence_refs": ["Fixture.Independent", "Fixture.Independent"]},
     {"action": "delete"},
-    {"retained_updated": 5},
+    {"retained_updated": 2_147_483_647},
     {"retained_removed": True},
 ])
 def test_evidence_withdrawal_rejects_malformed_preview(changes):

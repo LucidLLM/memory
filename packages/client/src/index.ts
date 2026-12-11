@@ -1,7 +1,7 @@
 import { contractState } from "@lucidllm/memory-contracts";
-import { auditMethods, memoryMethods } from "./client.js";
+import { memoryMethods, serverMethods } from "./client.js";
 import { requester, safePrefix } from "./transport.js";
-import { MemoryApiError, type MemoryAuditClient } from "./types.js";
+import { MemoryApiError, type MemoryHistoryHoldClient } from "./types.js";
 
 export const clientState = contractState;
 export { MemoryApiError } from "./types.js";
@@ -9,7 +9,7 @@ export type * from "./types.js";
 
 export type MemoryClientOptions = { baseUrl: string; apiKey: string; fetch?: typeof globalThis.fetch; timeoutMs?: number };
 
-export function createMemoryClient(options: MemoryClientOptions): MemoryAuditClient {
+export function createMemoryClient(options: MemoryClientOptions): MemoryHistoryHoldClient {
   const { baseUrl, apiKey } = options;
   const raw = typeof baseUrl === "string" && /^https?:\/\/[^/]+(\/.*)?$/.exec(baseUrl);
   if (!raw || /[\\\s?#]/.test(baseUrl) || typeof apiKey !== "string" || !/^[A-Za-z0-9._~-]{1,512}$/.test(apiKey)) {
@@ -33,5 +33,5 @@ export function createMemoryClient(options: MemoryClientOptions): MemoryAuditCli
       if (operation.protected) headers.set("Authorization", `Bearer ${apiKey}`);
     },
   });
-  return { ...memoryMethods(send), ...auditMethods(send) };
+  return { ...memoryMethods(send), ...serverMethods(send) };
 }

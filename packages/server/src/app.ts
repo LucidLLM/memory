@@ -13,6 +13,7 @@ import { readAuditEventHeader } from "./withdrawal-audit.js";
 const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
   retention_conflict: "A reviewed memory no longer matches the retention selector.",
+  history_hold: "An active history hold protects this scope from destructive changes.",
   consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
   evidence_withdrawal_conflict: "The reviewed evidence withdrawal no longer matches the scope.",
   evidence_withdrawal_scope_too_large: "This evidence ID affects more records than can be reviewed in one withdrawal.",
@@ -53,6 +54,12 @@ function parse<T>(schema: { safeParse: (value: unknown) => { success: true; data
 
 function headers(request: Request, name: string): string[] {
   return request.headersDistinct[name] ?? [];
+}
+
+function idempotencyKey(request: Request): string {
+  const values = headers(request, "idempotency-key");
+  if (values.length !== 1) throw badRequest();
+  return parse(schemas.IdempotencyKey, values[0]);
 }
 
 function queryValues(request: Request): Record<string, string | number> {
@@ -258,9 +265,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             return;
           }
           case "addMemory": {
-            const keyValues = headers(request, "idempotency-key");
-            if (keyValues.length !== 1) throw badRequest();
-            const key = parse(schemas.IdempotencyKey, keyValues[0]);
+            const key = idempotencyKey(request);
             const body = parse(schemas.Add, await readJson(request, response));
             await requireReady();
             const result = await store.add(
@@ -378,6 +383,17 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             response.status(200).json(result);
             return;
           }
+          case "setHistoryHold": {
+            const key = idempotencyKey(request);
+            const { user_id, held } = parse(schemas.HistoryHoldInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.setHistoryHold(
+              { workspace: authority, user: user_id }, requireAuthority(principalId), key, held,
+            );
+            if (typeof result === "string") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
           case "lookupEvidence": {
             const { user_id, evidence_ref, limit, cursor } =
               parse(schemas.EvidenceLookupInput, await readJson(request, response));
@@ -462,7 +478,9 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             const { user_id: user } = parse(schemas.UserQuery, query);
             const { id } = parse(schemas.IdPath, request.params);
             await requireReady();
-            if (!await store.delete({ workspace: authority, user }, requireAuthority(principalId), id)) throw missing();
+            const result = await store.delete({ workspace: authority, user }, requireAuthority(principalId), id);
+            if (typeof result === "string") throw new HttpError(409, result);
+            if (!result) throw missing();
             response.status(204).end();
             return;
           }

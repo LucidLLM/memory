@@ -863,12 +863,12 @@
               "retained_removed": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 5
+                "maximum": 2147483647
               },
               "retained_updated": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 5
+                "maximum": 2147483647
               }
             },
             "required": [
@@ -1165,6 +1165,38 @@
         "deleted_ids"
       ],
       "additionalProperties": {}
+    },
+    "HistoryHoldInput": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        },
+        "held": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "user_id",
+        "held"
+      ],
+      "additionalProperties": false
+    },
+    "HistoryHoldReceipt": {
+      "type": "object",
+      "properties": {
+        "held": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "held"
+      ],
+      "additionalProperties": {},
+      "description": "The state returned by the original operation, including on replay."
     },
     "RetentionPreview": {
       "type": "object",
@@ -1475,7 +1507,9 @@
             "memory.indexed",
             "consolidation.applied",
             "consolidation.rejected",
-            "retention.applied"
+            "retention.applied",
+            "history.hold_set",
+            "history.hold_released"
           ]
         },
         "occurred_at": {
@@ -2088,6 +2122,7 @@
                 "evidence_withdrawal_conflict",
                 "evidence_withdrawal_scope_too_large",
                 "evidence_revoked",
+                "history_hold",
                 "payload_too_large",
                 "unsupported_media_type",
                 "internal_error",

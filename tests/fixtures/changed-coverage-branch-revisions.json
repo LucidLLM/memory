@@ -49,6 +49,37 @@
     }
   },
   "packages/client/src/client.ts": {
+    "ceb93d7dbfed2b3e235278fed15f97c66bf74f754b91170e84acd5f33cab2907": {
+      "reviews": [
+        {
+          "owners": [
+            67,
+            79
+          ],
+          "anchors": {
+            "67": 3,
+            "79": 1
+          },
+          "checks": [
+            "audit event header SDK rejects invalid requests, mismatched evidence, and insufficient authority",
+            "TypeScript hold requires a replay key and rejects malformed or mismatched receipts",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        },
+        {
+          "owners": [
+            79
+          ],
+          "anchors": {
+            "79": 1
+          },
+          "checks": [
+            "TypeScript hold requires a replay key and rejects malformed or mismatched receipts",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        }
+      ]
+    },
     "589f50c77a6f0e0148d89d4ad1f493ce95fb4556905d6c169d7f7d568f54172d": {
       "reviews": [
         {
@@ -165,6 +196,38 @@
     }
   },
   "packages/contracts/src/schema.ts": {
+    "4ed73eaca7821f83048a4b4540f9de59978b84e3b57be4349a3f8776392f67db": {
+      "reviews": [
+        {
+          "owners": [
+            59,
+            123
+          ],
+          "anchors": {
+            "59": 2,
+            "123": 2,
+            "124": 2
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        },
+        {
+          "owners": [
+            123
+          ],
+          "anchors": {
+            "123": 2,
+            "124": 2
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "TypeScript executes shared routes, status and cross-language mapping vectors"
+          ]
+        }
+      ]
+    },
     "f5d0ad4956ae8d85bbc9abbd58c6c6bf37b3826ea157dfd553bde57b27b12326": {
       "reviews": [
         {
@@ -246,6 +309,117 @@
     }
   },
   "packages/server/src/app.ts": {
+    "95af74a38d9283ffa1d7d860080f28e504fee8989094be7d0833a4e17aaf0b13": {
+      "reviews": [
+        {
+          "owners": [
+            61,
+            147,
+            148,
+            166,
+            200,
+            203,
+            206,
+            212,
+            223,
+            225,
+            230,
+            236,
+            237,
+            238,
+            239,
+            241,
+            242,
+            243,
+            256,
+            259,
+            263,
+            393,
+            469,
+            472,
+            473,
+            482,
+            483,
+            501,
+            503,
+            504
+          ],
+          "anchors": {
+            "61": 2,
+            "147": 1,
+            "148": 4,
+            "167": 2,
+            "168": 1,
+            "200": 1,
+            "201": 1,
+            "206": 1,
+            "222": 1,
+            "223": 3,
+            "225": 1,
+            "227": 1,
+            "230": 2,
+            "236": 1,
+            "237": 1,
+            "238": 1,
+            "239": 2,
+            "241": 2,
+            "242": 1,
+            "243": 2,
+            "257": 1,
+            "259": 4,
+            "263": 2,
+            "386": 1,
+            "388": 1,
+            "389": 1,
+            "393": 2,
+            "466": 1,
+            "469": 4,
+            "472": 3,
+            "473": 3,
+            "481": 1,
+            "482": 2,
+            "483": 2,
+            "487": 1,
+            "491": 2,
+            "492": 1,
+            "500": 1,
+            "501": 2,
+            "503": 1,
+            "504": 1
+          },
+          "checks": [
+            "scoped history hold protects destructive writes and survives restart",
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        },
+        {
+          "owners": [
+            61,
+            212,
+            256,
+            393,
+            482,
+            483
+          ],
+          "anchors": {
+            "61": 2,
+            "386": 1,
+            "388": 1,
+            "389": 1,
+            "393": 2,
+            "481": 1,
+            "482": 2,
+            "483": 2
+          },
+          "checks": [
+            "scoped history hold protects destructive writes and survives restart",
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "e4e946810c2f632e5f33746d7f6b88997d6ce4f74ce4212d8eecfb5c73904727": {
       "reviews": [
         {
@@ -1607,6 +1781,28 @@
     }
   },
   "packages/server/src/database.ts": {
+    "6737a635a126818b3a64c3d5ed924d0bde5dfb6431b1f32c841281b5881e54fd": {
+      "reviews": [
+        {
+          "owners": [
+            83
+          ],
+          "anchors": {
+            "87": 1,
+            "88": 2,
+            "89": 2,
+            "91": 2,
+            "92": 2,
+            "119": 3,
+            "139": 1
+          },
+          "checks": [
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "723fe1dcff107a2d6aab1308aa70e5d664a51121c7509ff404473a49bd110485": {
       "reviews": [
         {
@@ -2027,6 +2223,189 @@
     }
   },
   "packages/server/src/storage.ts": {
+    "c6fb704f939c0c6f93081cad2567e08be71a26edd2a096c7038e692e4ee1c865": {
+      "reviews": [
+        {
+          "owners": [
+            95,
+            99,
+            101,
+            128,
+            139,
+            144,
+            152,
+            160,
+            166,
+            167,
+            211,
+            243,
+            245,
+            251,
+            257,
+            308,
+            309,
+            316,
+            326,
+            350,
+            355,
+            357,
+            361,
+            362,
+            470,
+            478,
+            487,
+            488,
+            516,
+            518,
+            523,
+            527,
+            530,
+            531,
+            533,
+            541,
+            573,
+            617,
+            620,
+            694,
+            695,
+            697,
+            705,
+            713,
+            714,
+            750,
+            751,
+            752,
+            753,
+            754,
+            756,
+            757,
+            765,
+            771,
+            777,
+            785,
+            789,
+            790,
+            793,
+            794,
+            802,
+            848
+          ],
+          "anchors": {
+            "95": 2,
+            "99": 1,
+            "101": 1,
+            "128": 3,
+            "139": 1,
+            "144": 1,
+            "152": 2,
+            "166": 3,
+            "167": 3,
+            "169": 1,
+            "211": 1,
+            "243": 4,
+            "245": 1,
+            "251": 2,
+            "257": 2,
+            "309": 1,
+            "316": 2,
+            "326": 3,
+            "350": 3,
+            "355": 2,
+            "357": 3,
+            "361": 2,
+            "362": 2,
+            "470": 2,
+            "478": 1,
+            "487": 2,
+            "489": 1,
+            "490": 1,
+            "516": 3,
+            "518": 3,
+            "519": 1,
+            "523": 2,
+            "527": 1,
+            "530": 1,
+            "532": 3,
+            "533": 2,
+            "541": 2,
+            "575": 1,
+            "617": 2,
+            "620": 1,
+            "694": 2,
+            "695": 2,
+            "697": 3,
+            "705": 3,
+            "713": 2,
+            "714": 3,
+            "750": 3,
+            "751": 5,
+            "752": 5,
+            "753": 2,
+            "754": 2,
+            "756": 3,
+            "757": 2,
+            "765": 2,
+            "771": 2,
+            "777": 2,
+            "785": 1,
+            "789": 2,
+            "790": 2,
+            "793": 3,
+            "794": 1,
+            "795": 1,
+            "802": 3,
+            "848": 1
+          },
+          "checks": [
+            "scoped history hold protects destructive writes and survives restart",
+            "history hold rolls back on failed audit or receipt insertion",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL"
+          ]
+        },
+        {
+          "owners": [
+            128,
+            139,
+            152,
+            243,
+            245,
+            251,
+            257,
+            308,
+            309,
+            523,
+            617,
+            714,
+            785,
+            789,
+            790
+          ],
+          "anchors": {
+            "128": 3,
+            "139": 1,
+            "152": 2,
+            "243": 4,
+            "245": 1,
+            "251": 2,
+            "257": 2,
+            "309": 1,
+            "523": 2,
+            "617": 2,
+            "714": 3,
+            "785": 1,
+            "789": 2,
+            "790": 2
+          },
+          "checks": [
+            "scoped history hold protects destructive writes and survives restart",
+            "history hold rolls back on failed audit or receipt insertion",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database",
+            "operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL"
+          ]
+        }
+      ]
+    },
     "880e6f85b54512743fdc5f8567bfdcad8fff8bd5abf02f84a5df9418bc81594f": {
       "reviews": [
         {
@@ -3551,6 +3930,47 @@
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
+    "a601a91a7d569897705c54a7a69124c0257134ed512048b132e4062de73434ec": {
+      "reviews": [
+        {
+          "owners": [
+            50,
+            70,
+            71,
+            84,
+            125,
+            126,
+            140
+          ],
+          "anchors": {
+            "50": 2,
+            "70": 2,
+            "71": 2,
+            "84": 2,
+            "125": 2,
+            "126": 2,
+            "140": 2
+          },
+          "checks": [
+            "scoped history hold protects destructive writes and survives restart",
+            "history hold rolls back on failed audit or receipt insertion",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        },
+        {
+          "owners": [
+            140
+          ],
+          "anchors": {
+            "140": 2
+          },
+          "checks": [
+            "scoped history hold protects destructive writes and survives restart",
+            "history hold rolls back on failed audit or receipt insertion"
+          ]
+        }
+      ]
+    },
     "16b9244a83dc5bd4131fe4e222378ce45ad83bf6896aa06fc6f31c0d49412386": {
       "reviews": [
         {

@@ -16,7 +16,7 @@ File-mode credentials can select a role with the [standalone configuration](oper
 | --- | --- |
 | `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
 | `write` | All reads plus create, patch, delete and semantic indexing |
-| `admin` | All writes plus consolidation decisions, retention apply and evidence withdrawal apply |
+| `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply and history hold changes |
 | `auditor` | Read one audit event header for the credential's configured workspace and user |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
@@ -38,6 +38,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | `POST /v1/memories/consolidation/preview` | Body `{user_id,keep_id,remove_id}` | `200`, reviewed records and proposed replacement |
 | `POST /v1/memories/consolidation/decision` | Body `{user_id,keep_id,remove_id,keep_revision,remove_revision,decision}` | `200`, content-free decision receipt |
 | `POST /v1/memories/retention/preview` | Body `{user_id,created_through,limit?,source_ref?,metadata_equals?,cursor?}` | `200`, `{items,has_more,next_cursor?}` with current candidate revisions |
+| `POST /v1/memories/history/hold` | Header `Idempotency-Key`, body `{user_id,held}` | `200`, `{held}` for the original operation |
 | `POST /v1/memories/retention/apply` | Body `{user_id,created_through,items,source_ref?,metadata_equals?}` | `200`, `{deleted_ids}` for the reviewed batch |
 | `POST /v1/memories/evidence/lookup` | Body `{user_id,evidence_ref,limit?,cursor?}` | `200`, `{items,next_cursor}` with current revisions and evidence membership |
 | `POST /v1/memories/evidence/withdrawal/preview` | Body `{user_id,evidence_ref}` | `200`, `{items,review_token}` with the proposed effects and reviewed revisions |
@@ -119,7 +120,7 @@ Before the final sweep, stop and drain application writes that could attach or t
 
 Send `POST /v1/memories/evidence/withdrawal/preview` with `{user_id,evidence_ref}`. The bearer selects the workspace, and the service uses the exact, case-sensitive evidence ID in that user's live and retained revisions. The response contains the complete matching set for the scope, up to 100 live records ordered by ID. Preview leaves records and evidence unchanged. If more than 100 records match, the service returns `409 evidence_withdrawal_scope_too_large` without a partial preview.
 
-Each item includes `id`, the current `revision`, an `action` of `delete` or `keep`, `remaining_evidence_refs` for the live revision, and the counts `retained_removed` and `retained_updated`. The opaque `review_token` is 64 lowercase hexadecimal characters. It binds the workspace, user, exact evidence ID and reviewed set under the configured cursor-signing secret. Keep it with the preview in the review state. Read details in the same authorized scope if the operator needs to inspect the fact, and confirm the returned revision matches the preview.
+Each item includes `id`, the current `revision`, an `action` of `delete` or `keep`, `remaining_evidence_refs` for the live revision, and the counts `retained_removed` and `retained_updated`. With the operator history window or a history hold, the total can exceed five. The opaque `review_token` is 64 lowercase hexadecimal characters. It binds the workspace, user, exact evidence ID and reviewed set under the configured cursor-signing secret. Keep it with the preview in the review state. Read details in the same authorized scope if the operator needs to inspect the fact, and confirm the returned revision matches the preview.
 
 - Delete a live record whose only evidence is the withdrawn ID. Deletion clears the record's text, metadata, history and semantic vector and keeps its normal tombstone.
 - Keep a live record that has another evidence ID or matches only in retained history. Its new live revision preserves the fact, metadata, timestamps and any existing vector for the unchanged text. The vector's revision advances with the record.
@@ -209,7 +210,7 @@ Set `retain_history: true` in a guarded PATCH with text or metadata. Use `retain
 
 Read the scoped live record's history with `GET /v1/memories/{id}/history?user_id=...`. The response includes `current_revision` and an `items` array of up to five snapshots, newest first. Each snapshot contains `revision`, `text`, `metadata` and `updated_at`. An empty history has `items: []`. This endpoint reads the live revision and its retained snapshots together. Compare the returned revision with the displayed record before using a snapshot as the basis of an edit.
 
-With an [operator history window](operations.md#configure-a-history-read-window) enabled, successful edits retain their predecessors independently of the flags. Existing PATCH validation still applies. A record can have more than five stored predecessors. The history route returns up to five available snapshots, skipping those whose read deadline has passed.
+With an [operator history window](operations.md#configure-a-history-read-window) or an active [history hold](#set-or-release-a-history-hold), successful edits retain their predecessors independently of the flags. Existing PATCH validation still applies. A record can have more than five stored predecessors. The history route returns up to five available snapshots, skipping those whose read deadline has passed.
 
 Supply an optional `change_reason` with `retain_history: true`, a current `if_revision` and at least one mutable field. It is nonblank UTF-8 text of up to 512 bytes. The service preserves the supplied text and returns `change_reason` on the history item for the version the accepted edit replaced, including after later edits. Reasons are caller-supplied context and follow each snapshot's retention, access and deletion rules. Ordinary memory results and `/previous` omit change context. An [approved consolidation](#approve-or-reject-a-consolidation) adds the optional `consolidated_from` IDs to its predecessor in `/history`. A stale edit leaves the stored reason and snapshots intact.
 
@@ -329,6 +330,16 @@ Start each sweep with the oldest currently eligible live record. Follow [preview
 
 Apply is additive in HTTP v1 and requires schema revision 10. Older service builds return `404 not_found` for the route.
 
+## Set or release a history hold
+
+On schema revision 23, send `POST /v1/memories/history/hold` with an admin bearer, an explicit `Idempotency-Key`, and `{"user_id":"example-user","held":true}`. Use `false` to release. The bearer supplies the workspace and authenticated principal. The trusted host supplies the authorized user ID. The key uses the same syntax as a create key and is scoped to this operation, workspace and user.
+
+A new key sets the desired state in transaction order. Success returns `200` and `{"held":true}` or `{"held":false}`. The first accepted request fixes the receipt for that key, including when the requested state was already in effect. If the response is lost, resend the original body and key. This returns the original receipt even after a later change. Sending the opposite state with that key returns `409 idempotency_conflict`. Use a new key for a new instruction. The response describes the accepted operation.
+
+An active hold protects the live records and retained history for the workspace and user. New direct deletes, consolidation approvals, retention applies and evidence withdrawal applies return `409 history_hold` when they would otherwise succeed. Already committed approvals can replay and a repeated delete of an existing tombstone still returns `204`. Consolidation rejection remains available. A successful edit during the hold preserves its predecessor and skips legacy trimming. Normal read deadlines and history response limits still apply. Release re-enables the ordinary write rules, and a later write can trim or delete retained snapshots under the configured policy.
+
+See the [operator hold procedure](operations.md#set-or-release-a-scoped-history-hold) for upgrade sequencing, audit coverage and restore.
+
 ## Refresh a derived profile
 
 Save attributes explicitly inside a memory's `metadata.profile` object through a normal add or update. Send `POST /v1/memories/profile/refresh` with an authorized `user_id` and 1 through 16 distinct, case-sensitive `keys`. Each key is a literal name of up to 64 ASCII letters, digits, underscores or hyphens. For example, `{"user_id":"fixture-riley","keys":["meeting_format","send_digest"]}` reads those two fields. The bearer selects the workspace.
@@ -375,6 +386,7 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | `404` | `not_found` | Unknown route or inaccessible record |
 | `409` | `idempotency_conflict` | Previously accepted key with changed input |
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |
+| `409` | `history_hold` | An active scoped history hold prevents a new destructive write |
 | `409` | `retention_conflict` | A reviewed live record falls outside the submitted retention selector |
 | `409` | `consolidation_conflict` | Two scoped records fail the comparison, or the reviewed pair already has the opposite decision |
 | `409` | `evidence_withdrawal_conflict` | The token or reviewed items do not match the current scope, evidence ID and revisions or the completed approval |

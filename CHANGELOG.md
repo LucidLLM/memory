@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL schema revision 23 adds an admin-controlled hold for one workspace and user. Holds protect retained history across edits and destructive operations. Hold changes are audited, and ambiguous submissions can replay their original receipts. Upgrade withdrawal clients and the offline verifier before enabling expanded history. [Scoped history holds](docs/operations.md#set-or-release-a-scoped-history-hold)
+
 - Reviewed evidence withdrawal checks the affected snapshots of records with point-in-time history, even when the live revision is unchanged. Committed approvals still replay from their original receipts. [Reviewed evidence withdrawal](docs/api.md#preview-and-apply-an-evidence-withdrawal)
 
 - PostgreSQL schema revision 22 adds optional history capture on every accepted edit, with a persisted read deadline for each predecessor. Existing installs keep flag-driven history by default. [History retention settings](docs/operations.md#configure-a-history-read-window)

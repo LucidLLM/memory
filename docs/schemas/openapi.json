@@ -1805,7 +1805,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict",
+            "description": "Consolidation review conflict or active history hold",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -1991,6 +1991,201 @@
           },
           "404": {
             "description": "Resource missing",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Retention review conflict or active history hold",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Media type unsupported",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memories/history/hold": {
+      "post": {
+        "operationId": "setHistoryHold",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "description": "Minimum Memory credential role: admin.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IdempotencyKey"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryHoldInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryHoldReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or pagination cursor",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Bearer authentication required",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks permission for this operation",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -2712,7 +2907,7 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict",
+            "description": "Withdrawal review conflict, scope too large or active history hold",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -3471,6 +3666,24 @@
           },
           "404": {
             "description": "Resource missing",
+            "headers": {
+              "X-Request-Id": {
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/RequestId"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active history hold",
             "headers": {
               "X-Request-Id": {
                 "required": true,
@@ -4713,12 +4926,12 @@
                 "retained_removed": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 5
+                  "maximum": 2147483647
                 },
                 "retained_updated": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 5
+                  "maximum": 2147483647
                 }
               },
               "required": [
@@ -5015,6 +5228,38 @@
           "deleted_ids"
         ],
         "additionalProperties": {}
+      },
+      "HistoryHoldInput": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "x-maxUtf8Bytes": 256
+          },
+          "held": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "user_id",
+          "held"
+        ],
+        "additionalProperties": false
+      },
+      "HistoryHoldReceipt": {
+        "type": "object",
+        "properties": {
+          "held": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "held"
+        ],
+        "additionalProperties": {},
+        "description": "The state returned by the original operation, including on replay."
       },
       "RetentionPreview": {
         "type": "object",
@@ -5325,7 +5570,9 @@
               "memory.indexed",
               "consolidation.applied",
               "consolidation.rejected",
-              "retention.applied"
+              "retention.applied",
+              "history.hold_set",
+              "history.hold_released"
             ]
           },
           "occurred_at": {
@@ -5938,6 +6185,7 @@
                   "evidence_withdrawal_conflict",
                   "evidence_withdrawal_scope_too_large",
                   "evidence_revoked",
+                  "history_hold",
                   "payload_too_large",
                   "unsupported_media_type",
                   "internal_error",

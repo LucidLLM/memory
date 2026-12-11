@@ -20,6 +20,7 @@ import { exerciseExportUnavailable, exerciseScopedExport } from "./export-exampl
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
 import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
 import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
+import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
 import { proveStandaloneCliMatrix, proveStartupDrain } from "./standalone-cli-matrix.mjs";
 import { unicodeCases } from "../fixtures/contracts/unicode-cases.mjs";
@@ -1246,6 +1247,10 @@ const serviceTimeout = 270_000;
 const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
 
+test("scoped history hold protects destructive writes and survives restart", { timeout }, proveHistoryHold);
+
+test("history hold rolls back on failed audit or receipt insertion", { timeout }, proveHoldRollback);
+
 test("operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL", { timeout }, async (t) => {
   const fixture = createServiceFixture();
   t.after(fixture.close);
@@ -1506,7 +1511,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1690,7 +1695,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -2042,7 +2047,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion === 21) {
         const { rows: [history] } = await previous.query(`
@@ -3621,6 +3626,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.withdrawal_audit_events TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT, UPDATE ON lucid_memory.history_holds TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO phase1a_runtime_grants;
     REVOKE EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) TO phase1a_runtime_grants;
   `);
@@ -3654,6 +3661,11 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
              has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_holds', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'UPDATE') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'INSERT') AND
              has_function_privilege('lucid_memory.valid_retention_audit_effects(jsonb)', 'EXECUTE') AND
              NOT has_table_privilege('lucid_memory.withdrawal_audit_events', 'UPDATE,DELETE,TRUNCATE') AS has_grants
     `);
@@ -3725,7 +3737,19 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await database.query("GRANT EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
   await readinessStatus(200, "the restricted service to revalidate after restoring the retention validator grant");
+  for (const [table, privilege] of [["history_holds", "UPDATE"], ["history_hold_receipts", "INSERT"]]) {
+    await database.query(`REVOKE ${privilege} ON lucid_memory.${table} FROM phase1a_runtime_grants`);
+    await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+    await database.query(`GRANT ${privilege} ON lucid_memory.${table} TO phase1a_runtime_grants`);
+    await runCommand("status", 0, '"status":"ready"', writableEnv);
+  }
   const restrictedOwner = "fixture-retention-restricted-role";
+  assert.deepEqual(await restartedClient.setHistoryHold({
+    userId: restrictedOwner, held: true, idempotencyKey: "restricted-set",
+  }), { held: true });
+  assert.deepEqual(await restartedClient.setHistoryHold({
+    userId: restrictedOwner, held: false, idempotencyKey: "restricted-release",
+  }), { held: false });
   const restrictedRecord = await restartedClient.add({ userId: restrictedOwner, text: "Synthetic restricted retention" });
   assert.deepEqual(await restartedClient.applyRetention({
     userId: restrictedOwner, createdThrough: restrictedRecord.createdAt,

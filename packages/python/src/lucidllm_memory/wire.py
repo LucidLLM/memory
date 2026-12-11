@@ -14,7 +14,7 @@ from uuid import uuid4
 from .models import (
     AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
     ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
-    EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, Json, JsonObject, Memory,
+    EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
     SearchExplanation, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -31,8 +31,9 @@ _REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
 _AUDIT_SEQUENCE = re.compile(r"[1-9][0-9]{0,18}")
 _AUDIT_FORMAT_2_OPERATIONS = frozenset((
     "memory.created", "memory.patched", "memory.deleted", "memory.indexed",
-    "consolidation.applied", "consolidation.rejected", "retention.applied",
+    "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released",
 ))
+_MAX_RETAINED_IMPACT = 2_147_483_647
 _WITHDRAWAL_ACTOR = re.compile(r"[A-Za-z0-9._~:-]{1,128}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
@@ -395,6 +396,17 @@ def apply_retention(
     return RequestSpec("POST", _ROOT + "/retention/apply", 200, decode, body=body)
 
 
+def set_history_hold(user_id: str, held: bool, key: str) -> RequestSpec[HistoryHoldReceipt]:
+    _require(isinstance(held, bool) and isinstance(key, str) and bool(_KEY.fullmatch(key)))
+
+    def decode(value: object) -> HistoryHoldReceipt:
+        _require(_object(value).get("held") is held)
+        return HistoryHoldReceipt(held)
+
+    return RequestSpec("POST", _ROOT + "/history/hold", 200, decode,
+                       body={"user_id": _text(user_id, 256, user=True), "held": held}, key=key)
+
+
 def refresh_profile(user_id: str, keys: list[str]) -> RequestSpec[DerivedProfile]:
     _require(isinstance(keys, list) and 1 <= len(keys) <= 16)
     _require(all(isinstance(key, str) and bool(_PROFILE_KEY.fullmatch(key)) for key in keys))
@@ -481,7 +493,7 @@ def preview_evidence_withdrawal(user_id: str, evidence_ref: str) -> RequestSpec[
             _require(type(removed) is int and type(updated) is int)
             assert type(removed) is int and type(updated) is int
             remaining = _evidence_references(data.get("remaining_evidence_refs"), allow_empty=True)
-            _require(removed >= 0 and updated >= 0 and removed + updated <= 5 and ref not in remaining)
+            _require(removed >= 0 and updated >= 0 and removed + updated <= _MAX_RETAINED_IMPACT and ref not in remaining)
             _require(action != "delete" or (not remaining and updated == 0))
             decoded.append(EvidenceWithdrawalItem(
                 _uuid(data.get("id")), _uuid(data.get("revision")), action, remaining, removed, updated,
