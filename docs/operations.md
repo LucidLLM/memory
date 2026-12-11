@@ -113,6 +113,8 @@ The runtime grant is insert-only. Operators with separate database authority can
 
 If the service cannot confirm the receipt commit, it returns `503 unavailable`. A lost response can leave a committed receipt, and a subsequent search produces its own request ID and receipt. [HTTP behavior](api.md#optional-lexical-recall-receipts)
 
+The [Node consumer walkthrough](../examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation) joins an ordered service receipt to the selected model input and checks revision availability after erasure.
+
 ### Enable point-in-time reads
 
 Schema 21 adds nullable temporal boundaries and historical source storage to the existing scoped tables. It leaves timestamps and sources on older snapshots as they were and makes no timeline claims for them. Point-in-time reads and capture default to off. After explicit migration, set `MEMORY_POINT_IN_TIME_READS=true` on a direct service or in the Compose environment file and restart the service. Use the same setting for every writer of that database. A restart with `false` stops serving point-in-time reads. Later writes while disabled leave coverage gaps that enabling the feature again cannot fill.

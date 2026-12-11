@@ -85,6 +85,47 @@ JS
 
 The service returns the scoped revision at that instant, or `404 not_found` if coverage is unavailable. [Point-in-time API](../../docs/api.md#read-one-memory-at-a-point-in-time)
 
+## Correlate a lexical recall receipt with a model invocation
+
+Start a direct standalone service against a fresh disposable PostgreSQL 16 database. Apply schema 26, [refresh the runtime grants](../../docs/operations.md#enable-lexical-recall-receipts), and enable `MEMORY_LEXICAL_RECALL_RECEIPTS=true` and `MEMORY_POINT_IN_TIME_READS=true` before starting the service.
+
+Configure two principals in one synthetic workspace using a [credential file](../../docs/operations.md#rotate-bearers-with-a-credential-file). Give the calling principal the `write` role to seed and search the fixture. Give the separate erasure principal the `admin` role to perform the guarded erase. Supply their raw bearers through private environment variables in the example terminal. Set `MEMORY_API_KEY` for the caller, `MEMORY_ERASE_API_KEY` for the erasure principal, and `MEMORY_BASE_URL` for the service.
+
+From the repository root, run:
+
+```sh
+npm run build:examples
+node examples/plain/dist/recall-receipts.js
+```
+
+The example uses a fresh synthetic user and creates two searchable records. It then prints three JSON lines:
+
+| Event | What to check |
+| --- | --- |
+| `service_response` | `revision_ids` contains the two returned revision IDs in response order. The public SDK's per-search fetch wrapper captures the validated response's `X-Request-Id`. |
+| `model_invocation` | The local model stand-in receives the first-created fixture's text in memory. The application joins the same `user_id` and `request_id` to its new `invocation_id` and lists only the revision sent to the stand-in. |
+| `revision_availability` | The example uses the second fixture's creation timestamp to read the selected revision before erasure. After a successful guarded erase of that record, the identical point-in-time request returns `404 not_found` and the example reports `unavailable`. |
+
+The host correlation line stands in for an application record written at the model boundary. In a real host, use authorized application storage for the invocation ID, recall request ID, and the final set and order of revision references after selection and prompt assembly. Apply the app's retention policy to that record. The walkthrough emits identifiers and status and uses a local stand-in. No model provider is required.
+
+Verify the service response independently with an operator's PostgreSQL connection that can read the receipt table. Use a private libpq service profile named `memory_recall_operator`. Set `RECALL_WORKSPACE_ID` to the fixture's credential workspace and set `RECALL_USER_ID` and `RECALL_REQUEST_ID` from the `service_response` line.
+
+```sh
+psql -X 'service=memory_recall_operator' -v ON_ERROR_STOP=1 \
+  -v workspace_id="$RECALL_WORKSPACE_ID" -v user_id="$RECALL_USER_ID" \
+  -v request_id="$RECALL_REQUEST_ID" <<'SQL'
+SELECT request_id, workspace_id, user_id, principal_id, occurred_at, revision_ids
+FROM lucid_memory.lexical_recall_receipts
+WHERE workspace_id = :'workspace_id'
+  AND user_id = :'user_id'
+  AND request_id = :'request_id'::uuid;
+SQL
+```
+
+Expect one row after the erase, with the caller's principal and the same two ordered revision IDs. The model line accounts only for the revision the app supplied. Treat a missing receipt as unverified, even if search succeeded and supplied a request ID. A failed search, including a `503` when the receipt commit is unconfirmed, stops the model step. A failed later check can leave earlier correlation lines in the output. Erasure and retention can make a revision's text unavailable while its identifiers remain in those two records. The successful erase and before-and-after reads establish the reason in this fixture. See [reviewed erasure](../../docs/operations.md#erase-one-reviewed-record-from-active-storage) for retry and recovery in an operator workflow.
+
+The sibling record remains available for inspection in the synthetic scope. Stop the standalone service and dispose of the fixture database and credentials when finished.
+
 ## Preview and verify an evidence withdrawal
 
 Build the examples with `npm run build:examples`. Start a disposable service on schema revision 11 and set `MEMORY_BASE_URL` and `MEMORY_API_KEY` in the example terminal. This walkthrough creates its own fresh synthetic user and needs no embedding provider.

@@ -24,6 +24,35 @@
       ]
     }
   },
+  "examples/plain/src/recall-receipts.ts": {
+    "b3ad61a74efea30067aeccb8c34ab127079d60c64962a61d0ee96ab3fa045ca9": {
+      "reviews": [
+        {
+          "owners": [
+            34,
+            91,
+            102,
+            108
+          ],
+          "anchors": {
+            "34": 4,
+            "91": 2,
+            "102": 1,
+            "109": 1,
+            "111": 1
+          },
+          "checks": [
+            "recall example joins exact ordered service and model inputs with a separate erasure key",
+            "recall example rejects incomplete inputs before calling the SDK",
+            "recall example blocks model input after failed correlation or an unexpected revision",
+            "recall example preserves the correlation through a failed availability check",
+            "recall example CLI prints content-free JSON and keeps early failures redacted",
+            "recall example preserves typed status and request ID while redacting error details"
+          ]
+        }
+      ]
+    }
+  },
   "examples/plain/src/withdraw-evidence.ts": {
     "890ce6fa64845c81ecfe1613209fea879654d7cf9e8a29f0fd296d99e2fc47b4": {
       "reviews": [

@@ -70,6 +70,8 @@ The synthetic aliases are for a private loopback demo. The host issues a 30-minu
 
 The demo host also serves the [exact-duplicate preview route](api.md#preview-exact-duplicate-consolidation) for browser SDK consumers. A preview uses the active session and the standard same-origin and CSRF checks for JSON requests. The [TypeScript example](../examples/plain/README.md#preview-exact-duplicates) demonstrates the read-only workflow.
 
+For a standalone host example that correlates an audited lexical recall with a model invocation and checks an erased revision, see the [Node receipt walkthrough](../examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation).
+
 ## Walkthrough
 
 Use the optional **Source reference** field to associate a saved fact with an application identifier such as `Notebook.Page-12`. The detail view shows it as plain text under **Source reference at creation**. Edits preserve it. Switching to another identity and deleting the original record remove it from the visible detail. Use the [context preview](#assemble-an-agent-context-preview) to inspect the selected text and IDs.
