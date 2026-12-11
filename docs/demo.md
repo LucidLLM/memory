@@ -72,6 +72,8 @@ The demo host also serves the [exact-duplicate preview route](api.md#preview-exa
 
 For a standalone host example that correlates an audited lexical recall with a model invocation and checks an erased revision, see the [Node receipt walkthrough](../examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation).
 
+The [reviewed extraction walkthrough](../examples/plain/README.md#review-an-extracted-fact) saves a synthetic proposal with evidence and model provenance after explicit approval. It also demonstrates denial of a proposal whose source was withdrawn before the save.
+
 ## Walkthrough
 
 Use the optional **Source reference** field to associate a saved fact with an application identifier such as `Notebook.Page-12`. The detail view shows it as plain text under **Source reference at creation**. Edits preserve it. Switching to another identity and deleting the original record remove it from the visible detail. Use the [context preview](#assemble-an-agent-context-preview) to inspect the selected text and IDs.

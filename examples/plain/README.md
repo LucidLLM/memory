@@ -138,6 +138,21 @@ The example saves a temporary invoice route with one evidence ID and a customer 
 
 Type `WITHDRAW` to approve the displayed preview. The example sends its review token with the reviewed IDs and revisions, then searches for both facts. It verifies the invoice route is absent, the kept policy still appears with its remaining evidence, the live profile drops the invoice route and keeps the update policy, and evidence lookup returns no references to the withdrawn ID. Press Enter to cancel. Both paths clean up the example's synthetic records. The approval leaves durable, scope-bound withdrawal markers, which is why the example uses a disposable service. [HTTP behavior](../../docs/api.md#preview-and-apply-an-evidence-withdrawal)
 
+## Review an extracted fact
+
+Start a disposable Memory service from this checkout and apply its migrations. Set `MEMORY_BASE_URL` and `MEMORY_API_KEY` in the example terminal. Use a `write` credential for the save walkthrough and an `admin` credential in the disposable workspace for the withdrawal walkthrough. Each command uses a fresh synthetic user in the credential's workspace.
+
+```sh
+npm run build:examples
+node examples/plain/dist/reviewed-extraction.js
+```
+
+A deterministic fixture extractor produces one proposal in the example process. The terminal shows the synthetic source and evidence ID, exact proposed fact, proposal ID, fixture model version and prompt version and SHA-256 digest. Type `APPROVE` to save that proposal or press Enter to cancel without a service request. On success, the example uses the proposal ID as the create idempotency key, repeats the exact request, and verifies that the returned memory contains the reviewed text, evidence and provenance. It prints a `saved` result with the memory ID.
+
+Run `node examples/plain/dist/reviewed-extraction.js --withdraw-before-approval` for the stale proposal case. In this mode, `APPROVE` first confirms withdrawal of the displayed source, which has an empty reviewed record set in the new scope. The example then tries to save the proposal created before the withdrawal. It expects `409 evidence_revoked`, checks that the scoped list is empty and prints a `blocked` result. [Reviewed withdrawal and future writes](../../docs/api.md#preview-and-apply-an-evidence-withdrawal)
+
+The proposal lives in the example process until exit. The Memory service records the authenticated principal and created revision in its content-free audit event. The model and prompt provenance stays in memory metadata, and the source ID stays in the revision evidence. Use a disposable service because the walkthrough can commit an audit event, a scoped revocation or a synthetic memory. Dispose of the fixture after verification. [Mutation audit coverage](../../docs/operations.md#mutation-audit-coverage)
+
 ## Inspect an opt-in revision history
 
 From the repository root, use the same environment and a local service on schema revision 10. This example selects the oldest of two retained preferences, restores it as a new live revision, and refreshes the affected profile field. Use a dedicated synthetic scope. Success prints `{"recovered":true}` after deleting the fixture.

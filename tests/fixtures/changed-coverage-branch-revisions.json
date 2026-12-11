@@ -53,6 +53,46 @@
       ]
     }
   },
+  "examples/plain/src/reviewed-extraction.ts": {
+    "38561bfc6cf29c366192cdae5bc4535274141443da0d1e6edba3cb671d995c87": {
+      "reviews": [
+        {
+          "owners": [
+            27,
+            28,
+            40,
+            41,
+            44,
+            50,
+            56,
+            78
+          ],
+          "anchors": {
+            "29": 1,
+            "30": 1,
+            "40": 1,
+            "41": 3,
+            "44": 3,
+            "50": 1,
+            "52": 1,
+            "56": 1,
+            "62": 1,
+            "67": 1,
+            "79": 1,
+            "81": 1
+          },
+          "checks": [
+            "extraction cancels on nonexact approval or EOF without calling the service",
+            "approved extraction saves the exact reviewed input and replays its receipt",
+            "stale extraction confirms an empty withdrawal before attempting the reviewed save",
+            "stale extraction rejects a conflicting write with a different error code",
+            "extraction reports configuration and service failures without leaking upstream details",
+            "compiled extraction command prints its cancellation result on EOF"
+          ]
+        }
+      ]
+    }
+  },
   "examples/plain/src/withdraw-evidence.ts": {
     "890ce6fa64845c81ecfe1613209fea879654d7cf9e8a29f0fd296d99e2fc47b4": {
       "reviews": [
