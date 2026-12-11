@@ -29,6 +29,8 @@ type WithdrawalRow = {
   retained_total: number;
   retained_removed: number;
   retained_updated: number;
+  delete_live: boolean;
+  retained_fingerprint: string | null;
 };
 type WithdrawalFailure = "evidence_withdrawal_conflict" | "evidence_withdrawal_scope_too_large";
 type ExactFilters = { source_ref?: string | undefined; metadata_equals?: MetadataEquals | undefined };
@@ -96,7 +98,7 @@ function snapshot({ revision, text, metadata, updated_at, evidence_refs }: Histo
 function withdrawalItem(row: WithdrawalRow, evidenceRef: string): EvidenceWithdrawalItem {
   const liveEvidence = row.evidence_refs ?? [];
   const remainingEvidence = liveEvidence.filter((ref) => ref !== evidenceRef);
-  if (liveEvidence.includes(evidenceRef) && remainingEvidence.length === 0) {
+  if (row.delete_live) {
     return { id: row.id, revision: row.revision, action: "delete", remaining_evidence_refs: [],
       retained_removed: row.retained_total, retained_updated: 0 };
   }
@@ -394,44 +396,62 @@ export class MemoryStore {
     };
   }
 
-  private async evidenceWithdrawalItems(
+  private async evidenceWithdrawalReview(
     connection: Pool | PoolClient, scope: Scope, evidenceRef: string,
   ) {
+    // Hash only opaque revision identities and actions, in the same snapshot as the counts.
     const { rows } = await connection.query<WithdrawalRow>(`
       WITH matches AS MATERIALIZED (
-        SELECT workspace_id, user_id, id, coalesce(edit_revision, id) AS revision, evidence_refs
+        SELECT workspace_id, user_id, id, coalesce(edit_revision, id) AS revision, evidence_refs,
+          history_at IS NOT NULL AS history_adopted,
+          coalesce(${liveEvidenceMatch} AND cardinality(array_remove(evidence_refs COLLATE "C", $3::text)) = 0,
+            false) AS delete_live
         FROM lucid_memory.memories AS memory
         WHERE ${scopedLive} AND ${matchingEvidence}
         ORDER BY id LIMIT $4
       )
-      SELECT id, revision, evidence_refs, counts.*
+      SELECT id, revision, evidence_refs, delete_live, impacts.*
       FROM matches AS memory CROSS JOIN LATERAL (
         SELECT count(*)::int AS retained_total,
           count(*) FILTER (WHERE cardinality(remaining.refs) = 0)::int AS retained_removed,
-          count(*) FILTER (WHERE cardinality(remaining.refs) > 0)::int AS retained_updated
+          count(*) FILTER (WHERE cardinality(remaining.refs) > 0)::int AS retained_updated,
+          CASE WHEN memory.history_adopted THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+            coalesce(string_agg(retained.revision::text ||
+              CASE WHEN memory.delete_live OR cardinality(remaining.refs) = 0 THEN 'd' ELSE 'u' END,
+              '' ORDER BY retained.revision)
+              FILTER (WHERE memory.history_adopted AND (memory.delete_live OR remaining.refs IS NOT NULL)), ''),
+            'UTF8')), 'hex') END AS retained_fingerprint
         FROM lucid_memory.memory_revisions AS retained
         CROSS JOIN LATERAL (
           SELECT CASE WHEN $3::text COLLATE "C" = ANY(retained.evidence_refs)
             THEN array_remove(retained.evidence_refs COLLATE "C", $3::text) END AS refs
         ) AS remaining
-        WHERE ${retainedForMemory}
-      ) AS counts
+        WHERE ${retainedForMemory} AND (SELECT count(*) < $4 FROM matches)
+      ) AS impacts
       ORDER BY id
     `, [scope.workspace, scope.user, evidenceRef, limits.maxPage + 1]);
-    return rows.length > limits.maxPage ? undefined : rows.map((row) => withdrawalItem(row, evidenceRef));
+    if (rows.length > limits.maxPage) return undefined;
+    const items = rows.map((row) => withdrawalItem(row, evidenceRef));
+    const token = this.withdrawalToken(scope, evidenceRef, reviewedPairs(items), rows);
+    return { items, review_token: token };
   }
 
   async previewEvidenceWithdrawal(scope: Scope, evidenceRef: string):
       Promise<EvidenceWithdrawalPreview | "evidence_withdrawal_scope_too_large"> {
-    const items = await this.evidenceWithdrawalItems(this.pool, scope, evidenceRef);
-    return items ? { items, review_token: this.withdrawalToken(scope, evidenceRef, reviewedPairs(items)) }
-      : "evidence_withdrawal_scope_too_large";
+    return await this.evidenceWithdrawalReview(this.pool, scope, evidenceRef) ?? "evidence_withdrawal_scope_too_large";
   }
 
-  private withdrawalToken(scope: Scope, evidenceRef: string, pairs: ReturnType<typeof reviewedPairs>): string {
-    return createHmac("sha256", this.cursorSecret)
-      .update(JSON.stringify(["evidence-withdrawal-review-v1", scope.workspace, scope.user, evidenceRef, pairs]))
-      .digest("hex");
+  private withdrawalToken(
+    scope: Scope, evidenceRef: string, pairs: ReturnType<typeof reviewedPairs>, rows: WithdrawalRow[],
+  ): string {
+    const context = [scope.workspace, scope.user, evidenceRef, pairs];
+    // Keep the original format for empty reviews and records that have never entered temporal history.
+    const retainedEffects = rows.flatMap(({ id, retained_fingerprint }) =>
+      retained_fingerprint === null ? [] : [[id, retained_fingerprint]]);
+    const binding = retainedEffects.length === 0
+      ? ["evidence-withdrawal-review-v1", ...context]
+      : ["evidence-withdrawal-review-v2", ...context, retainedEffects];
+    return createHmac("sha256", this.cursorSecret).update(JSON.stringify(binding)).digest("hex");
   }
 
   async applyEvidenceWithdrawal(scope: Scope, principalId: string, input: EvidenceWithdrawalApplyInput):
@@ -450,20 +470,16 @@ export class MemoryStore {
         const { review_hash, ...receipt } = existing;
         return review_hash === reviewHash ? receipt : "evidence_withdrawal_conflict";
       }
-      const expected = this.withdrawalToken(scope, input.evidence_ref, pairs);
-      if (!timingSafeEqual(Buffer.from(input.review_token, "hex"), Buffer.from(expected, "hex"))) {
-        return "evidence_withdrawal_conflict";
-      }
-
-      // Lock the reviewed parents before inspecting the complete scope again.
-      // The scope lock prevents new matches. Other edits and deletions can only
-      // move or remove existing matches, so a successful review touches locked parents only.
+      // The scope lock prevents new matches. Edits, deletes and any independent
+      // retained-history removals must hold the parent lock before changing the review.
       await client.query(`
         SELECT id FROM lucid_memory.memories WHERE ${scopedIds} ORDER BY id FOR NO KEY UPDATE
       `, [scope.workspace, scope.user, pairs.map(([id]) => id)]);
-      const items = await this.evidenceWithdrawalItems(client, scope, input.evidence_ref);
-      if (!items) return "evidence_withdrawal_scope_too_large";
-      if (items.length !== reviewed.size || items.some(({ id, revision }) => reviewed.get(id) !== revision)) {
+      const review = await this.evidenceWithdrawalReview(client, scope, input.evidence_ref);
+      if (!review) return "evidence_withdrawal_scope_too_large";
+      const { items, review_token: expected } = review;
+      if (items.length !== reviewed.size || items.some(({ id, revision }) => reviewed.get(id) !== revision) ||
+          !timingSafeEqual(Buffer.from(input.review_token, "hex"), Buffer.from(expected, "hex"))) {
         return "evidence_withdrawal_conflict";
       }
 

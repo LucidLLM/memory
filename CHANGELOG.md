@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reviewed evidence withdrawal checks the affected snapshots of records with point-in-time history, even when the live revision is unchanged. Committed approvals still replay from their original receipts. [Reviewed evidence withdrawal](docs/api.md#preview-and-apply-an-evidence-withdrawal)
+
 - PostgreSQL schema revision 22 adds optional history capture on every accepted edit, with a persisted read deadline for each predecessor. Existing installs keep flag-driven history by default. [History retention settings](docs/operations.md#configure-a-history-read-window)
 
 - PostgreSQL schema revision 21 adds an opt-in point-in-time read for a single memory. Historical coverage starts at a tracked write. Existing history flags, scoped reads and deletion behavior carry forward. [Point-in-time reads](docs/api.md#read-one-memory-at-a-point-in-time)

@@ -1257,6 +1257,7 @@ test("operator history retention captures unflagged edits and hides expired pred
   const sdk = createMemoryClient({ baseUrl: service, apiKey });
   const userId = "fixture-retention-history +/青";
   const evidenceRef = "fixture.history.expiring";
+  const independentRef = "fixture.history.independent";
   const selectors = { userId, evidenceRef };
   const input = { userId, text: "synthetic revision zero", sourceRef: "fixture.history.source", evidenceRefs: [evidenceRef] };
   const addOptions = { idempotencyKey: "fixture-retention-history-key" };
@@ -1271,9 +1272,10 @@ test("operator history retention captures unflagged edits and hides expired pred
   const initial = await sdk.get(target);
   const edits = [initial];
   for (let i = 1; i <= 7; i += 1) {
-    const flags = i === 1 ? { retainPrevious: false } : {};
+    const flags = i === 1 ? { retainPrevious: false, evidenceRefs: [evidenceRef] } : {};
+    const evidence = i === 7 ? { evidenceRefs: [evidenceRef, independentRef] } : {};
     edits.push(await sdk.update({
-      ...target, patch: { ...flags, text: `synthetic revision ${i}`, ifRevision: edits.at(-1).revision },
+      ...target, patch: { ...flags, ...evidence, text: `synthetic revision ${i}`, ifRevision: edits.at(-1).revision },
     }));
   }
   const current = edits.at(-1);
@@ -1340,22 +1342,86 @@ test("operator history retention captures unflagged edits and hides expired pred
   await until(async () => (await request(service, "/ready")).status === 200, "legacy retention readiness");
   await assert.rejects(sdk.get({ ...target, asOf: at }), missing);
   assert.equal((await sdk.previous(target)).previous.revision, edits[5].revision);
+  const sibling = await foreign.add({ userId, text: "Synthetic independent workspace", evidenceRefs: [evidenceRef] },
+    { idempotencyKey: "fixture-retention-history-sibling" });
+  const siblingReview = await foreign.previewEvidenceWithdrawal(selectors);
   const review = await sdk.previewEvidenceWithdrawal(selectors);
-  assert.deepEqual(review.items.map(({ id, retainedRemoved }) => ({ id, retainedRemoved })),
-    [{ id: target.id, retainedRemoved: 1 }]);
-  const apply = { ...selectors, reviewToken: review.reviewToken, items: review.items.map(({ id, revision }) => ({ id, revision })) };
+  assert.deepEqual(review.items, [{ id: target.id, revision: current.revision, action: "keep",
+    remainingEvidenceRefs: [independentRef], retainedRemoved: 2, retainedUpdated: 0 }]);
+  const approval = ({ reviewToken, items }) => ({
+    ...selectors, reviewToken, items: items.map(({ id, revision }) => ({ id, revision })),
+  });
+  const legacyToken = (evidence, id, revision) => createHmac("sha256", cursorSecret).update(JSON.stringify([
+    "evidence-withdrawal-review-v1", workspace, userId, evidence, [[id, revision]],
+  ])).digest("hex");
+  const conflict = { status: 409, code: "evidence_withdrawal_conflict" };
+  await assert.rejects(sdk.applyEvidenceWithdrawal({
+    ...approval(review), reviewToken: legacyToken(evidenceRef, target.id, current.revision),
+  }), conflict);
+  await assert.rejects(sdk.applyEvidenceWithdrawal({ ...approval(review), userId: "fixture-history-peer" }), conflict);
+  await assert.rejects(foreign.applyEvidenceWithdrawal(approval(review)), conflict);
+
+  // Simulate independent expiry pruning without changing the live revision.
+  const removeSnapshot = (revision) => database.query(`
+    DELETE FROM lucid_memory.memory_revisions WHERE ${revisionScope} AND revision = $4
+  `, [...scope, revision]);
+  assert.equal((await removeSnapshot(edits[6].revision)).rowCount, 1);
+  assert.deepEqual(await sdk.previewEvidenceWithdrawal(selectors), review);
+  const replacement = randomUUID();
+  const changed = await database.query(`
+    UPDATE lucid_memory.memory_revisions SET revision = $5 WHERE ${revisionScope} AND revision = $4
+  `, [...scope, initial.revision, replacement]);
+  assert.equal(changed.rowCount, 1);
+  const substituted = await sdk.previewEvidenceWithdrawal(selectors);
+  assert.deepEqual(substituted.items, review.items);
+  assert.notEqual(substituted.reviewToken, review.reviewToken);
+  await assert.rejects(sdk.applyEvidenceWithdrawal(approval(review)), conflict);
+  assert.equal((await removeSnapshot(replacement)).rowCount, 1);
+  const refreshed = await sdk.previewEvidenceWithdrawal(selectors);
+  assert.deepEqual(refreshed.items, [{ ...review.items[0], retainedRemoved: 1 }]);
+  await assert.rejects(sdk.applyEvidenceWithdrawal(approval(substituted)), conflict);
+  assert.deepEqual(await sdk.get(target), current);
+  assert.deepEqual(await foreign.previewEvidenceWithdrawal(selectors), siblingReview);
+  const withdrawalEvents = async () => (await database.query(`
+    SELECT effects FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 AND operation = 'evidence.withdrawn'
+  `, [workspace, userId])).rows;
+  assert.deepEqual(await withdrawalEvents(), []);
+
+  const apply = approval(refreshed);
   const withdrawal = await sdk.applyEvidenceWithdrawal(apply);
   assert.deepEqual(withdrawal, { deletedIds: [], keptIds: [target.id] });
   assert.deepEqual(await sdk.applyEvidenceWithdrawal(apply), withdrawal);
+  const surviving = await sdk.get(target);
+  assert.deepEqual(surviving.evidenceRefs, [independentRef]);
+  assert.deepEqual(await withdrawalEvents(), [{ effects: [[target.id, current.revision, surviving.revision, 1, 0]] }]);
+  assert.deepEqual((await foreign.get({ userId, id: sibling.id })).evidenceRefs, [evidenceRef]);
   const remains = (await database.query(`
     SELECT revision FROM lucid_memory.memory_revisions WHERE ${revisionScope} ORDER BY position
   `, scope)).rows.map(({ revision }) => revision);
-  assert.deepEqual(remains, edits.slice(1, 7).map(({ revision }) => revision));
+  assert.deepEqual(remains, edits.slice(2, 6).map(({ revision }) => revision));
   await sdk.delete(target);
   assert.equal((await database.query(`SELECT 1 FROM lucid_memory.memory_revisions WHERE ${revisionScope}`, scope)).rowCount, 0);
   await assert.rejects(sdk.history(target), missing);
   assert.deepEqual(await sdk.add(input, addOptions), receipt);
-  console.log(`History retention deadline, scope, restart and destructive compatibility verified on PostgreSQL ${version.version.split(" ")[0]}.`);
+
+  const soleEvidence = "fixture.history.delete";
+  const { id } = await sdk.add({ userId, text: "Synthetic predecessor without evidence" });
+  const live = await sdk.update({ userId, id, patch: { ifRevision: id, retainPrevious: true, evidenceRefs: [soleEvidence] } });
+  const deleteReview = await sdk.previewEvidenceWithdrawal({ userId, evidenceRef: soleEvidence });
+  assert.deepEqual(deleteReview.items, [{ id, revision: live.revision, action: "delete",
+    remainingEvidenceRefs: [], retainedRemoved: 1, retainedUpdated: 0 }]);
+  assert.equal((await database.query(`DELETE FROM lucid_memory.memory_revisions WHERE ${revisionScope}`,
+    [workspace, userId, id])).rowCount, 1);
+  const deleteApproval = { ...approval(deleteReview), evidenceRef: soleEvidence };
+  await assert.rejects(sdk.applyEvidenceWithdrawal(deleteApproval), conflict);
+  await assert.rejects(sdk.applyEvidenceWithdrawal({ ...deleteApproval, reviewToken: legacyToken(soleEvidence, id, live.revision) }), conflict);
+  assert.deepEqual(await sdk.get({ userId, id }), live);
+  const emptyHistoryReview = await sdk.previewEvidenceWithdrawal({ userId, evidenceRef: soleEvidence });
+  assert.deepEqual(emptyHistoryReview.items, [{ ...deleteReview.items[0], retainedRemoved: 0 }]);
+  assert.deepEqual(await sdk.applyEvidenceWithdrawal({ ...deleteApproval, reviewToken: emptyHistoryReview.reviewToken }),
+    { deletedIds: [id], keptIds: [] });
+  console.log(`History retention deadline, scope, restart and reviewed snapshot effects verified on PostgreSQL ${version.version.split(" ")[0]}.`);
 });
 
 test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout }, async (t) => {

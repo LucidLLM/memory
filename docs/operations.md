@@ -109,7 +109,9 @@ The service retains the predecessor on each successful edit, including a consoli
 
 The database clock at the start of each read determines which predecessors are available. A snapshot is unavailable at or after its deadline. A backward database clock adjustment can temporarily make a still-stored snapshot eligible again. Expired rows stay in PostgreSQL and may still be present in backups. This setting governs availability through history reads. Provision storage for retained rows until physical pruning is available.
 
-Reviewed evidence withdrawal still covers references in expired rows. Deleting a record, including through consolidation removal or a reviewed live retention batch, still clears all its snapshots. Legal holds and a separate historical erase operation remain future work.
+Reviewed evidence withdrawal still covers references in expired rows. For a record that has participated in point-in-time history, its withdrawal approval also checks the retained revisions affected by the review. This check continues after disabling point-in-time reads. Refresh pending previews made by earlier service builds if they include such a record. Already committed approvals replay from their original receipts.
+
+Deleting a record, including through consolidation removal or a reviewed live retention batch, still clears all its snapshots. Legal holds and a separate historical erase operation remain future work.
 
 ### Withdrawal audit ledger
 
