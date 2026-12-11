@@ -1,6 +1,6 @@
 # Commercial readiness
 
-The verified source baseline supports a self-hosted HTTP v1 service on a private network, using PostgreSQL 16, explicit schema migrations and separate migration and runtime identities. The tested tools and package boundaries are in [development](development.md) and [release and distribution](releasing.md). A readiness result applies to the exact source and environment that produced it.
+The stable v1.1.1 release supports a self-hosted HTTP v1 service on a private network, using PostgreSQL 16, explicit schema migrations and separate migration and runtime identities. The tested tools and package boundaries are in [development](development.md) and [release and distribution](releasing.md). A readiness result applies to the exact source and environment that produced it.
 
 ## Supported operator profile
 
@@ -18,6 +18,10 @@ The verified source baseline supports a self-hosted HTTP v1 service on a private
 The [operator guide](operations.md#network-and-observability) assigns HTTPS termination, access, size and rate controls to the operator's ingress. Both SDKs require HTTPS for endpoints beyond loopback, including private DNS names. Validate any externally reachable ingress or high-availability setup in its own deployment. See [first release boundaries](limitations.md#first-release-boundaries) for other product limits.
 
 Use the [testing guide](testing.md) to verify the current build. Follow [getting started](getting-started.md) to check both installed SDKs.
+
+The current source candidate still uses HTTP v1 and PostgreSQL 16. Its readiness check requires schema revision 26. Use the [release rehearsal](releasing.md#release-rehearsal-handoff) for candidate evidence and the [upgrade procedure](operations.md#upgrade-and-rollback) for migration and recovery.
+
+PostgreSQL 16 is the supported major. To add another major, run the candidate's disposable PostgreSQL integration suite, fresh migration and upgrade from a supported populated schema, and backup and restore drill on that major. Record the exact service commit, PostgreSQL version, fixture starting schema and results before updating the support profile.
 
 ## Recovery and workload
 

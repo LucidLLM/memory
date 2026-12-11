@@ -32,6 +32,23 @@ The verification workflow retests marked pushes to `main` or the subscription ca
 
 The automated publisher runs only for private repositories. It checks live repository visibility before creating a tag or draft and again immediately before publishing the draft. Published prereleases follow repository visibility, so review any existing prereleases before making the repository public.
 
+### Release rehearsal handoff
+
+Use a clean checkout of the proposed release commit. From that checkout, a second contributor can repeat the local rehearsal on Linux with the [pinned development tools](development.md#install-and-build), a local Docker Compose daemon and Chrome or Chromium.
+
+```sh
+git status --short
+git rev-parse HEAD
+```
+
+When the status output is empty and the SHA matches the proposed release, run E12 from the checkout root and verify the staged archives.
+
+```sh
+bash scripts/autodev-verify E12 && (cd dist/autodev-release && sha256sum -c ../.autodev-release.sha256)
+```
+
+Retain the commit, tool versions, full verifier output and exit status, and seven archive checksums. The [Compose results](testing.md#compose-and-release-checks) should show scoped reads, search and original receipt replay after restart and restore on disposable PostgreSQL 16. They should also show that the injected restore failure leaves the target schema absent and that the same backup restores successfully on retry. Record the earlier-image restore result separately for any supported upgrade path the candidate changes. Link the evidence and any pending checks in the release handoff. Keep rehearsal archives private. If archive bytes differ from a published version, prepare a new version under the [candidate flow](#candidate-flow).
+
 ## Private stable release
 
 The [v1.1.1 release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1) includes tagged source, five npm tarballs, a Python wheel, a Python source distribution, `SHA256SUMS`, and a separate SDK SBOM bundle. Follow the [SDK installation and verification instructions](getting-started.md#install-candidate-packages). Install the service from source or through the source-built Compose stack. Follow the [schema 11 upgrade and rollback procedure](https://github.com/LucidLLM/memory/blob/v1.1.1/docs/operations.md#upgrade-and-rollback) for an existing installation.

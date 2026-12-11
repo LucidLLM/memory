@@ -39,4 +39,4 @@ Use the project's issue tracker when available or a contact shared by a maintain
 
 Summarize the problem, the behavior change and the relevant implementation gate. Include the exact commands run, relevant environment and results, any reproducible failures and any required verification still pending. Call out changes to API, data migration, recovery, dependency resolution, browser compatibility, release contents or documentation. For UI changes, include synthetic screenshots or a browser check when appropriate.
 
-Review the diff for unrelated changes, private data, unintentional lockfile edits and broken links. Use the scoped test matrix in [development](docs/development.md). [Releasing](docs/releasing.md) covers package assembly, archive verification and publication authorization.
+Review the diff for unrelated changes, private data, unintentional lockfile edits and broken links. Use the scoped test matrix in [development](docs/development.md). For a release candidate, use the [release rehearsal handoff](docs/releasing.md#release-rehearsal-handoff) to share the exact source, package and restore evidence with a second contributor.
