@@ -228,6 +228,55 @@ export function verifyChain(checkpoint, events, from) {
   };
 }
 
+function auditBundle(from, through, events) {
+  const coverage = verifyChain(through, events, from);
+  requireAudit(coverage.pending_count === 0);
+  let earliest = events[0].occurred_at;
+  let latest = earliest;
+  for (const { occurred_at } of events) {
+    if (occurred_at < earliest) earliest = occurred_at;
+    if (occurred_at > latest) latest = occurred_at;
+  }
+  return {
+    format_version: 1,
+    scope: { workspace_id: through.workspace_id, user_id: through.user_id },
+    sequence_range: {
+      from_exclusive: from.sequence,
+      through_inclusive: through.sequence,
+      start_event_hash: from.event_hash,
+      end_event_hash: through.event_hash,
+    },
+    time_range: { earliest, latest },
+    coverage: {
+      event_count: events.length,
+      anchored_through: coverage.anchored_through,
+      gaps_in_range: [],
+      omitted_prefix_count: from.sequence,
+      after_range: "unverified",
+    },
+    events: events.map((event) => Object.fromEntries(eventFields.map((field) => [field, event[field]]))),
+  };
+}
+
+function encodeAuditBundle(bundle) {
+  const bytes = Buffer.from(JSON.stringify(bundle) + "\n");
+  requireAudit(bytes.length <= maxEventBytes);
+  return bytes;
+}
+
+export function createAuditBundle(from, through, eventsPath) {
+  return encodeAuditBundle(auditBundle(from, through, readJson(eventsPath, maxEventBytes)));
+}
+
+export function verifyAuditBundle(from, through, bundlePath) {
+  const bytes = readFile(bundlePath, maxEventBytes);
+  const { events } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const bundle = auditBundle(from, through, events);
+  requireAudit(bytes.equals(encodeAuditBundle(bundle)));
+  const { scope, sequence_range, time_range, coverage } = bundle;
+  return { scope, sequence_range, time_range, coverage };
+}
+
 const envelopeFields = ["version", "key_id", "signed_at", "checkpoint", "signature"];
 
 function readKey(path, label, type, createKey) {

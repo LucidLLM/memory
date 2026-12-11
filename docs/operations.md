@@ -475,6 +475,30 @@ The verifier reports `from_exclusive`, `anchored_through` and `supplied_through`
 
 After successful offline verification, recheck the independently held start under the scope's publication lock, then archive the range, the start and the signed end. Advance the accepted boundary after archive confirmation. If a publication window is missed, capture again from the last accepted checkpoint. Publish successive verified ranges until caught up, including commits that appeared after the earlier snapshot. Retain each range and its checkpoint pair for historical receipt proofs after catch-up or key rotation.
 
+#### Share an anchored mutation range with an auditor
+
+Select an archived range for a single authorized workspace and user. Give the auditor the expected start and end checkpoints through the independent archive and the public keys through the established key distribution channel. The auditor can run verification using Node.js 24 and the scripts from the same source checkout on a machine without service or database access. The operator runs creation with the archived `range.json` containing exactly the events after the start through the end.
+
+```sh
+(
+  umask 077
+  set -o noclobber
+  node scripts/withdrawal-audit-bundle.mjs create \
+    --from /path/to/archive/start.json --from-public-key /path/to/trust/old.spki.pem \
+    --public-key /path/to/trust/new.spki.pem /path/to/archive/end.json \
+    /path/to/archive/range.json > mutation-bundle.json
+)
+node scripts/withdrawal-audit-bundle.mjs verify \
+  --from /path/to/archive/start.json --from-public-key /path/to/trust/old.spki.pem \
+  --public-key /path/to/trust/new.spki.pem /path/to/archive/end.json mutation-bundle.json
+```
+
+For an independently held raw checkpoint, omit its corresponding public-key option. Use the archive's scope-specific zero checkpoint to start at genesis. Use the exact requested boundaries, even if the same key signed other checkpoints. Transfer the bundle after successful creation and verification. Use a fresh output path for a retry. The bundle has no signing keys, memory or query text, and covers mutation ledger events only. Handle the opaque scope and principal identifiers and revision references as private operational data.
+
+The verifier prints the verified scope, exclusive start and inclusive end sequences, their hashes, earliest and latest recorded event times, and anchor coverage. The sequence range can contain up to 1,000 events, with a 32 MiB limit on both input and output files. A valid bundle has no sequence gaps inside its range. `omitted_prefix_count` gives the number of earlier sequence positions outside the bundle. Evidence after the end remains unverified. The time bounds describe included events. Sequence order governs completeness when several events share a timestamp or timestamps move backward.
+
+Preserve the canonical UTF-8 JSON file byte for byte, including its final newline. Verification exits unsuccessfully for changed serialization, a wrong scope or checkpoint, an invalid signature, a gap inside the anchored range, or events beyond the ending checkpoint.
+
 ## Health, failures and shutdown
 
 | Signal | Meaning | Operator check |

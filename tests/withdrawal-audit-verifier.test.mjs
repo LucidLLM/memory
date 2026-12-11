@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("../scripts/verify-withdrawal-audit.mjs", import.meta.url));
 const signer = fileURLToPath(new URL("../scripts/sign-withdrawal-checkpoint.mjs", import.meta.url));
+const bundleCli = fileURLToPath(new URL("../scripts/withdrawal-audit-bundle.mjs", import.meta.url));
 const zero = "0".repeat(64);
 const scope = { workspace_id: "embedded workspace 🧪", user_id: "audit-用户" };
 const firstId = "016132bb-ac36-4889-a6ed-6c0d4951dbde";
@@ -255,6 +256,106 @@ function signingRejected(result) {
   assert.equal(result.stderr,
     "Withdrawal checkpoint signing failed. Check the scoped checkpoint, complete event range and signing key.\n");
 }
+
+function auditBundleFixture(t) {
+  const fixture = signedFixture(t);
+  function bundle(mode, from, through, input) {
+    const start = fixture.writeJson("bundle-start", from[0]);
+    const end = fixture.writeJson("bundle-end", through[0]);
+    const path = fixture.writeJson("bundle-input", []);
+    writeFileSync(path, typeof input === "string" || Buffer.isBuffer(input) ? input : JSON.stringify(input));
+    return fixture.invoke(bundleCli, [
+      mode, "--from", start,
+      ...(from[1] ? ["--from-public-key", from[1]] : []),
+      ...(through[1] ? ["--public-key", through[1]] : []),
+      end, path,
+    ]);
+  }
+  return { ...fixture, bundle };
+}
+
+function bundleRejected(result) {
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "Audit bundle check failed. Check the independently held checkpoints, keys and complete event range.\n");
+}
+
+test("offline audit bundle reports the exact anchored range and timestamp extrema", (t) => {
+  const { bundle } = auditBundleFixture(t);
+  const created = makeEvent(2, first.event_hash, {
+    format_version: 2, operation: "memory.created", approval_digest: null, effects: [[secondId, secondId]],
+    occurred_at: "2026-12-10T10:30:01.000Z",
+  });
+  const withdrawn = makeEvent(3, created.event_hash, {
+    occurred_at: "2026-12-10T10:30:00.000Z", effects: [],
+  });
+  const start = [checkpoint(first)];
+  const end = [checkpoint(withdrawn)];
+  const rows = [created, withdrawn];
+  const exported = bundle("create", start, end, rows);
+  const { format_version, events: exportedEvents, ...metadata } = accepted(exported);
+  assert.equal(format_version, 1);
+  assert.deepEqual(exportedEvents, rows);
+  assert.deepEqual(metadata, {
+    scope,
+    sequence_range: {
+      from_exclusive: "1", through_inclusive: "3", start_event_hash: first.event_hash, end_event_hash: withdrawn.event_hash,
+    },
+    time_range: { earliest: withdrawn.occurred_at, latest: created.occurred_at },
+    coverage: {
+      event_count: 2, anchored_through: "3", gaps_in_range: [], omitted_prefix_count: "1", after_range: "unverified",
+    },
+  });
+  assert.equal(bundle("create", start, end, rows.map((row) => Object.fromEntries(Object.entries(row).reverse()))).stdout,
+    exported.stdout);
+  assert.deepEqual(accepted(bundle("verify", start, end, exported.stdout)), metadata);
+  assert.equal(accepted(bundle("create", [checkpoint()], [checkpoint(first)], [first])).coverage.omitted_prefix_count, "0");
+  assert.equal(accepted(bundle("verify", [checkpoint()], [checkpoint(first)],
+    bundle("create", [checkpoint()], [checkpoint(first)], [first]).stdout)).coverage.event_count, 1);
+});
+
+test("offline audit bundle rejects modified bytes, gaps, extra fields and different scope", (t) => {
+  const { bundle } = auditBundleFixture(t);
+  const start = [checkpoint()];
+  const end = [checkpoint(second)];
+  const exported = bundle("create", start, end, [first, second]);
+  const data = accepted(exported);
+  for (const corrupted of [
+    exported.stdout.trim(), "\uFEFF" + exported.stdout,
+    exported.stdout.replace('"format_version":1', '"format_version":1,"format_version":1'),
+    exported.stdout.replace('"event_count":2', '"event_count":1'),
+    exported.stdout.replace(first.event_hash, zero),
+    JSON.stringify({ ...data, events: [second, first] }) + "\n",
+    JSON.stringify({ ...data, events: [second] }) + "\n",
+    JSON.stringify({ ...data, events: [first, first] }) + "\n",
+    JSON.stringify({ ...data, events: [...data.events, third] }) + "\n",
+    JSON.stringify({ ...data, query: "synthetic query canary" }) + "\n",
+    Buffer.from([0x22, 0xff, 0x22]),
+  ]) bundleRejected(bundle("verify", start, end, corrupted));
+  for (const changed of [{ workspace_id: "other" }, { user_id: "other" }]) {
+    bundleRejected(bundle("create", [{ ...start[0], ...changed }], [{ ...end[0], ...changed }], [first, second]));
+    bundleRejected(bundle("verify", start, [{ ...end[0], ...changed }], exported.stdout));
+  }
+  bundleRejected(bundle("create", start, end, [first, second, third]));
+  bundleRejected(bundle("create", start, end, [first, { ...second, content: "synthetic content canary" }]));
+  bundleRejected(bundle("create", end, end, []));
+});
+
+test("offline audit bundle reuses independently signed checkpoints across key rotation", (t) => {
+  const { bundle, key, sign } = auditBundleFixture(t);
+  const oldKey = key("old");
+  const newKey = key("new");
+  const start = [accepted(sign(checkpoint(first), [first], oldKey.priv)), oldKey.pub];
+  const end = [accepted(sign(checkpoint(second), [second], newKey.priv, start)), newKey.pub];
+  const exported = bundle("create", start, end, [second]);
+  assert.equal(accepted(exported).coverage.anchored_through, "2");
+  assert.equal(accepted(bundle("verify", start, end, exported.stdout)).sequence_range.from_exclusive, "1");
+  assert.equal(accepted(bundle("verify", [checkpoint(first)], end, exported.stdout)).coverage.event_count, 1);
+  const tampered = { ...end[0], signature: (end[0].signature[0] === "A" ? "B" : "A") + end[0].signature.slice(1) };
+  bundleRejected(bundle("verify", start, [tampered, newKey.pub], exported.stdout));
+  bundleRejected(bundle("verify", start, [end[0], oldKey.pub], exported.stdout));
+  bundleRejected(bundle("verify", [start[0]], end, exported.stdout));
+});
 
 test("signed withdrawal checkpoints preserve the prior boundary through outage and key rotation", (t) => {
   const { key, sign, verify } = signedFixture(t);
