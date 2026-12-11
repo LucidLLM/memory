@@ -10,14 +10,14 @@ Use JSON for JSON requests, reject unknown request fields and validate responses
 
 ### Credential roles
 
-File-mode credentials can select a role with the [standalone configuration](operations.md#rotate-bearers-with-a-credential-file). The `read`, `write` and `admin` memory roles are cumulative. The single-bearer bootstrap and file entries without a role have `admin` access within their own workspace. The separate `auditor` role grants one subject-specific audit operation.
+File-mode credentials can select a role with the [standalone configuration](operations.md#rotate-bearers-with-a-credential-file). The `read`, `write` and `admin` memory roles are cumulative. The single-bearer bootstrap and file entries without a role have `admin` access within their own workspace. The separate `auditor` role grants subject-specific access to audit evidence.
 
 | Role | Operations granted |
 | --- | --- |
 | `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
 | `write` | All reads plus create, patch, delete and semantic indexing |
 | `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes, expired history pruning and reviewed memory erasure |
-| `auditor` | Read one audit event header for the credential's configured workspace and user |
+| `auditor` | Read an audit event header or a bounded mutation range for the credential's configured workspace and user |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
 
@@ -27,6 +27,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | --- | --- | --- |
 | `GET /health` | None | `200`, liveness status |
 | `GET /ready` | None | `200`, readiness status |
+| `GET /v1/audit/events` | Required query `user_id`, `start_sequence` and `end_sequence` | `200`, complete scoped array of audit events |
 | `GET /v1/audit/events/{sequence}` | Required query `user_id` | `200`, scoped audit event header |
 | `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?,evidence_refs?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
 | `GET /v1/memories` | Query `user_id`, optional `limit` and `cursor` | `200`, `{items,next_cursor}`. Cursor is a string or `null`. |
@@ -73,6 +74,25 @@ Invalid timestamps or supplied `as_of` on a disabled service return `400 validat
 Use `GET /v1/audit/events/{sequence}?user_id=...` with an `auditor` bearer. `sequence` is a positive canonical decimal string from `1` through `9223372036854775807` without leading zeros. The explicit `user_id` must exactly match the configured subject, including case and Unicode spelling. The bearer determines the workspace. A role or valid subject mismatch returns `403 forbidden` before readiness or database access. Invalid input returns `400 validation_error`. A valid sequence missing in the authorized scope returns `404 not_found`.
 
 The response contains `workspace_id`, `user_id`, `sequence`, `format_version`, `operation`, `occurred_at`, `principal_id`, `previous_hash`, and `event_hash`. The principal is the stable authenticated identity that authorized the original mutation. The header omits memory and query text, metadata, evidence references, actor assertions, approval digests, and revision effects. A header reports the service's ledger view. Use an [independently held checkpoint and full event records](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) to verify integrity and anchoring.
+
+## Read a bounded audit event range
+
+Use `GET /v1/audit/events?user_id=...&start_sequence=0&end_sequence=3` with the subject-bound `auditor` bearer. The bearer supplies the workspace and the explicit `user_id` must equal its configured subject. The start is exclusive and can be `0` at genesis. The end is inclusive. Both sequences are canonical decimal strings without leading zeros, up to `9223372036854775807`. The end must be 1 to 1,000 sequence positions after the start.
+
+The response is a raw JSON array in ascending numeric sequence order from one database snapshot. The service returns the complete requested range or `404 not_found` if any sequence is absent from the authorized scope. It sends no partial rows on failure. Missing or invalid credentials return `401 unauthenticated`, an incorrect role or valid subject mismatch returns `403 forbidden`, and invalid range fields, duplicate fields or other query parameters return `400 validation_error`. Database unavailability returns `503 unavailable`. An invalid stored event returns a generic `500 internal_error`.
+
+Each event has exactly the nine [header fields](#read-one-audit-event-header) plus `approval_digest` and `effects`. For format 1, a withdrawal includes its approval digest and up to 100 tuples ordered by memory ID. Each tuple has the memory ID, reviewed revision, resulting revision or null, and two retained revision counts for removed and updated. For format 2, the approval digest is null and the tuple contents depend on the operation.
+
+| Operation | Effects |
+| --- | --- |
+| `memory.created` | One pair containing the memory ID and initial revision, equal to the ID. |
+| `memory.patched` | One tuple containing the memory ID, prior revision and resulting revision. |
+| `memory.deleted`, `memory.erased`, `memory.indexed` | One pair containing the memory ID and affected revision. |
+| `consolidation.applied`, `consolidation.rejected` | Two tuples, kept record first, each with its ID, reviewed revision and resulting revision or null. |
+| `retention.applied`, `history.pruned` | One to 100 pairs containing the memory ID and removed revision, ordered by ID for retention and by ID then revision for pruning. |
+| `history.hold_set`, `history.hold_released` | An empty array. |
+
+Memory and query text, evidence references, metadata, and actor assertions are excluded. Use the raw response with [independently held boundary checkpoints](operations.md#share-an-anchored-mutation-range-with-an-auditor) to verify chaining and anchor coverage offline. An HTTP success supplies the service's event records. Verification against the archive establishes what those records prove. The range is additive in HTTP v1 and uses the existing ledger, including stored format-1 withdrawals. Deploy the new service before calling this operation. The event header endpoint retains its existing behavior.
 
 ## Validation and ordering
 

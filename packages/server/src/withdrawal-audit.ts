@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { schemas, type AuditEventHeader, type ConsolidationDecisionReceipt, type Receipt } from "@lucidllm/memory-contracts";
+import { isCompleteAuditEventRange, schemas, type AuditEvent, type AuditEventHeader, type AuditEventRangeQuery,
+  type ConsolidationDecisionReceipt, type Receipt } from "@lucidllm/memory-contracts";
 import type { Pool, PoolClient } from "pg";
 import type { Scope } from "./storage.js";
 
@@ -51,6 +52,29 @@ export async function readAuditEventHeader(pool: Pool, scope: Scope, sequence: s
   const { workspace_id, user_id, format_version, operation, principal_id, previous_hash, event_hash } = row;
   return schemas.AuditEventHeader.parse({ workspace_id, user_id, sequence: row.sequence, format_version, operation,
     occurred_at: row.occurred_at.toISOString(), principal_id, previous_hash, event_hash });
+}
+
+export async function readAuditEventRange(
+  pool: Pool, scope: Scope, range: AuditEventRangeQuery,
+): Promise<AuditEvent[] | undefined> {
+  type AuditRow = Omit<AuditEventHeader, "occurred_at"> & { occurred_at: Date; approval_digest: unknown; effects: unknown };
+  const parameters = new AuditParameters();
+  const { rows } = await pool.query<AuditRow>(`
+    SELECT event.workspace_id, event.user_id, event.sequence::text, event.format_version, event.operation,
+      event.occurred_at, event.principal_id, event.previous_hash, event.event_hash, event.approval_digest, event.effects
+    FROM lucid_memory.withdrawal_audit_events AS event
+    WHERE ${parameters.scopePredicate(scope, "event.")} AND event.sequence > ${parameters.bind(range.start_sequence)}::bigint
+      AND event.sequence <= ${parameters.bind(range.end_sequence)}::bigint
+    ORDER BY event.sequence
+  `, parameters.values);
+  if (!isCompleteAuditEventRange(rows, range, scope.workspace)) return undefined;
+  return schemas.AuditEventRange.parse(rows.map(({
+    workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+    previous_hash, event_hash, approval_digest, effects,
+  }) => ({
+    workspace_id, user_id, sequence, format_version, operation, occurred_at: occurred_at.toISOString(),
+    principal_id, previous_hash, event_hash, approval_digest, effects,
+  })));
 }
 
 /** Acquire after any evidence scope lock. This lock also covers creates without evidence. */

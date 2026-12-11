@@ -477,7 +477,25 @@ After successful offline verification, recheck the independently held start unde
 
 #### Share an anchored mutation range with an auditor
 
-Select an archived range for a single authorized workspace and user. Give the auditor the expected start and end checkpoints through the independent archive and the public keys through the established key distribution channel. The auditor can run verification using Node.js 24 and the scripts from the same source checkout on a machine without service or database access. The operator runs creation with the archived `range.json` containing exactly the events after the start through the end.
+Select an archived range for a single authorized workspace and user. Give the auditor the expected start and end checkpoints through the independent archive and the public keys through the established key distribution channel. The auditor can run verification using Node.js 24 and the scripts from the same source checkout on a machine without service or database access. Create the bundle with an archived `range.json` or retrieve the same event range directly through HTTP. Use the exact archived scope and sequence boundaries.
+
+If retrieving through HTTP, set `MEMORY_BASE_URL` and supply `MEMORY_AUDITOR_API_KEY` from the trusted host's secret configuration. Set `audit_user`, `audit_start` and `audit_end` to the user and sequence boundaries from the independently held checkpoints. Run the following capture in Bash. Use the new file only after the command succeeds.
+
+```sh
+(
+  umask 077
+  set -o pipefail
+  set -o noclobber
+  printf 'Authorization: Bearer %s\n' "$MEMORY_AUDITOR_API_KEY" |
+    curl --fail --silent --show-error --get --header @- \
+      --data-urlencode "user_id=$audit_user" \
+      --data-urlencode "start_sequence=$audit_start" \
+      --data-urlencode "end_sequence=$audit_end" \
+      "${MEMORY_BASE_URL%/}/v1/audit/events" > range.json
+)
+```
+
+The response body is the exact event array passed to bundle creation. A `404` means the service could not supply the full requested range in that scope. Check the selected scope and archive boundaries. You can also use the independently archived event file.
 
 ```sh
 (
@@ -606,7 +624,7 @@ Write a complete replacement to a private temporary file in the same directory, 
 
 Add the replacement alongside its predecessor with the same principal and workspace before moving callers. Use the same role when callers need uninterrupted access to the same operations. Verify an authorized scoped read and a prior list continuation. For a replacement with write access, replay an existing synthetic create and compare the receipts. Confirm that a restricted key receives `403 forbidden` on an operation above its role. Move callers, remove the retired entry, and reload again. Requests authenticated after that reload receive `401 unauthenticated` with the retired credential. In-flight requests retain the authority established at authentication. Repeat verification and retirement on each process serving traffic. Keep the workspace, database, and cursor secret stable so existing receipts and continuations still resolve.
 
-When rotating an auditor credential, also retain its exact `user_id`. With each key, use the same [audit lookup](api.md#read-one-audit-event-header) for a known synthetic sequence and compare headers. Confirm denial for a different user and for a memory read. This HTTP view supports scoped attribution and hash inspection. Continue to use the [checkpoint workflow](#continue-from-a-trusted-checkpoint) for independent range verification.
+When rotating an auditor credential, also retain its exact `user_id`. With each key, use the same [audit lookup](api.md#read-one-audit-event-header) for a known synthetic sequence and compare headers. Confirm denial for a different user and for a memory read. Compare the [bounded audit range](api.md#read-a-bounded-audit-event-range) through both credentials when using export access. Continue to use the [checkpoint workflow](#continue-from-a-trusted-checkpoint) for independent range verification.
 
 ## Backups, restores and retention
 

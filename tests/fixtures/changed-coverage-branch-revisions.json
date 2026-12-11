@@ -78,6 +78,42 @@
     }
   },
   "packages/client/src/client.ts": {
+    "b4c299d9448210345f65253479e1569e895afdbd5d179dd7a43f87b70c9f7919": {
+      "reviews": [
+        {
+          "owners": [
+            74,
+            86,
+            112
+          ],
+          "anchors": {
+            "74": 2,
+            "86": 3,
+            "112": 1
+          },
+          "checks": [
+            "audit event header SDK rejects invalid requests, mismatched evidence, and insufficient authority",
+            "TypeScript decodes only complete audit ranges in a single matching subject and workspace",
+            "TypeScript executes shared routes, status and cross-language mapping vectors",
+            "TypeScript erasure preserves the reviewed target and explicit key after a lost response"
+          ]
+        },
+        {
+          "owners": [
+            74
+          ],
+          "anchors": {
+            "74": 2
+          },
+          "checks": [
+            "audit event header SDK rejects invalid requests, mismatched evidence, and insufficient authority",
+            "TypeScript decodes only complete audit ranges in a single matching subject and workspace",
+            "TypeScript executes shared routes, status and cross-language mapping vectors",
+            "TypeScript erasure preserves the reviewed target and explicit key after a lost response"
+          ]
+        }
+      ]
+    },
     "49e8fbffccb6856e4086b44bff43d360db9783f677ca3b76200ba50e4903753c": {
       "reviews": [
         {
@@ -261,6 +297,84 @@
     }
   },
   "packages/contracts/src/schema.ts": {
+    "ccae2989ff64c5abe5485a009d77ebda8ecaf17fbd511dc2c1f34551537f4c89": {
+      "reviews": [
+        {
+          "owners": [
+            60,
+            83,
+            131,
+            138,
+            154,
+            159,
+            164,
+            170,
+            172,
+            187,
+            437,
+            440,
+            441
+          ],
+          "anchors": {
+            "60": 2,
+            "83": 1,
+            "131": 3,
+            "138": 3,
+            "154": 2,
+            "159": 1,
+            "164": 3,
+            "170": 2,
+            "172": 2,
+            "187": 2,
+            "437": 1,
+            "440": 1,
+            "441": 3
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "TypeScript executes shared routes, status and cross-language mapping vectors",
+            "auditor range accepts only complete scoped sequences with safe effects",
+            "audit range shape rejects noncanonical effects across the mutation ledger"
+          ]
+        },
+        {
+          "owners": [
+            60,
+            83,
+            131,
+            138,
+            154,
+            159,
+            164,
+            170,
+            172,
+            437,
+            440,
+            441
+          ],
+          "anchors": {
+            "60": 2,
+            "83": 1,
+            "131": 3,
+            "138": 3,
+            "154": 2,
+            "159": 1,
+            "164": 3,
+            "170": 2,
+            "172": 2,
+            "437": 1,
+            "440": 1,
+            "441": 3
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "TypeScript executes shared routes, status and cross-language mapping vectors",
+            "auditor range accepts only complete scoped sequences with safe effects",
+            "audit range shape rejects noncanonical effects across the mutation ledger"
+          ]
+        }
+      ]
+    },
     "3e04d7af2d0cfb368cc9b548631ff2002bc910c09d7ba5bbc10d1209fe6c2e1d": {
       "reviews": [
         {
@@ -410,6 +524,143 @@
     }
   },
   "packages/server/src/app.ts": {
+    "270cacdb7e60b9846983e81a62e3997c7d6a07e956b486efc70d200ee18fe3bb": {
+      "reviews": [
+        {
+          "owners": [
+            61,
+            148,
+            149,
+            167,
+            202,
+            205,
+            208,
+            214,
+            225,
+            227,
+            232,
+            238,
+            239,
+            240,
+            241,
+            243,
+            244,
+            245,
+            258,
+            261,
+            265,
+            271,
+            275,
+            310,
+            315,
+            318,
+            320,
+            321,
+            416,
+            427,
+            503,
+            506,
+            507,
+            518,
+            519,
+            528,
+            529,
+            547,
+            549,
+            550
+          ],
+          "anchors": {
+            "61": 2,
+            "148": 1,
+            "149": 4,
+            "168": 2,
+            "169": 1,
+            "202": 1,
+            "203": 1,
+            "208": 1,
+            "224": 1,
+            "225": 4,
+            "227": 1,
+            "229": 1,
+            "232": 2,
+            "238": 1,
+            "239": 1,
+            "240": 1,
+            "241": 2,
+            "243": 2,
+            "244": 1,
+            "245": 2,
+            "259": 1,
+            "261": 3,
+            "263": 1,
+            "264": 1,
+            "265": 2,
+            "269": 1,
+            "271": 4,
+            "275": 2,
+            "315": 2,
+            "319": 1,
+            "320": 1,
+            "321": 2,
+            "409": 1,
+            "411": 1,
+            "412": 1,
+            "416": 2,
+            "420": 1,
+            "422": 1,
+            "423": 1,
+            "427": 2,
+            "500": 1,
+            "503": 4,
+            "506": 3,
+            "507": 3,
+            "511": 1,
+            "514": 1,
+            "515": 1,
+            "517": 1,
+            "518": 3,
+            "519": 2,
+            "527": 1,
+            "528": 2,
+            "529": 2,
+            "533": 1,
+            "537": 2,
+            "538": 1,
+            "546": 1,
+            "547": 2,
+            "549": 1,
+            "550": 1
+          },
+          "checks": [
+            "auditor range accepts only complete scoped sequences with safe effects",
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "opt-in lexical recall receipts record exactly the scoped response before success",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        },
+        {
+          "owners": [
+            214,
+            258,
+            261,
+            265
+          ],
+          "anchors": {
+            "259": 1,
+            "261": 3,
+            "263": 1,
+            "264": 1,
+            "265": 2
+          },
+          "checks": [
+            "auditor range accepts only complete scoped sequences with safe effects",
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "opt-in lexical recall receipts record exactly the scoped response before success",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "eca05d9c46b2b6a05cd5a70dab2d807f75ca82bed9c480fb828914a8a630ee0e": {
       "reviews": [
         {
@@ -4992,6 +5243,52 @@
     }
   },
   "packages/server/src/withdrawal-audit.ts": {
+    "13cdafebcaa6ee5074dfaee4a3c08684f76fdf87385ef036be7666697ce330fb": {
+      "reviews": [
+        {
+          "owners": [
+            51,
+            70,
+            94,
+            95,
+            108,
+            155,
+            156,
+            176
+          ],
+          "anchors": {
+            "51": 2,
+            "70": 3,
+            "94": 2,
+            "95": 2,
+            "108": 2,
+            "155": 2,
+            "156": 2,
+            "176": 2
+          },
+          "checks": [
+            "auditor range accepts only complete scoped sequences with safe effects",
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "withdrawal verifier requires one content-free erasure effect"
+          ]
+        },
+        {
+          "owners": [
+            70
+          ],
+          "anchors": {
+            "70": 3
+          },
+          "checks": [
+            "auditor range accepts only complete scoped sequences with safe effects",
+            "reviewed memory erasure removes active and historical projections and preserves authorized replay",
+            "reviewed memory erasure rolls back failed projections, audit or receipt writes",
+            "withdrawal verifier requires one content-free erasure effect"
+          ]
+        }
+      ]
+    },
     "a642ebcab354eb8621a11555a1997888fe3b9e09febd6d9d68c8e93fc402c8ab": {
       "reviews": [
         {

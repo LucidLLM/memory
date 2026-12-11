@@ -32,6 +32,7 @@ export function buildReadiness(pool: MemoryAppOptions["pool"]): ReadinessGate & 
 
 const browser = createHostMemoryClient({ basePath: "/api/memory" });
 export const browserConsumer: HostMemoryClient = browser;
+export const browserAuditRangeAbsent: "getAuditEventRange" extends keyof typeof browser ? never : true = true;
 
 export function lookupReferences(userId: string, evidenceRef: string): [Promise<EvidenceLookupPage>, Promise<EvidenceLookupPage>] {
   const node = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "fixture-credential" });

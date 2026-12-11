@@ -27,7 +27,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.equal(route.operationId, op.id);
     assert.deepEqual(route.security, op.protected ? [{ bearer: [] }] : []);
     assert.equal(route.description, op.protected
-      ? (op.id === "getAuditEventHeader" ? "Requires the auditor credential role for the requested user scope."
+      ? (op.permission === "auditor" ? "Requires the auditor credential role for the requested user scope."
         : `Minimum Memory credential role: ${op.permission}.`)
       : undefined);
     assert.ok(route.responses[op.success].headers["X-Request-Id"]);
@@ -36,13 +36,13 @@ test("generated OpenAPI validates and describes every runtime operation", async 
   }
   for (const schema of [
     "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
-    "EvidenceWithdrawalPreviewInput", "EvidenceWithdrawalApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery",
+    "EvidenceWithdrawalPreviewInput", "EvidenceWithdrawalApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery", "AuditEventRangeQuery",
   ]) {
     assert.equal(reference.$defs[schema].properties.user_id["x-maxUtf8Bytes"], limits.user);
   }
 });
 
-test("shared vectors agree with runtime and generated JSON schemas", () => {
+test("shared vectors agree with runtime and generated JSON schemas", async () => {
   const ajv = new Ajv2020({ strictSchema: false });
   addFormats(ajv);
   const utf8 = new TextEncoder();
@@ -50,13 +50,46 @@ test("shared vectors agree with runtime and generated JSON schemas", () => {
     keyword: "x-maxUtf8Bytes", type: "string", schemaType: "number",
     validate: (maximum, value) => utf8.encode(value).length <= maximum,
   });
-  for (const vector of fixtures.schemas) {
+  const sdkFixtures = await load("tests/fixtures/contracts/sdk-http.json");
+  const auditRange = sdkFixtures.vectors.find(({ call }) => call === "get_audit_event_range");
+  for (const vector of [...fixtures.schemas, {
+    schema: "AuditEventRange", input: auditRange.response.body, valid: true,
+  }]) {
     assert.equal(schemas[vector.schema].safeParse(vector.input).success, vector.valid, JSON.stringify(vector));
     if (!vector.runtimeOnly) {
       const validate = ajv.compile({ $defs: reference.$defs, $ref: `#/$defs/${vector.schema}` });
       assert.equal(validate(vector.input), vector.valid, JSON.stringify(vector));
     }
   }
+});
+
+test("audit range shape rejects noncanonical effects across the mutation ledger", async () => {
+  const { vectors } = await load("tests/fixtures/contracts/sdk-http.json");
+  const { body: events } = vectors.find(({ call }) => call === "get_audit_event_range").response;
+  const [firstId] = events[1].effects[0];
+  const [secondId] = events[6].effects[1];
+  const [, , replacement] = events[2].effects[0];
+  for (const [index, effects] of [
+    [0, [...events[0].effects].reverse()],
+    [0, [[firstId, firstId, replacement, 2_147_483_647, 1]]],
+    [0, [[firstId, firstId, null, 1, 1]]],
+    [1, [[firstId, secondId]]],
+    [2, [[firstId, firstId, firstId]]],
+    [6, [[firstId, firstId, replacement], [firstId, secondId, null]]],
+    [6, [[firstId, firstId, firstId], [secondId, secondId, null]]],
+    [6, [[firstId, firstId, replacement], [secondId, secondId, replacement]]],
+    [7, [[firstId, firstId, replacement], [secondId, secondId, secondId]]],
+    [7, [[firstId, firstId, firstId], [secondId, secondId, null]]],
+    [8, [...events[8].effects].reverse()],
+    [9, [[firstId, firstId]]],
+    [11, [...events[11].effects].reverse()],
+    [11, [[secondId, secondId], [firstId, firstId]]],
+  ]) {
+    assert.equal(schemas.AuditEventRange.safeParse([{ ...events[index], effects }]).success, false, events[index].operation);
+  }
+  assert.equal(schemas.AuditEventRange.safeParse([{
+    ...events[11], effects: [[firstId, replacement], [secondId, secondId]],
+  }]).success, true);
 });
 
 test("evidence withdrawal receipt bounds the combined set of IDs", () => {

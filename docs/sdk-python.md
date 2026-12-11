@@ -20,6 +20,7 @@ A downstream app reads service URL and key from its secret configuration, author
 | --- | --- | --- |
 | `health()` | Optional per-call deadline options. | Typed process liveness response. |
 | `ready()` | Optional per-call deadline options. | Typed service readiness response. |
+| `get_audit_event_range(...)` | Keyword-only `user_id`, exclusive `start_sequence` and inclusive `end_sequence` as decimal strings and a subject-bound auditor bearer. | Ordered `list[AuditEvent]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
 | `get_audit_event_header(...)` | Keyword-only `user_id`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, UTC `occurred_at`, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref`, `evidence_refs` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
 | `list(...)` | Keyword-only `user_id`, optional `limit` and `cursor`. | `items` and opaque `next_cursor` in a typed page. |
@@ -44,6 +45,12 @@ A downstream app reads service URL and key from its secret configuration, author
 Use idiomatic snake_case field names. Separate transport decoding from public models so a well-formed future optional server property can be accepted without becoming an accidental public method or property. Represent partial updates with a typed omission sentinel or an equally precise option model. Omit unsupplied keys and reject explicit `None` for `text` and `metadata`. Decode UTC RFC 3339 timestamps into timezone-aware `datetime` values in public models. A typed memory includes `id`, `user_id`, `text`, `metadata`, `created_at`, and `updated_at`. Its optional `source_ref` and `revision` fields are `None` when their wire properties are absent. Omit the add keyword for a record with no source reference. A create request with `source_ref` needs E01 or later. On E04 or later, use `client.search(user_id=user_id, query=query, source_ref=reference)` for exact, case-sensitive filtering in either client. On E09 or later, pass `created_from` as an exact UTC millisecond string such as `2026-04-01T12:00:00.001Z` to include memories created at or after that instant. It combines with `source_ref`. Earlier services return a validation error for the new field. On E11 or later, either client also accepts `metadata_equals={"key": "Ticket.Label", "value": "ready"}`, which uses the public `MetadataEquals` type. An empty string is an exact value. Omit a filter keyword when unused. Validate dates, JSON objects, and status-dependent envelopes in one decoding path. Reuse published contract examples to validate successful shape and error payloads. Preserve arbitrary JSON metadata keys and values exactly.
 
 Export `MemoryApiError` for expected operation errors, with status, string code and request ID when available, plus SDK-derived retry classification. The name is distinct from the Python built-in `MemoryError`. Network, timeout, redirect, malformed response and HTTP failures have separate kinds. Async caller cancellation propagates as `asyncio.CancelledError`. Preserve the package's approved exception chaining without embedding auth headers, user content or raw bodies in exception messages or repr output. A caller can correlate an operation with service logs by request ID.
+
+Inspect an audit range with the subject-bound client. The async client accepts the same arguments. The response models convert timestamps to `datetime` and effects to tuples. Use the [raw HTTP capture](operations.md#share-an-anchored-mutation-range-with-an-auditor) to prepare the offline evidence file.
+
+```python
+events = auditor_client.get_audit_event_range(user_id="example-user", start_sequence="0", end_sequence="3")
+```
 
 ## Explain a search
 

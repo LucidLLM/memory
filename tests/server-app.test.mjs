@@ -72,7 +72,7 @@ test("every protected operation enforces its role before parsing inputs or acces
     ],
     write: ["addMemory", "indexMemory", "patchMemory", "deleteMemory"],
     admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal", "setHistoryHold", "pruneHistory", "eraseMemory"],
-    auditor: ["getAuditEventHeader"],
+    auditor: ["getAuditEventHeader", "getAuditEventRange"],
   };
   const roles = ["read", "write", "admin"];
   const workspace = "synthetic-workspace";
@@ -160,6 +160,69 @@ test("auditor requests bind the explicit subject before readiness and validate b
     error(await request(address, path(sequence), { key }), 503, "unavailable");
   }
   assert.equal(readyChecks, 2);
+});
+
+test("auditor range accepts only complete scoped sequences with safe effects", async (t) => {
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const key = "synthetic-auditor-" + "a".repeat(32);
+  const workspace = "synthetic-workspace";
+  const user = "Synthetic Subject";
+  const credentialRegistry = createCredentialRegistry([{
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: "synthetic-auditor",
+    workspace_id: workspace, role: "auditor", user_id: user,
+  }], cursorSecret);
+  const id = "00000000-0000-4000-8000-000000000001";
+  const makeRow = (sequence) => ({
+    workspace_id: workspace, user_id: user, sequence, format_version: 2, operation: "memory.created",
+    occurred_at: new Date("2026-01-02T03:04:05.678Z"), principal_id: "synthetic-writer",
+    previous_hash: "0".repeat(64), event_hash: "a".repeat(64), approval_digest: null, effects: [[id, id]],
+    ignored_storage_field: "synthetic private detail",
+  });
+  const queries = [];
+  let ready = true;
+  let queryFailure;
+  let rows = [makeRow("9"), makeRow("10")];
+  const server = createServer(createMemoryApp({
+    pool: { async query(sql, values) {
+      queries.push({ sql, values });
+      if (queryFailure) throw queryFailure;
+      return { rows };
+    } },
+    credentialRegistry, cursorSecret, readiness: { isReady: () => ready, invalidate() { ready = false; } },
+  }));
+  const address = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const path = (start, end, subject = user) => "/v1/audit/events?" + new URLSearchParams({
+    user_id: subject, start_sequence: start, end_sequence: end,
+  });
+  const read = (target) => request(address, target, { key });
+  error(await read(path("8", "10", "Unbound Subject")), 403, "forbidden");
+  for (const bounds of [["0", "0"], ["2", "1"], ["1", "1002"], ["01", "2"], ["bad", "2"],
+    ["1", "9223372036854775808"], ["0", "10\n"], ["0", "1.0"]]) {
+    error(await read(path(...bounds)), 400, "validation_error");
+  }
+  error(await read(path("8", "10") + "&workspace_id=untrusted"), 400, "validation_error");
+  error(await read(path("8", "10") + "&end_sequence=10"), 400, "validation_error");
+  assert.equal(queries.length, 0);
+  const result = await read(path("8", "10"));
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.map(({ sequence }) => sequence), ["9", "10"]);
+  assert.equal(Object.keys(result.body[0]).length, 11);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].sql, /ORDER BY event\.sequence/);
+  assert.deepEqual(queries[0].values, [workspace, user, "8", "10"]);
+  rows = [makeRow("9"), makeRow("11")];
+  error(await read(path("8", "10")), 404, "not_found");
+  rows = [makeRow("9"), { ...makeRow("10"), workspace_id: "another-workspace" }];
+  error(await read(path("8", "10")), 404, "not_found");
+  rows = [makeRow("9"), { ...makeRow("10"), operation: "evidence.withdrawn", format_version: 1,
+    approval_digest: "b".repeat(64), effects: [[id, id, "synthetic private detail", 0, 0]] }];
+  error(await read(path("8", "10")), 500, "internal_error");
+  queryFailure = Object.assign(new Error("synthetic storage detail"), { code: "ECONNREFUSED" });
+  error(await read(path("8", "10")), 503, "unavailable");
+  const queried = queries.length;
+  error(await read(path("8", "10")), 503, "unavailable");
+  assert.equal(queries.length, queried);
 });
 
 test("mounted authenticator logs fixed route templates for protected namespaces", async (t) => {

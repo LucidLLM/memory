@@ -10,6 +10,7 @@ export const limits = {
   defaultPage: 20,
   maxPage: 100,
   maxHistory: 5,
+  maxAuditRange: 1_000,
   historyPruneBatch: 100,
   changeReason: 512,
   maxEvidenceRefs: 8,
@@ -56,22 +57,31 @@ const evidenceRefs = z.array(sourceReference).max(limits.maxEvidenceRefs)
 const attachedEvidence = evidenceRefs.min(1);
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ precision: 3 });
+const withinAuditSequenceLimit = (value: string) => value.length < 19 || value <= "9223372036854775807";
 const auditSequence = z.string().regex(/^[1-9][0-9]{0,18}(?![\s\S])/)
-  .refine((value) => value.length < 19 || value <= "9223372036854775807")
+  .refine(withinAuditSequenceLimit)
   .meta({ description: "Canonical positive decimal string up to 9223372036854775807." });
+const auditStartSequence = z.string().regex(/^(?:0|[1-9][0-9]{0,18})(?![\s\S])/).refine(withinAuditSequenceLimit);
 const auditHash = z.string().regex(/^[a-f0-9]{64}(?![\s\S])/);
+const auditScope = { workspace_id: sourceReference, user_id: userId, sequence: auditSequence };
+const auditAttribution = { occurred_at: timestamp, principal_id: sourceReference, previous_hash: auditHash, event_hash: auditHash };
 const auditEventHeader = z.looseObject({
-  workspace_id: sourceReference,
-  user_id: userId,
-  sequence: auditSequence,
+  ...auditScope,
   format_version: z.union([z.literal(1), z.literal(2)]),
   operation: z.enum(["evidence.withdrawn", "memory.created", "memory.patched", "memory.deleted", "memory.erased", "memory.indexed",
     "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released", "history.pruned"]),
-  occurred_at: timestamp,
-  principal_id: sourceReference,
-  previous_hash: auditHash,
-  event_hash: auditHash,
+  ...auditAttribution,
 }).refine(({ format_version, operation }) => (format_version === 1) === (operation === "evidence.withdrawn"));
+const auditIdentity = { ...auditScope, ...auditAttribution };
+const auditRangeFields = z.strictObject({
+  user_id: userId,
+  start_sequence: auditStartSequence.meta({ description: "Exclusive canonical decimal sequence, including zero at genesis." }),
+  end_sequence: auditSequence.meta({ description: "Inclusive canonical positive decimal sequence up to 9223372036854775807, no more than 1,000 events after the start." }),
+});
+const auditEventRangeQuery = auditRangeFields.refine(({ start_sequence, end_sequence }) => {
+  const count = BigInt(end_sequence) - BigInt(start_sequence);
+  return count > 0n && count <= BigInt(limits.maxAuditRange);
+}, { when: ({ value }) => auditRangeFields.safeParse(value).success });
 const creationCutoff = timestamp.length(24).refine((value) => !value.startsWith("0000")).meta({
   not: { pattern: "^0000" },
 });
@@ -113,6 +123,59 @@ const reviewToken = z.string().regex(/^[a-f0-9]{64}(?![\s\S])/).meta({
 });
 const maxRetainedImpact = 2_147_483_647;
 const historyCount = z.number().int().min(0).max(maxRetainedImpact);
+// Keep exported effects in the canonical form hashed by the mutation ledger and verified offline.
+const auditUuid = z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}(?![\s\S])/);
+const auditRevision = z.tuple([auditUuid, auditUuid]);
+const auditPatch = z.tuple([auditUuid, auditUuid, auditUuid]);
+const auditWithdrawalEffect = z.tuple([auditUuid, auditUuid, auditUuid.nullable(), historyCount, historyCount])
+  .refine(([, , resulting, removed, updated]) => removed + updated <= maxRetainedImpact && (resulting !== null || updated === 0));
+const auditConsolidation = z.tuple([auditPatch, z.tuple([auditUuid, auditUuid, auditUuid.nullable()])]);
+const mutationAudit = { ...auditIdentity, format_version: z.literal(2), approval_digest: z.null() };
+const auditEvent = z.discriminatedUnion("operation", [
+  z.strictObject({
+    ...auditIdentity, format_version: z.literal(1), operation: z.literal("evidence.withdrawn"), approval_digest: auditHash,
+    effects: z.array(auditWithdrawalEffect).max(limits.maxPage)
+      .refine((effects) => effects.every(([id], index) => index === 0 || effects[index - 1]![0] < id)),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.literal("memory.created"),
+    effects: z.tuple([auditRevision.refine(([id, revision]) => id === revision)]),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.enum(["memory.deleted", "memory.erased", "memory.indexed"]), effects: z.tuple([auditRevision]),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.literal("memory.patched"),
+    effects: z.tuple([auditPatch.refine(([, before, after]) => before !== after)]),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.literal("consolidation.applied"),
+    effects: auditConsolidation.refine(([[keep, before, after], [remove, , resulting]]) =>
+      keep !== remove && before !== after && resulting === null),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.literal("consolidation.rejected"),
+    effects: auditConsolidation.refine(([[keep, before, after], [remove, reviewed, resulting]]) =>
+      keep !== remove && before === after && reviewed === resulting),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.literal("retention.applied"),
+    effects: z.array(auditRevision).min(1).max(limits.maxPage)
+      .refine((effects) => effects.every(([id], index) => index === 0 || effects[index - 1]![0] < id)),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.literal("history.pruned"),
+    effects: z.array(auditRevision).min(1).max(limits.historyPruneBatch)
+      .refine((effects) => effects.every(([id, revision], index) => {
+        if (index === 0) return true;
+        const [previousId, previousRevision] = effects[index - 1]!;
+        return previousId < id || (previousId === id && previousRevision < revision);
+      })),
+  }),
+  z.strictObject({
+    ...mutationAudit, operation: z.enum(["history.hold_set", "history.hold_released"]), effects: z.array(z.never()).max(0),
+  }),
+]);
 const distinctIds = (ids: string[]) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
 const evidenceWithdrawalItem = z.looseObject({
   id: uuid,
@@ -340,6 +403,10 @@ export const schemas = {
   IdPath: z.strictObject({ id: uuid }),
   AuditSequencePath: z.strictObject({ sequence: auditSequence }),
   AuditEventHeader: auditEventHeader,
+  AuditEventRangeQuery: auditEventRangeQuery,
+  AuditEventRange: z.array(auditEvent).min(1).max(limits.maxAuditRange).meta({
+    description: "Complete content-free audit events in ascending sequence order within the requested workspace and user scope.",
+  }),
   IdempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._~-]+$/),
   RequestId: uuid,
   Status: z.looseObject({ status: z.literal("ok") }),
@@ -361,6 +428,20 @@ export const schemas = {
 
 export type AuditEventHeader = Pick<z.infer<typeof auditEventHeader>, "workspace_id" | "user_id" | "sequence" |
   "format_version" | "operation" | "occurred_at" | "principal_id" | "previous_hash" | "event_hash">;
+export type AuditEvent = z.infer<typeof auditEvent>;
+export type AuditEventRangeQuery = z.infer<typeof auditEventRangeQuery>;
+
+export function isCompleteAuditEventRange(
+  events: readonly Pick<AuditEventHeader, "workspace_id" | "user_id" | "sequence">[],
+  { user_id, start_sequence, end_sequence }: AuditEventRangeQuery,
+  workspace = events[0]?.workspace_id,
+): boolean {
+  const start = BigInt(start_sequence);
+  return BigInt(end_sequence) - start === BigInt(events.length) &&
+    events.every((event, index) => event.workspace_id === workspace && event.user_id === user_id &&
+      event.sequence === String(start + BigInt(index + 1)));
+}
+
 export type RevisionEvidence = Pick<z.infer<typeof revisionEvidence>, "id" | "revision" | "source_ref" | "evidence_refs">;
 export type ConsolidationRecord = RevisionEvidence;
 export type SemanticIndexCoverage = Pick<z.infer<typeof schemas.SemanticIndexCoverage>, "scanned_count" | "indexed_count" | "truncated">;

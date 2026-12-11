@@ -24,6 +24,7 @@ function publicArgs(call, args) {
     evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
     metadata_equals: metadataEquals, as_of: asOf, ...rest
   } = args;
+  if (call === "get_audit_event_range") return [{ userId, startSequence: rest.start_sequence, endSequence: rest.end_sequence }];
   if (call === "erase_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision, idempotencyKey }];
   if (call === "prune_history") return [{ userId, idempotencyKey }];
   if (call === "set_history_hold") return [{ userId, held: rest.held, idempotencyKey }];
@@ -300,7 +301,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       return response(incoming.status, incoming.body);
     } });
     const methods = {
-      get_audit_event_header: "getAuditEventHeader",
+      get_audit_event_header: "getAuditEventHeader", get_audit_event_range: "getAuditEventRange",
       set_history_hold: "setHistoryHold", prune_history: "pruneHistory", erase_memory: "eraseMemory",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
       apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
@@ -317,6 +318,11 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       formatVersion: incoming.body.format_version, operation: incoming.body.operation, occurredAt: incoming.body.occurred_at,
       principalId: incoming.body.principal_id, previousHash: incoming.body.previous_hash, eventHash: incoming.body.event_hash,
     });
+    if (vector.call === "get_audit_event_range") assert.deepEqual(result, incoming.body.map((event) => ({
+      workspaceId: event.workspace_id, userId: event.user_id, sequence: event.sequence, formatVersion: event.format_version,
+      operation: event.operation, occurredAt: event.occurred_at, principalId: event.principal_id,
+      previousHash: event.previous_hash, eventHash: event.event_hash, approvalDigest: event.approval_digest, effects: event.effects,
+    })));
     if (vector.call === "refresh_profile") assert.deepEqual(result, {
       attributes: incoming.body.attributes.map(({ key, value, evidence: { id, revision, source_ref, evidence_refs } }) => ({
         key, value, evidence: { id, revision, ...(source_ref === undefined ? {} : { sourceRef: source_ref }),
@@ -427,6 +433,31 @@ test("audit event header SDK rejects invalid requests, mismatched evidence, and 
   }
   incoming = response(403, { error: { code: "forbidden", message: "Denied.", request_id: sampleId } });
   await assert.rejects(sdk.getAuditEventHeader(input), { kind: "http", status: 403, code: "forbidden", retryable: false });
+});
+
+test("TypeScript decodes only complete audit ranges in a single matching subject and workspace", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "get_audit_event_range");
+  const [input] = publicArgs(vector.call, vector.args);
+  const { body } = vector.response;
+  let payload;
+  let accesses = 0;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => {
+    accesses++;
+    return response(200, payload);
+  } });
+  assert.equal(createHostMemoryClient({ basePath: "/memory-host" }).getAuditEventRange, undefined);
+  for (const override of [{ startSequence: "00" }, { endSequence: "0" }, { endSequence: "1001" },
+    { endSequence: "9223372036854775808" }, { startSequence: 0 }, { workspaceId: "untrusted" }]) {
+    await assert.rejects(sdk.getAuditEventRange({ ...input, ...override }), { kind: "validation" });
+  }
+  assert.equal(accesses, 0);
+  for (const invalid of [body.slice(1), [body[1], body[0], ...body.slice(2)],
+    [body[0], { ...body[1], user_id: "other" }, ...body.slice(2)],
+    [body[0], { ...body[1], workspace_id: "other" }, ...body.slice(2)],
+    [{ ...body[0], effects: [["synthetic invalid effect"]] }, ...body.slice(1)]]) {
+    payload = invalid;
+    await assert.rejects(sdk.getAuditEventRange(input), { kind: "response", requestId: sampleId });
+  }
 });
 
 test("profile refresh validates field selection and rejects unrequested or misordered results", async () => {

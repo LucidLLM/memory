@@ -9,7 +9,7 @@ import httpx
 
 from . import wire
 from .models import (
-    AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
+    AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
     EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -204,6 +204,11 @@ class AsyncMemoryClient:
     ) -> Memory:
         return await self._request(wire.get, user_id, id, as_of, timeout=timeout)
 
+    async def get_audit_event_range(
+        self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,
+    ) -> builtins.list[AuditEvent]:
+        return await self._request(wire.get_audit_event_range, user_id, start_sequence, end_sequence, timeout=timeout)
+
     async def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
         return await self._request(wire.get_audit_event_header, user_id, sequence, timeout=timeout)
 
@@ -377,6 +382,12 @@ class MemoryClient:
         self, *, user_id: str, id: str, as_of: str | wire.Unset = wire.UNSET, timeout: float | None = None,
     ) -> Memory:
         return self._run(self._async.get, user_id=user_id, id=id, as_of=as_of, timeout=timeout)
+
+    def get_audit_event_range(
+        self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,
+    ) -> builtins.list[AuditEvent]:
+        return self._run(self._async.get_audit_event_range, user_id=user_id, start_sequence=start_sequence,
+                         end_sequence=end_sequence, timeout=timeout)
 
     def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
         return self._run(self._async.get_audit_event_header, user_id=user_id, sequence=sequence, timeout=timeout)

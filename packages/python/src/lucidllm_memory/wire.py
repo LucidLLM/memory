@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from .models import (
-    AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
+    AuditEffect, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
     ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
     EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
@@ -28,7 +28,14 @@ _KEY = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _PROFILE_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SOURCE_REF = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _REVIEW_TOKEN = re.compile(r"[0-9a-f]{64}")
-_AUDIT_SEQUENCE = re.compile(r"[1-9][0-9]{0,18}")
+_AUDIT_SEQUENCE = re.compile(r"(?:0|[1-9][0-9]{0,18})")
+_AUDIT_MAX_SEQUENCE = 9_223_372_036_854_775_807
+_AUDIT_MAX_RANGE = 1_000
+_AUDIT_UUID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+_AUDIT_EVENT_KEYS = frozenset((
+    "workspace_id", "user_id", "sequence", "format_version", "operation", "occurred_at", "principal_id",
+    "previous_hash", "event_hash", "approval_digest", "effects",
+))
 _AUDIT_FORMAT_2_OPERATIONS = frozenset((
     "memory.created", "memory.patched", "memory.deleted", "memory.erased", "memory.indexed",
     "consolidation.applied", "consolidation.rejected", "retention.applied", "history.hold_set", "history.hold_released", "history.pruned",
@@ -652,27 +659,139 @@ def get(user_id: str, id: str, as_of: str | Unset = UNSET) -> RequestSpec[Memory
     return RequestSpec("GET", path, 200, _memory)
 
 
+def _audit_sequence(value: object, *, genesis: bool = False) -> int:
+    _require(isinstance(value, str) and bool(_AUDIT_SEQUENCE.fullmatch(value)))
+    assert isinstance(value, str)
+    sequence = int(value)
+    _require((genesis or sequence > 0) and sequence <= _AUDIT_MAX_SEQUENCE)
+    return sequence
+
+
+def _audit_event_header(data: JsonObject, user_id: str, sequence: str) -> AuditEventHeader:
+    format_version, operation = data.get("format_version"), data.get("operation")
+    _require(not isinstance(format_version, bool) and isinstance(format_version, (int, float))
+             and isinstance(operation, str) and (
+                 (format_version == 1 and operation == "evidence.withdrawn")
+                 or (format_version == 2 and operation in _AUDIT_FORMAT_2_OPERATIONS)
+             ))
+    assert isinstance(format_version, (int, float)) and isinstance(operation, str)
+    _require(data.get("user_id") == user_id and data.get("sequence") == sequence)
+    previous_hash, event_hash = _review_token(data.get("previous_hash")), _review_token(data.get("event_hash"))
+    return AuditEventHeader(_source_reference(data.get("workspace_id")), user_id, sequence, int(format_version),
+                            operation, _date(data.get("occurred_at")), _source_reference(data.get("principal_id")),
+                            previous_hash, event_hash)
+
+
 def get_audit_event_header(user_id: str, sequence: str) -> RequestSpec[AuditEventHeader]:
     user_id = _text(user_id, 256, user=True)
-    _require(isinstance(sequence, str) and bool(_AUDIT_SEQUENCE.fullmatch(sequence))
-             and (len(sequence) < 19 or sequence <= "9223372036854775807"))
-
-    def decode(value: object) -> AuditEventHeader:
-        data = _object(value)
-        format_version, operation = data.get("format_version"), data.get("operation")
-        _require(not isinstance(format_version, bool) and isinstance(format_version, (int, float))
-                 and isinstance(operation, str) and (
-                     (format_version == 1 and operation == "evidence.withdrawn")
-                     or (format_version == 2 and operation in _AUDIT_FORMAT_2_OPERATIONS)
-                 ))
-        assert isinstance(format_version, (int, float)) and isinstance(operation, str)
-        _require(data.get("user_id") == user_id and data.get("sequence") == sequence)
-        previous_hash, event_hash = _review_token(data.get("previous_hash")), _review_token(data.get("event_hash"))
-        return AuditEventHeader(_source_reference(data.get("workspace_id")), user_id, sequence, int(format_version),
-                                operation, _date(data.get("occurred_at")), _source_reference(data.get("principal_id")),
-                                previous_hash, event_hash)
+    _audit_sequence(sequence)
 
     path = f"/v1/audit/events/{sequence}?" + urlencode({"user_id": user_id})
+    return RequestSpec("GET", path, 200, lambda value: _audit_event_header(_object(value), user_id, sequence))
+
+
+def _audit_id(value: Json) -> str:
+    _require(isinstance(value, str) and bool(_AUDIT_UUID.fullmatch(value)))
+    assert isinstance(value, str)
+    return value
+
+
+def _audit_count(value: Json) -> int:
+    _require(type(value) in (int, float) and 0 <= value <= _MAX_RETAINED_IMPACT and value == int(value))
+    assert isinstance(value, (int, float))
+    return int(value)
+
+
+def _audit_tuple(value: Json, size: int) -> list[Json]:
+    _require(isinstance(value, list) and len(value) == size)
+    assert isinstance(value, list)
+    return value
+
+
+def _withdrawal_audit_effect(effect: Json) -> tuple[str, str, str | None, int, int]:
+    id, reviewed, resulting, removed, updated = _audit_tuple(effect, 5)
+    remaining = None if resulting is None else _audit_id(resulting)
+    removed_count, updated_count = _audit_count(removed), _audit_count(updated)
+    _require(removed_count + updated_count <= _MAX_RETAINED_IMPACT and (remaining is not None or updated_count == 0))
+    return _audit_id(id), _audit_id(reviewed), remaining, removed_count, updated_count
+
+
+def _audit_revision_pair(effect: Json) -> tuple[str, str]:
+    id, revision = _audit_tuple(effect, 2)
+    return _audit_id(id), _audit_id(revision)
+
+
+def _audit_revision_change(effect: Json) -> tuple[str, str, str | None]:
+    id, previous, resulting = _audit_tuple(effect, 3)
+    return _audit_id(id), _audit_id(previous), None if resulting is None else _audit_id(resulting)
+
+
+def _audit_effects(operation: str, value: Json) -> list[AuditEffect]:
+    _require(isinstance(value, list) and len(value) <= 100)
+    assert isinstance(value, list)
+    if operation == "evidence.withdrawn":
+        withdrawn = [_withdrawal_audit_effect(item) for item in value]
+        _require(all(previous[0] < current[0] for previous, current in zip(withdrawn, withdrawn[1:])))
+        return list(withdrawn)
+    if operation in ("history.hold_set", "history.hold_released"):
+        _require(len(value) == 0)
+        return []
+    if operation in ("consolidation.applied", "consolidation.rejected"):
+        keep, remove = _audit_tuple(value, 2)
+        kept, removed = _audit_revision_change(keep), _audit_revision_change(remove)
+        _require(kept[0] != removed[0])
+        if operation == "consolidation.applied":
+            _require(kept[2] is not None and kept[2] != kept[1] and removed[2] is None)
+        else:
+            _require(kept[2] == kept[1] and removed[2] == removed[1])
+        return [kept, removed]
+    if operation == "memory.patched":
+        (item,) = _audit_tuple(value, 1)
+        patched = _audit_revision_change(item)
+        _require(patched[2] is not None and patched[2] != patched[1])
+        return [patched]
+    pairs = [_audit_revision_pair(item) for item in value]
+    if operation == "history.pruned":
+        _require(bool(pairs) and all(previous < current for previous, current in zip(pairs, pairs[1:])))
+    elif operation == "retention.applied":
+        _require(bool(pairs) and all(previous[0] < current[0] for previous, current in zip(pairs, pairs[1:])))
+    else:
+        _require(len(pairs) == 1 and (operation != "memory.created" or pairs[0][0] == pairs[0][1]))
+    return list(pairs)
+
+
+def _audit_event(value: Json, user_id: str, sequence: str) -> AuditEvent:
+    data = _object(value)
+    _require(data.keys() == _AUDIT_EVENT_KEYS)
+    header = _audit_event_header(data, user_id, sequence)
+    digest = data["approval_digest"]
+    if header.format_version == 1:
+        digest = _review_token(digest)
+    else:
+        _require(digest is None)
+    assert isinstance(digest, str) or digest is None
+    return AuditEvent(
+        header.workspace_id, header.user_id, header.sequence, header.format_version, header.operation, header.occurred_at,
+        header.principal_id, header.previous_hash, header.event_hash, digest, _audit_effects(header.operation, data["effects"]),
+    )
+
+
+def get_audit_event_range(user_id: str, start_sequence: str, end_sequence: str) -> RequestSpec[list[AuditEvent]]:
+    user_id = _text(user_id, 256, user=True)
+    start = _audit_sequence(start_sequence, genesis=True)
+    count = _audit_sequence(end_sequence) - start
+    _require(1 <= count <= _AUDIT_MAX_RANGE)
+
+    def decode(value: object) -> list[AuditEvent]:
+        _require(isinstance(value, list) and len(value) == count)
+        assert isinstance(value, list)
+        events = [_audit_event(event, user_id, str(sequence)) for sequence, event in enumerate(value, start + 1)]
+        _require(all(event.workspace_id == events[0].workspace_id for event in events))
+        return events
+
+    path = "/v1/audit/events?" + urlencode(
+        {"user_id": user_id, "start_sequence": start_sequence, "end_sequence": end_sequence},
+    )
     return RequestSpec("GET", path, 200, decode)
 
 

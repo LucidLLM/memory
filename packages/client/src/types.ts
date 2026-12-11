@@ -1,4 +1,4 @@
-import type { AuditEventHeader as WireAuditEventHeader, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
+import type { AuditEvent as WireAuditEvent, AuditEventHeader as WireAuditEventHeader, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
 export type { Json, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
@@ -27,6 +27,8 @@ export type AuditEventHeader = {
   operation: WireAuditEventHeader["operation"]; occurredAt: string; principalId: string;
   previousHash: string; eventHash: string;
 };
+export type AuditEvent = AuditEventHeader & { approvalDigest: string | null; effects: WireAuditEvent["effects"] };
+export type AuditEventRangeInput = UserScope & { startSequence: string; endSequence: string };
 export type MemoryId = UserScope & { id: string };
 export type GetMemoryInput = MemoryId & { asOf?: string };
 export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string; evidenceRefs?: string[] };
@@ -172,6 +174,10 @@ export type MemoryHistoryPruneClient = MemoryHistoryHoldClient & {
 export type MemoryEraseInput = UserScope & { id: string; ifRevision: string; idempotencyKey: string };
 export type MemoryEraseClient = MemoryHistoryPruneClient & {
   eraseMemory(input: MemoryEraseInput, options?: RequestOptions): Promise<void>;
+};
+
+export type MemoryAuditRangeClient = MemoryEraseClient & {
+  getAuditEventRange(input: AuditEventRangeInput, options?: RequestOptions): Promise<AuditEvent[]>;
 };
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";

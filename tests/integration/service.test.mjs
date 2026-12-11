@@ -90,11 +90,30 @@ async function proveAuditorScope({ database, workspace, cursorSecret }) {
     error(await read(audit, subject, "2"), 404, "not_found");
     error(await read(memory), 403, "forbidden");
     error(await byId(base, audit.key, subject, receipt.id), 403, "forbidden");
+    const range = (credential, selected = subject, end = "2") => request(base, "/v1/audit/events?" +
+      new URLSearchParams({ user_id: selected, start_sequence: "0", end_sequence: end }), { key: credential.key });
+    status(await postMemory(base, memory.key, subject, "audit-four", content), 201, "Receipt");
+    const terminal = status(await read(audit, subject, "2"), 200, "AuditEventHeader");
+    const reply = await range(audit);
+    const events = status(reply, 200, "AuditEventRange");
+    assert.equal(reply.raw.includes(content), false);
+    assert.deepEqual(verifyChain({
+      workspace_id: workspace, user_id: subject, sequence: terminal.sequence, event_hash: terminal.event_hash,
+    }, events), { anchored_through: "2", supplied_through: "2", pending_count: 0 });
+    assert.deepEqual((await sdk.getAuditEventRange({ userId: subject, startSequence: "0", endSequence: "2" }))
+      .map(({ eventHash }) => eventHash), [home.event_hash, terminal.event_hash]);
+    assert.equal(status(await range(remoteAudit, subject, "1"), 200, "AuditEventRange")[0].event_hash, remote.event_hash);
+    error(await range(remoteAudit), 404, "not_found");
+    error(await range(audit, otherSubject), 403, "forbidden");
+    error(await range(memory), 403, "forbidden");
     credentialRegistry.replace([memory, remoteMemory, audit, auditRotation, remoteAudit].map(entry));
     assert.deepEqual(status(await read(auditRotation), 200, "AuditEventHeader"), home);
+    assert.deepEqual(status(await range(auditRotation), 200, "AuditEventRange"), events);
     credentialRegistry.replace([memory, remoteMemory, auditRotation, remoteAudit].map(entry));
     error(await read(audit), 401, "unauthenticated");
+    error(await range(audit), 401, "unauthenticated");
     assert.deepEqual(status(await read(auditRotation), 200, "AuditEventHeader"), home);
+    assert.deepEqual(status(await range(auditRotation), 200, "AuditEventRange"), events);
   } finally {
     await closeServer(server);
   }

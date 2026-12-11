@@ -1,8 +1,8 @@
 import {
-  schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
+  isCompleteAuditEventRange, schemas, type AuditEventHeader as WireAuditEventHeader, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryEraseClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type AuditEventHeader, type Memory, type MemoryAuditRangeClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -56,8 +56,27 @@ function createIdempotencyKey(): string {
   }
 }
 
-export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryEraseClient, "getAuditEventHeader" | "setHistoryHold" | "pruneHistory" | "eraseMemory"> {
+function auditEventHeader(item: WireAuditEventHeader): AuditEventHeader {
+  return { workspaceId: item.workspace_id, userId: item.user_id, sequence: item.sequence,
+    formatVersion: item.format_version, operation: item.operation, occurredAt: item.occurred_at,
+    principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
+}
+
+export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryAuditRangeClient, "getAuditEventRange" | "getAuditEventHeader" | "setHistoryHold" | "pruneHistory" | "eraseMemory"> {
   return {
+    async getAuditEventRange(input, options) {
+      fields(input, ["userId", "startSequence", "endSequence"]);
+      const query = validate(schemas.AuditEventRangeQuery, {
+        user_id: input.userId, start_sequence: input.startSequence, end_sequence: input.endSequence,
+      });
+      return send("getAuditEventRange", { query, decode(value) {
+        const events = schemas.AuditEventRange.parse(value);
+        if (!isCompleteAuditEventRange(events, query)) throw new MemoryApiError("response");
+        return events.map((event) => ({
+          ...auditEventHeader(event), approvalDigest: event.approval_digest, effects: event.effects,
+        }));
+      } }, options);
+    },
     async getAuditEventHeader(input, options) {
       fields(input, ["userId", "sequence"]);
       const query = validate(schemas.UserQuery, { user_id: input.userId });
@@ -65,9 +84,7 @@ export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryEr
       return send("getAuditEventHeader", { query, sequence, decode(value) {
         const item = schemas.AuditEventHeader.parse(value);
         if (item.user_id !== query.user_id || item.sequence !== sequence) throw new MemoryApiError("response");
-        return { workspaceId: item.workspace_id, userId: item.user_id, sequence: item.sequence,
-          formatVersion: item.format_version, operation: item.operation, occurredAt: item.occurred_at,
-          principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
+        return auditEventHeader(item);
       } }, options);
     },
     async eraseMemory(input, options) {

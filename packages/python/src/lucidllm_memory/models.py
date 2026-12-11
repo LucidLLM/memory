@@ -32,6 +32,15 @@ class AuditEventHeader:
     event_hash: str
 
 
+type AuditEffect = tuple[str, str] | tuple[str, str, str | None] | tuple[str, str, str | None, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEvent(AuditEventHeader):
+    approval_digest: str | None
+    effects: list[AuditEffect]
+
+
 @dataclass(frozen=True, slots=True)
 class Receipt:
     id: str

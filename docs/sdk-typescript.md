@@ -23,6 +23,7 @@ Construction validates configuration without making a network call. The factory 
 | --- | --- | --- |
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
+| `getAuditEventRange(input, options?)` | Explicit `userId`, exclusive `startSequence` and inclusive `endSequence` as decimal strings and a subject-bound auditor bearer. | Ordered `AuditEvent[]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
 | `getAuditEventHeader(input, options?)` | Explicit `userId`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, occurrence time, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`, `sourceRef` and `evidenceRefs`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
@@ -46,6 +47,12 @@ Construction validates configuration without making a network call. The factory 
 REST paths, exact field names, defaults and status behavior are defined in [the API reference](api.md). Tests must demonstrate identical scope selection and visible results through both SDK and direct HTTP on a live local service.
 
 Runtime encoding and decoding uses an explicit mapping layer for SDK DTOs. Map `userId` to `user_id` and map other compound wire keys deliberately. A typed memory exposes `id`, `userId`, `text`, `metadata`, `createdAt`, and `updatedAt`. It includes the optional `sourceRef` when the service supplies it. Use the same value on a create replay. A create request with `sourceRef` needs E01 or later. Use `client.search({ userId, query, sourceRef })` on E04 or later for exact, case-sensitive filtering. On E09 or later, pass `createdFrom` as an exact UTC millisecond string such as `2026-04-01T12:00:00.001Z` to include memories created at or after that instant. It combines with `sourceRef`. Earlier services return a validation error for the new field. Calls that omit it keep the established request shape. On E11 or later, use `metadataEquals: { key: "Ticket.Label", value: "ready" }` in `search` for exact top-level JSON string filtering. The public `MetadataEquals` type is available from both client entry points. An empty string is an exact value. When present, `revision` is the current opaque edit token. Older responses may omit it. Keep arbitrary metadata keys untouched. Use RFC 3339 timestamp strings in the TypeScript model and leave localization to the application. Use TS types that express omission with optional properties and tighten compile-time checking around optional keys. Add request options only when the service specifies their effect.
+
+Create the direct Node client with the auditor bearer to inspect an authorized range. Use the [raw HTTP capture](operations.md#share-an-anchored-mutation-range-with-an-auditor) when preparing the offline evidence file.
+
+```ts
+const events = await auditorClient.getAuditEventRange({ userId: "example-user", startSequence: "0", endSequence: "3" });
+```
 
 ## Explain a search
 

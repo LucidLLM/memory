@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AsyncMemoryClient, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
+    AsyncMemoryClient, AuditEvent, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -52,6 +52,13 @@ def check_result(which, result, wire):
         expected = {key: value for key, value in wire.items() if key != "future"}
         expected["occurred_at"] = datetime.fromisoformat(wire["occurred_at"])
         assert asdict(result) == expected
+    if which == "get_audit_event_range":
+        assert len(result) == len(wire)
+        for event, received in zip(result, wire, strict=True):
+            assert isinstance(event, AuditEvent)
+            expected = {**received, "occurred_at": datetime.fromisoformat(received["occurred_at"]),
+                        "effects": [tuple(effect) for effect in received["effects"]]}
+            assert asdict(event) == expected
     if which == "refresh_profile":
         assert asdict(result) == {"attributes": [
             {"key": item["key"], "value": item["value"], "evidence": {
@@ -309,6 +316,66 @@ def test_audit_event_header_denies_invalid_sequences_mismatched_evidence_and_mis
         assert (denial.value.kind, denial.value.status, denial.value.code, denial.value.retryable) == (
             "http", 403, "forbidden", False,
         )
+
+
+def test_audit_event_range_rejects_bad_bounds_incomplete_cross_scope_or_malformed_events():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get_audit_event_range")
+    args, events = vector["args"], vector["response"]["body"]
+    calls = 0
+    payload = None
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        check_request(request, vector)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for field, invalid in (("start_sequence", "00"), ("start_sequence", 0), ("end_sequence", "0"),
+                               ("end_sequence", "1001"), ("end_sequence", "9223372036854775808")):
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_range(**{**args, field: invalid})
+            assert violation.value.kind == "validation"
+        assert calls == 0
+        for payload in (events[1:], [events[1], events[0], *events[2:]], {},
+                        [events[0], {**events[1], "user_id": "other"}, *events[2:]],
+                        [events[0], {**events[1], "workspace_id": "other"}, *events[2:]]):
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_range(**args)
+            assert (violation.value.kind, violation.value.request_id) == ("response", _ID)
+
+        first_id = events[1]["effects"][0][0]
+        second_id = events[6]["effects"][1][0]
+        for index, override in (
+            (0, {"effects": [[first_id, first_id, "private-text", 0, 0]]}),
+            (0, {"effects": [[first_id, first_id, None, 1, 1]]}),
+            (0, {"effects": [[first_id, first_id, None, True, 0]]}),
+            (0, {"effects": [[first_id, first_id, None, 2**31, 0]]}),
+            (0, {"effects": [[first_id, first_id, None, 1]]}),
+            (0, {"effects": [events[0]["effects"][0]] * 101}),
+            (0, {"effects": list(reversed(events[0]["effects"]))}),
+            (0, {"approval_digest": None}),
+            (1, {"effects": [[first_id, second_id]]}),
+            (1, {"approval_digest": "a" * 64}),
+            (1, {"extra": "private-text"}),
+            (2, {"effects": [[first_id, first_id, first_id]]}),
+            (2, {"effects": [[first_id, first_id, None]]}),
+            (6, {"effects": [[first_id, first_id, second_id], [first_id, second_id, None]]}),
+            (6, {"effects": [[first_id, first_id, None], [second_id, second_id, None]]}),
+            (6, {"effects": [[first_id, first_id, first_id], [second_id, second_id, None]]}),
+            (6, {"effects": [[first_id, first_id, second_id], [second_id, second_id, first_id]]}),
+            (7, {"effects": [[first_id, first_id, second_id], [second_id, second_id, second_id]]}),
+            (7, {"effects": [[first_id, first_id, first_id], [second_id, second_id, None]]}),
+            (8, {"effects": []}),
+            (8, {"effects": list(reversed(events[8]["effects"]))}),
+            (9, {"effects": [[first_id, first_id]]}),
+            (11, {"effects": []}),
+            (11, {"effects": list(reversed(events[11]["effects"]))}),
+        ):
+            payload = [*events[:index], {**events[index], **override}, *events[index + 1:]]
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_range(**args)
+            assert (violation.value.kind, violation.value.request_id) == ("response", _ID)
 
 
 def test_invalid_revision_history_contract():

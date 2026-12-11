@@ -8,7 +8,7 @@ import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
 import { databaseOperationAvailability, type ReadinessGate } from "./readiness.js";
 import { MemoryStore } from "./storage.js";
-import { readAuditEventHeader } from "./withdrawal-audit.js";
+import { readAuditEventHeader, readAuditEventRange } from "./withdrawal-audit.js";
 
 const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
@@ -256,6 +256,16 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         }
         const authority = requireAuthority(workspaceValue);
         switch (operation.id) {
+          case "getAuditEventRange": {
+            const { user_id } = parse(schemas.UserQuery, { user_id: query.user_id });
+            if (user_id !== authenticated?.user) throw forbidden();
+            const range = parse(schemas.AuditEventRangeQuery, query);
+            await requireReady();
+            const events = await readAuditEventRange(options.pool, { workspace: authority, user: user_id }, range);
+            if (!events) throw missing();
+            response.status(200).json(events);
+            return;
+          }
           case "getAuditEventHeader": {
             const { user_id } = parse(schemas.UserQuery, query);
             if (user_id !== authenticated?.user) throw forbidden();

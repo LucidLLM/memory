@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A subject-bound auditor can retrieve one complete mutation range in HTTP v1 and inspect it through the direct TypeScript and both Python clients. The content-free response works with the offline verifier and independently held checkpoints. [Audit event range](docs/api.md#read-a-bounded-audit-event-range)
+
 - Package one scoped mutation range and verify its exact sequence coverage offline against independently held checkpoints. [Anchored mutation bundles](docs/operations.md#share-an-anchored-mutation-range-with-an-auditor)
 - PostgreSQL schema revision 26 adds opt-in lexical search receipts. The service commits the scoped principal, request ID and ordered result revisions before returning success. [Lexical recall receipts](docs/operations.md#enable-lexical-recall-receipts) · [Consumer walkthrough](examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation)
 - PostgreSQL schema revision 25 adds reviewed record erasure for an admin. The revision-guarded request removes live and retained content, records a content-free audit event and supports exact replay after a lost response. [Reviewed erasure](docs/operations.md#erase-one-reviewed-record-from-active-storage)
