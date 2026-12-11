@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 import { formatFailure } from "./cli.js";
 import { evaluateFixture, extractFixture, fixtureProvenance, meetingSource as source } from "./extraction-fixture.js";
-import { extractWithOllama } from "./ollama-extraction.js";
+import { extractWithOllama, restoreOllamaFact } from "./ollama-extraction.js";
 
 const userPrefix = "reviewed-extraction-demo-";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -38,15 +38,16 @@ function newProposal(modelFact?: ModelFact) {
 
 type Proposal = ReturnType<typeof propose>;
 type CheckpointScope = { baseUrl: string; apiKey: string; sealKey: Buffer };
+type CheckpointVersion = 1 | 2;
 
-function proposalSeal(proposal: Proposal, { baseUrl, apiKey, sealKey }: CheckpointScope) {
+function proposalSeal(version: CheckpointVersion, proposal: Proposal, { baseUrl, apiKey, sealKey }: CheckpointScope) {
   return createHmac("sha256", sealKey)
-    .update(JSON.stringify(["lucidllm:reviewed-extraction:v1", baseUrl, apiKey, proposal]))
+    .update(JSON.stringify([`lucidllm:reviewed-extraction:v${version}`, baseUrl, apiKey, proposal]))
     .digest();
 }
 
-async function writeCheckpoint(path: string, proposal: Proposal, scope: CheckpointScope) {
-  const checkpoint = { version: 1, proposal, seal: proposalSeal(proposal, scope).toString("hex") };
+async function writeCheckpoint(path: string, version: CheckpointVersion, proposal: Proposal, scope: CheckpointScope) {
+  const checkpoint = { version, proposal, seal: proposalSeal(version, proposal, scope).toString("hex") };
   const staging = await mkdtemp(join(dirname(path), ".reviewed-extraction-"));
   const stagedFile = join(staging, "proposal.json");
   await writeFile(stagedFile, JSON.stringify(checkpoint) + "\n", { flag: "wx", mode: 0o600 })
@@ -65,14 +66,16 @@ async function readCheckpoint(path: string, scope: CheckpointScope): Promise<Pro
     const checkpoint = JSON.parse(bytes.toString("utf8", 0, bytesRead)) as {
       version: unknown; proposal: Proposal; seal: string;
     } | null;
-    assert.ok(checkpoint?.version === 1 && Object.keys(checkpoint).length === 3 && checkpoint.proposal &&
+    assert.ok((checkpoint?.version === 1 || checkpoint?.version === 2) &&
+      Object.keys(checkpoint).length === 3 && checkpoint.proposal &&
       typeof checkpoint.seal === "string" && hex.test(checkpoint.seal) && checkpoint.seal.length === 64);
-    const { proposal } = checkpoint;
-    assert.ok(timingSafeEqual(Buffer.from(checkpoint.seal, "hex"), proposalSeal(proposal, scope)));
-    const { proposal_id: proposalId } = proposal.metadata.extraction;
+    const { version, proposal } = checkpoint;
+    assert.ok(timingSafeEqual(Buffer.from(checkpoint.seal, "hex"), proposalSeal(version, proposal, scope)));
+    const { proposal_id: proposalId, ...provenance } = proposal.metadata.extraction;
     assert.ok(typeof proposal.userId === "string" && proposal.userId.startsWith(userPrefix) &&
       uuid.test(proposal.userId.slice(userPrefix.length)) && typeof proposalId === "string" && uuid.test(proposalId));
-    assert.deepEqual(proposal, propose(proposal.userId, proposalId));
+    const modelFact = version === 2 ? restoreOllamaFact(proposal.text, provenance) : undefined;
+    assert.deepEqual(proposal, propose(proposal.userId, proposalId, modelFact));
     return proposal;
   } finally {
     await handle.close();
@@ -102,7 +105,7 @@ export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessE
   const withdrawBeforeApproval = (args.length === 1 && command === "--withdraw-before-approval") ||
     withModelWithdrawal;
   const checkpointPath = args.length === 2 && path !== "--ollama" &&
-    (command === "--prepare" || command === "--resume") ? path : undefined;
+    (command === "--prepare" || command === "--prepare-ollama" || command === "--resume") ? path : undefined;
   if (args.length > 0 && !withdrawBeforeApproval && !checkpointPath && !ollama) throw new Error("Invalid example argument.");
   const baseUrl = env.MEMORY_BASE_URL;
   const apiKey = env.MEMORY_API_KEY;
@@ -113,9 +116,11 @@ export async function runReviewedExtraction(args: string[], env: NodeJS.ProcessE
     const key = env.MEMORY_EXTRACTION_SCOPE_KEY;
     if (!key || key.length !== 64 || !hex.test(key)) throw new Error("Set MEMORY_EXTRACTION_SCOPE_KEY to 64 lowercase hex characters.");
     const scope = { baseUrl, apiKey, sealKey: Buffer.from(key, "hex") };
-    if (command === "--prepare") {
-      const proposal = newProposal();
-      await writeCheckpoint(checkpointPath, proposal, scope);
+    if (command !== "--resume") {
+      const modelFact = command === "--prepare-ollama" ? await extractWithOllama(env) : undefined;
+      if (modelFact === null) return { event: "no_proposal" };
+      const proposal = newProposal(modelFact);
+      await writeCheckpoint(checkpointPath, modelFact ? 2 : 1, proposal, scope);
       return { event: "prepared", proposal_id: proposal.metadata.extraction.proposal_id };
     }
     proposal = await readCheckpoint(checkpointPath, scope);

@@ -322,8 +322,10 @@ test("Ollama configuration and mode validation prevents unintended provider call
     ["MEMORY_OLLAMA_MODEL", ""],
     ["MEMORY_OLLAMA_MODEL", "untagged"],
     ["MEMORY_OLLAMA_MODEL", `${"x".repeat(129)}:tag`],
+    ["MEMORY_OLLAMA_MODEL_DIGEST", undefined],
     ["MEMORY_OLLAMA_MODEL_DIGEST", ""],
     ["MEMORY_OLLAMA_MODEL_DIGEST", "bad-digest"],
+    ["MEMORY_OLLAMA_MODEL_DIGEST", "z".repeat(64)],
   ]) {
     await assert.rejects(invoke(["--ollama"], { ...env, [key]: value }), new RegExp("Set " + key + " "));
   }
@@ -383,7 +385,11 @@ async function checkpointFixture(t) {
 test("a fresh process reviews and replays the immutable proposal after an ambiguous response", async (t) => {
   const { env, path, directory, prepared, calls, responses } = await checkpointFixture(t);
   const checkpoint = await readFile(path, "utf8");
-  const { proposal } = JSON.parse(checkpoint);
+  const { version, proposal, seal } = JSON.parse(checkpoint);
+  assert.equal(version, 1);
+  assert.equal(seal, createHmac("sha256", Buffer.from(sealKey, "hex"))
+    .update(JSON.stringify(["lucidllm:reviewed-extraction:v1", env.MEMORY_BASE_URL, apiKey, proposal]))
+    .digest("hex"));
   const { userId, text, metadata, evidenceRefs, source } = proposal;
   const { proposal_id } = metadata.extraction;
   assert.deepEqual(prepared, { event: "prepared", proposal_id });
@@ -433,6 +439,7 @@ test("invalid or differently scoped checkpoints fail before preview and HTTP", a
   const original = JSON.parse(checkpoint);
   const invalid = [
     JSON.stringify({ ...original, version: 2 }),
+    JSON.stringify({ ...original, version: 3 }),
     JSON.stringify({ ...original, seal: "x".repeat(64) }),
     JSON.stringify({ ...original, seal: "a".repeat(62) }),
     JSON.stringify({ ...original, unexpected: true }),
@@ -505,4 +512,113 @@ test("resume reports a withdrawn source and preserves unrelated errors", async (
   await assert.rejects(run(["--resume", path], env), { status: 409, code: "idempotency_conflict" });
   assert.deepEqual(calls, Array(4).fill(calls[0]));
   assert.deepEqual(responses, []);
+});
+
+test("Ollama preparation only checkpoints a supported proposal and resumes without provider configuration", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  const directory = await mkdtemp(join(tmpdir(), "reviewed-extraction-provider-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "proposal.json");
+  const resumeEnv = { ...service.env, MEMORY_EXTRACTION_SCOPE_KEY: sealKey };
+  const prepareEnv = { ...env, MEMORY_EXTRACTION_SCOPE_KEY: sealKey };
+  const prepare = ["--prepare-ollama", path];
+  const resume = ["--resume", path];
+
+  provider.responses.push([200, tags], [200, generation(null)], [200, tags]);
+  assert.deepEqual(await invoke(prepare, prepareEnv), { status: { event: "no_proposal" }, output: "" });
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  provider.responses.push([200, tags], [200, generation("Unsupported fact.")]);
+  assert.deepEqual(await runCli(prepare, prepareEnv), { exit: 1, out: "", err: '{"error":"Example failed."}\n' });
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+
+  provider.responses.push([200, tags], [200, generation()], [200, tags]);
+  const prepared = await runCli(prepare, prepareEnv);
+  const original = await readFile(path, "utf8");
+  const { version, proposal } = JSON.parse(original);
+  const { userId, source, text, metadata, evidenceRefs } = proposal;
+  const { proposal_id } = metadata.extraction;
+  assert.equal(version, 2);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal(original.includes(apiKey) || original.includes(sealKey), false);
+  assert.equal(text, modelText);
+  assert.deepEqual(evidenceRefs, [source.id]);
+  const providerPrompt = provider.calls.find(({ url }) => url === "/api/generate").body.system;
+  assert.deepEqual(metadata.extraction, {
+    proposal_id, model, model_version: modelDigest, prompt_version: "1",
+    prompt_sha256: createHash("sha256").update(providerPrompt, "utf8").digest("hex"),
+  });
+  assert.deepEqual(prepared, { exit: 0, out: JSON.stringify({ event: "prepared", proposal_id }) + "\n", err: "" });
+  provider.responses.push([200, tags], [200, generation()], [200, tags]);
+  assert.equal((await runCli(prepare, prepareEnv)).exit, 1);
+  assert.equal(await readFile(path, "utf8"), original);
+  assert.deepEqual(service.calls, []);
+
+  const providerCalls = provider.calls.length;
+  const preview = { event: "proposal", user_id: userId, source, text, metadata, evidenceRefs };
+  const cancelled = successful(await runCli(resume, resumeEnv, ""));
+  assert.deepEqual(cancelled.preview, preview);
+  assert.deepEqual(cancelled.status, { event: "cancelled", proposal_id });
+  assert.deepEqual(service.calls, []);
+
+  const receipt = [201, { id, created_at: date }];
+  service.responses.push(["disconnect"], receipt, receipt, receipt);
+  const ambiguous = await runCli(resume, resumeEnv);
+  assert.equal(ambiguous.exit, 1);
+  assert.deepEqual(JSON.parse(ambiguous.err), { error: "network" });
+  const savedStatus = { event: "saved", proposal_id, memory_id: id, created_at: date };
+  for (const _ of [1, 2]) {
+    const saved = successful(await runCli(resume, resumeEnv));
+    assert.deepEqual(saved.preview, preview);
+    assert.deepEqual(saved.status, savedStatus);
+  }
+  assert.deepEqual(await run(resume, resumeEnv), { ...cancelled, status: savedStatus });
+  assert.deepEqual(service.calls, Array(4).fill({
+    method: "POST", url: memory, key: proposal_id, authorization: `Bearer ${apiKey}`,
+    body: { user_id: userId, text, metadata, evidence_refs: evidenceRefs },
+  }));
+  assert.equal(provider.calls.length, providerCalls);
+  assert.equal(await readFile(path, "utf8"), original);
+});
+
+test("Ollama resume rejects altered checkpoints and unsupported sealed provenance before preview", async (t) => {
+  const { provider, service, env } = await ollamaFixture(t);
+  const directory = await mkdtemp(join(tmpdir(), "reviewed-extraction-provider-seal-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "proposal.json");
+  const credentials = { ...service.env, MEMORY_EXTRACTION_SCOPE_KEY: sealKey };
+  provider.responses.push([200, tags], [200, generation()], [200, tags]);
+  await invoke(["--prepare-ollama", path], { ...env, ...credentials });
+  const original = JSON.parse(await readFile(path, "utf8"));
+  const { proposal } = original;
+  const resume = ["--resume", path];
+  const expected = { exit: 1, out: "", err: '{"error":"Example failed."}\n' };
+  assert.deepEqual(await runCli(resume, { ...credentials, MEMORY_API_KEY: "another-workspace" }), expected);
+
+  await writeFile(path, JSON.stringify({ ...original, version: 1 }));
+  assert.deepEqual(await runCli(resume, credentials), expected);
+  const { extraction } = proposal.metadata;
+  const unsupported = [
+    { ...proposal, text: "A different fact." },
+    { ...proposal, evidenceRefs: ["Different.Note"] },
+    ...[
+      { model: "untagged" }, { model_version: "unverified" }, { prompt_version: "2" },
+      { prompt_sha256: "a".repeat(64) }, { unexpected: true },
+    ].map((change) => ({ ...proposal, metadata: { extraction: { ...extraction, ...change } } })),
+  ];
+  for (const edited of unsupported) {
+    const seal = createHmac("sha256", Buffer.from(sealKey, "hex"))
+      .update(JSON.stringify(["lucidllm:reviewed-extraction:v2", env.MEMORY_BASE_URL, apiKey, edited]))
+      .digest("hex");
+    await writeFile(path, JSON.stringify({ version: 2, proposal: edited, seal }));
+    await assert.rejects(invoke(resume, credentials), { code: "ERR_ASSERTION" });
+    assert.deepEqual(await runCli(resume, credentials), expected);
+  }
+  assert.equal(provider.calls.length, 3);
+  assert.deepEqual(service.calls, []);
+
+  await writeFile(path, JSON.stringify(original));
+  service.responses.push([409, { error: { code: "evidence_revoked", message: "Withdrawn", request_id: requestId } }]);
+  assert.deepEqual(successful(await runCli(resume, credentials)).status,
+    { event: "blocked", proposal_id: extraction.proposal_id, reason: "evidence_revoked" });
+  assert.equal(service.calls.length, 1);
 });

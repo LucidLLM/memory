@@ -164,7 +164,7 @@ node examples/plain/dist/reviewed-extraction.js --ollama
 
 For a different Ollama port, set `MEMORY_OLLAMA_BASE_URL` to the HTTP origin on `127.0.0.1` and use that port when listing models. The CLI sends its fixed synthetic meeting note and extraction instructions to Ollama. It uses a 30-second deadline for the provider calls and accepts a bounded JSON response. The pilot accepts only the note's full verbatim decision or an abstention. The host supplies the evidence ID, and the preview shows the exact text, tag, manifest digest, and prompt version and digest. The manifest checks detect a visible tag change during the call.
 
-Type `APPROVE` to submit the preview to Memory or press Enter to cancel. A model abstention prints `no_proposal`. A provider failure, invalid output, or changed digest exits with a safe error before issuing a Memory request. Add `--withdraw-before-approval` and use the disposable admin credential to verify that the save is blocked after source withdrawal. Ollama proposals use this interactive path. The separate `--prepare`, `--resume`, and `--evaluate` modes use the fixture extractor. Stop the disposable Ollama and Memory instances after testing.
+Type `APPROVE` to submit the preview to Memory or press Enter to cancel. A model abstention prints `no_proposal`. A provider failure, invalid output, or changed digest exits with a safe error before issuing a Memory request. Add `--withdraw-before-approval` and use the disposable admin credential to verify that the save is blocked after source withdrawal. To prepare the Ollama proposal for a later review, follow the next section. Stop the disposable Ollama and Memory instances after testing.
 
 ### Resume a saved proposal in a new process
 
@@ -178,9 +178,18 @@ node examples/plain/dist/reviewed-extraction.js --resume "$checkpoint_dir/propos
 
 Prepare writes a new owner-only file without overwriting a prior proposal or contacting the service. Use a private directory you control on a local filesystem. The file contains the synthetic source, proposed fact and provenance as readable JSON. Its integrity seal binds those fields and the proposal identity to the configured URL and bearer. The service credentials and seal key stay in the environment. This binding checks the exact configuration supplied by the host. Keep the same service, database and workspace mapping, since the example cannot detect a replacement behind the same configuration.
 
+The command above prepares a fixture proposal. To prepare an Ollama proposal, set the Ollama variables from the preceding walkthrough and use a fresh checkpoint path.
+
+```sh
+node examples/plain/dist/reviewed-extraction.js --prepare-ollama "$checkpoint_dir/ollama-proposal.json"
+node examples/plain/dist/reviewed-extraction.js --resume "$checkpoint_dir/ollama-proposal.json"
+```
+
+Ollama preparation prints `prepared` with the proposal ID, or `no_proposal` if the model abstains. An abstention or failed inference leaves no new checkpoint. Once prepared, the Ollama process may be stopped and its variables unset. Resume uses the saved fact, model manifest digest and prompt version and digest. It requires the same Memory configuration and seal key as preparation.
+
 Resume validates the file before displaying the saved proposal and asking for `APPROVE`. Press Enter or close stdin to leave it for another review without issuing a service request. Approval sends the saved payload and its original idempotency key. If the response is lost, run the same resume command and approve the displayed proposal again. The service returns the original receipt after a committed save, even if the memory has since been withdrawn or deleted. A `saved` result identifies the original create and its timestamp. If the evidence was withdrawn before a first save, resume prints `blocked` with `evidence_revoked`. Unrelated service errors keep their normal error code and request ID.
 
-The credential binding intentionally rejects changes to the URL, bearer or seal key. The file is a synthetic proposal for process restarts, with approval requested each time. When finished, delete the checkpoint file and its temporary directory and dispose of the fixture service state.
+The credential binding intentionally rejects changes to the URL, bearer or seal key. The file holds its pending synthetic source and fact in plaintext until you delete it, including after approval or withdrawal. When finished, delete the checkpoint files and their temporary directory and dispose of the fixture service state.
 
 ### Evaluate the fixture extractor offline
 

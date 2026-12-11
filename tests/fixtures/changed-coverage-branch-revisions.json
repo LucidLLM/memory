@@ -492,6 +492,161 @@
           ]
         }
       ]
+    },
+    "00a39f6033485f147081fa7e7ea0dca641c76ff63b1e79f6f78194c3dab173d8": {
+      "reviews": [
+        {
+          "owners": [
+            60,
+            69,
+            77,
+            107,
+            108,
+            115,
+            119,
+            120,
+            121,
+            123
+          ],
+          "anchors": {
+            "62": 2,
+            "64": 1,
+            "69": 3,
+            "70": 2,
+            "71": 2,
+            "75": 2,
+            "76": 2,
+            "77": 2,
+            "80": 1,
+            "107": 2,
+            "108": 4,
+            "115": 1,
+            "117": 4,
+            "119": 1,
+            "120": 2,
+            "121": 2,
+            "123": 3,
+            "125": 1,
+            "126": 1,
+            "127": 2,
+            "128": 1,
+            "129": 2,
+            "131": 1,
+            "133": 1
+          },
+          "checks": [
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "a fresh process reviews and replays the immutable proposal after an ambiguous response",
+            "invalid or differently scoped checkpoints fail before preview and HTTP",
+            "resume reports a withdrawn source and preserves unrelated errors",
+            "Ollama preparation only checkpoints a supported proposal and resumes without provider configuration",
+            "Ollama resume rejects altered checkpoints and unsupported sealed provenance before preview"
+          ]
+        },
+        {
+          "owners": [
+            22,
+            30,
+            60,
+            62,
+            69,
+            75,
+            77,
+            87,
+            88,
+            101,
+            102,
+            104,
+            105,
+            107,
+            108,
+            109,
+            112,
+            115,
+            117,
+            119,
+            120,
+            121,
+            123,
+            127,
+            129,
+            138,
+            144,
+            145,
+            148,
+            149,
+            155,
+            177
+          ],
+          "anchors": {
+            "22": 1,
+            "30": 2,
+            "62": 2,
+            "64": 1,
+            "69": 3,
+            "70": 2,
+            "71": 2,
+            "75": 2,
+            "76": 2,
+            "77": 2,
+            "80": 1,
+            "89": 1,
+            "90": 1,
+            "101": 3,
+            "102": 2,
+            "104": 2,
+            "105": 2,
+            "107": 2,
+            "108": 4,
+            "109": 5,
+            "112": 3,
+            "115": 1,
+            "117": 4,
+            "119": 1,
+            "120": 2,
+            "121": 2,
+            "123": 3,
+            "125": 1,
+            "126": 1,
+            "127": 2,
+            "128": 1,
+            "129": 2,
+            "131": 1,
+            "133": 1,
+            "138": 1,
+            "140": 1,
+            "144": 1,
+            "146": 1,
+            "149": 1,
+            "154": 1,
+            "155": 1,
+            "161": 1,
+            "166": 1,
+            "178": 1,
+            "180": 1
+          },
+          "checks": [
+            "offline evaluation reports exact labeled results without contacting a configured service",
+            "offline evaluation rejects trailing arguments before accessing the service",
+            "extraction cancels on nonexact approval or EOF without calling the service",
+            "approved extraction saves the exact reviewed input and replays its receipt",
+            "stale extraction confirms an empty withdrawal before attempting the reviewed save",
+            "stale extraction rejects a conflicting write with a different error code",
+            "extraction reports configuration and service failures without leaking upstream details",
+            "compiled extraction command prints its cancellation result on EOF",
+            "opt-in Ollama saves the exact approved evidence and provenance using the public SDK",
+            "local model extraction can abstain or await approval without contacting Memory",
+            "withdrawal blocks the exact reviewed Ollama proposal",
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "invalid or drifting Ollama replies fail without service calls or upstream details",
+            "a fresh process reviews and replays the immutable proposal after an ambiguous response",
+            "invalid or differently scoped checkpoints fail before preview and HTTP",
+            "resume reports a withdrawn source and preserves unrelated errors",
+            "Ollama preparation only checkpoints a supported proposal and resumes without provider configuration",
+            "Ollama resume rejects altered checkpoints and unsupported sealed provenance before preview"
+          ]
+        }
+      ]
     }
   },
   "examples/plain/src/withdraw-evidence.ts": {
@@ -6865,6 +7020,93 @@
             "withdrawal blocks the exact reviewed Ollama proposal",
             "Ollama configuration and mode validation prevents unintended provider calls",
             "invalid or drifting Ollama replies fail without service calls or upstream details"
+          ]
+        }
+      ]
+    },
+    "d0f94ceed72cdd12fed2ce03c02367655e6d025aa0f73dd05be8724e1fd102eb": {
+      "reviews": [
+        {
+          "owners": [
+            17,
+            21,
+            30,
+            32,
+            74,
+            78
+          ],
+          "anchors": {
+            "17": 2,
+            "21": 2,
+            "30": 1,
+            "32": 1,
+            "74": 1,
+            "76": 1,
+            "78": 1,
+            "80": 1
+          },
+          "checks": [
+            "opt-in Ollama saves the exact approved evidence and provenance using the public SDK",
+            "local model extraction can abstain or await approval without contacting Memory",
+            "withdrawal blocks the exact reviewed Ollama proposal",
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "invalid or drifting Ollama replies fail without service calls or upstream details",
+            "Ollama preparation only checkpoints a supported proposal and resumes without provider configuration",
+            "Ollama resume rejects altered checkpoints and unsupported sealed provenance before preview"
+          ]
+        },
+        {
+          "owners": [
+            17,
+            21,
+            30,
+            32,
+            42,
+            47,
+            54,
+            64,
+            65,
+            67,
+            71,
+            72,
+            74,
+            78,
+            100,
+            103,
+            106,
+            109
+          ],
+          "anchors": {
+            "17": 2,
+            "21": 2,
+            "30": 1,
+            "32": 1,
+            "42": 2,
+            "47": 1,
+            "50": 1,
+            "58": 1,
+            "64": 1,
+            "65": 2,
+            "67": 1,
+            "71": 1,
+            "72": 2,
+            "74": 1,
+            "76": 1,
+            "78": 1,
+            "80": 1,
+            "100": 4,
+            "103": 2,
+            "106": 2,
+            "109": 2
+          },
+          "checks": [
+            "opt-in Ollama saves the exact approved evidence and provenance using the public SDK",
+            "local model extraction can abstain or await approval without contacting Memory",
+            "withdrawal blocks the exact reviewed Ollama proposal",
+            "Ollama configuration and mode validation prevents unintended provider calls",
+            "invalid or drifting Ollama replies fail without service calls or upstream details",
+            "Ollama preparation only checkpoints a supported proposal and resumes without provider configuration",
+            "Ollama resume rejects altered checkpoints and unsupported sealed provenance before preview"
           ]
         }
       ]
