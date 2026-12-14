@@ -17,6 +17,8 @@ Use coordinated npm versions and exact internal dependencies for the five packag
 
 ## Candidate flow
 
+After changing `package-lock.json`, `packages/python/uv.lock`, or `packages/python/pyproject.toml`, run `npm run generate:notices` and `npm run check:notices` from the repository root. Review the generated notice changes before selecting the clean candidate revision for builds and E12. The notice inventory records the input checksums, so version-only updates require this step too.
+
 1. Select a clean source revision. Record the commit, Node, npm, Python and PostgreSQL versions, supported install paths and compatibility changes. Complete [changelog](../CHANGELOG.md) entries for observable changes, migration and any operator actions.
 2. Run the [development checks](development.md) on the same revision. The source workflow verifies locked install, SDK builds, contract snapshots, documentation, notice drift, examples, demo unit tests and candidate packaging. Separate CI jobs run the real browser and disposable PostgreSQL integration and startup gates. Require every applicable job to pass.
 3. Generate all package artifacts into an unpublished staging location. Once packaging and verification succeed, assemble the complete versioned artifact set with its manifest and checksums. If the version directory already exists, preserve identical bytes or prepare a new candidate version for changed bytes. Keep previous releases available and record any rollback constraints.
@@ -86,7 +88,7 @@ cp "$scratch/pnpm-lock.yaml" ops/pnpm-lock.yaml
 } > ops/pnpm-lock.sha256
 ```
 
-The lock check compares each workspace dependency's requested specifier and resolved local link with the npm lockfile. If a specifier differs, regenerate the projection from the updated manifests and npm lockfile. Review the lock changes and refresh the [dependency notices](development.md#generated-reference-and-fixture-checks) for any changed dependency. Run the clean Compose build and E12 before approving the new release inputs.
+The lock check compares each workspace dependency's requested specifier and resolved local link with the npm lockfile. If a specifier differs, regenerate the projection from the updated manifests and npm lockfile. Review the lock changes and refresh the dependency notices as described in the [candidate flow](#candidate-flow). Run the clean Compose build and E12 before approving the new release inputs.
 
 ## Earlier dev16 candidate
 
