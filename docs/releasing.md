@@ -114,6 +114,8 @@ In a fresh consumer directory outside the source checkout, install the required 
 
 ## Python artifacts
 
+The workspace metadata test and isolated consumer checks use the version declared in [the Python project manifest](../packages/python/pyproject.toml). Refresh `packages/python/uv.lock` when that version changes.
+
 The release verifier builds an sdist and a wheel using the locked uv backend. It checks both file inventories for modules, the type marker and the approved license, project [NOTICE](../NOTICE), and dependency notices. The sdist carries `NOTICE` at its root. The wheel lists it as a `License-File` and includes it under `.dist-info/licenses/`. Use a fresh Python 3.12 virtual environment outside the checkout for wheel installation and import. Build and install the sdist in a separate fresh environment. Run the installed package's quickstart against the same credential-free local fixture service as the npm candidate. Ensure that the imports resolve to the installed distributions. The sdist source must include the inputs needed to build a wheel without downloading repository source or relying on an editable install. [Python packaging flow](https://packaging.python.org/en/latest/flow/) and [uv build constraints](https://docs.astral.sh/uv/concepts/projects/build/).
 
 ## Local dependency evidence
