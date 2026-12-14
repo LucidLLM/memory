@@ -1,6 +1,10 @@
 # Security policy
 
-The latest stable release, [LucidLLM Memory 1.1.1](https://github.com/LucidLLM/memory/releases/tag/v1.1.1), supports the [verified self-hosted profile](docs/commercial-readiness.md#supported-operator-profile). Use the affected commit and package version when reporting an issue. The project has yet to publish a branch maintenance policy or response times.
+See the [supported self-hosted profile](docs/commercial-readiness.md#supported-operator-profile) and the [published releases](https://github.com/LucidLLM/memory/releases).
+
+## Release maintenance
+
+When 1.2.0 ships, the 1.1.x release line stops receiving fixes. The 1.2.x release line receives security fixes and critical bug fixes until the next stable minor or major release.
 
 ## Report privately
 

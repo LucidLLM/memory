@@ -1,6 +1,6 @@
 # Getting started with a self-hosted installation
 
-Use this runbook to start the HTTP service and install the SDKs. For a stable installation, check out [v1.1.1](https://github.com/LucidLLM/memory/tree/v1.1.1). Choose the [v1.1.1 Docker Compose install](https://github.com/LucidLLM/memory/blob/v1.1.1/docs/operations.md#local-compose-install) for a local stack with its own PostgreSQL volume. The [browser demo](demo.md) runs through its own application host.
+Use this runbook to start the HTTP service and install the 1.2.0 SDKs. For a stable installation, choose a version from the [published releases](https://github.com/LucidLLM/memory/releases), check out its tag, and follow the instructions in that checkout. The [Docker Compose install](operations.md#local-compose-install) uses a local stack with its own PostgreSQL volume. The [browser demo](demo.md) runs through its own application host.
 
 ## Prerequisites
 
@@ -53,10 +53,10 @@ Use the release downloads below or build the seven SDK archives with `bash scrip
 
 ## Install candidate packages
 
-Download all seven SDK archives and `SHA256SUMS` from the [v1.1.1 GitHub release](https://github.com/LucidLLM/memory/releases/tag/v1.1.1). Save them in one directory, set `MEMORY_ARTIFACT_DIR` to its absolute path, and verify the files. Stop if a checksum fails. The release also includes a [separate SDK SBOM bundle](https://github.com/LucidLLM/memory/releases/download/v1.1.1/v1.1.1-SDK-SBOMs.tar) with its own checksum manifest.
+From the [GitHub releases page](https://github.com/LucidLLM/memory/releases), download all seven SDK archives and `SHA256SUMS` for the version you selected. Save them in one directory, set `MEMORY_ARTIFACT_DIR` to its absolute path, and verify the files. Stop if a checksum fails. See the separate SDK SBOM bundle for dependency inventories. The examples below use 1.2.0 filenames.
 
 ```sh
-export MEMORY_ARTIFACT_DIR=/absolute/path/to/v1.1.1-downloads
+export MEMORY_ARTIFACT_DIR=/absolute/path/to/v1.2.0-downloads
 (cd "$MEMORY_ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)
 ```
 
@@ -64,18 +64,18 @@ In a clean consumer directory outside the source checkout, install the TypeScrip
 
 ```sh
 npm install --ignore-scripts \
-  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-1.1.1.tgz" \
-  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-1.1.1.tgz"
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-contracts-1.2.0.tgz" \
+  "$MEMORY_ARTIFACT_DIR/lucidllm-memory-1.2.0.tgz"
 ```
 
 For Python, install the wheel in a clean consumer directory using Python 3.12. pip needs registry access for third-party dependencies.
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-1.1.1-py3-none-any.whl"
+.venv/bin/python -m pip install "$MEMORY_ARTIFACT_DIR/lucidllm_memory-1.2.0-py3-none-any.whl"
 ```
 
-To install the Python source distribution, use `lucidllm_memory-1.1.1.tar.gz` in a separate Python environment. The [TypeScript](sdk-typescript.md) and [Python](sdk-python.md) SDK guides show how to configure your local service URL and perform a scoped write and read.
+To install the Python source distribution, use `lucidllm_memory-1.2.0.tar.gz` in a separate Python environment. The [TypeScript](sdk-typescript.md) and [Python](sdk-python.md) SDK guides show how to configure your local service URL and perform a scoped write and read.
 
 For locally staged archives, use the version in their filenames. Run the local checksum check from the source checkout before installing.
 

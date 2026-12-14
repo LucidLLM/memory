@@ -43,7 +43,9 @@ for (const project of projects) {
     const projectedLinks = Object.keys(importer[field] ?? {}).filter((name) => links.has(name));
     assert.deepEqual(projectedLinks.sort(), canonicalLinks.sort(), project + "/" + field);
     for (const name of canonicalLinks) {
-      const selector = importer[field][name].version;
+      const { specifier, version: selector } = importer[field][name];
+      assert.equal(specifier, canonical[project][field][name],
+        `Workspace specifier mismatch for ${project || "."}/${field}/${name}`);
       assert.match(selector, /^link:/, name);
       const target = resolve(root, project, selector.slice(5));
       assert.equal(target, resolve(root, links.get(name)), name);

@@ -4,20 +4,18 @@ This example uses the TypeScript SDK to show what happens when a source no longe
 
 ## Run the example
 
-Use Node.js 24, npm, and a disposable LucidLLM Memory 1.1.1 service backed by PostgreSQL 16 on schema 11. Follow the [self-hosted setup](getting-started.md) or the [v1.1.1 Compose instructions](https://github.com/LucidLLM/memory/blob/v1.1.1/docs/operations.md#local-compose-install). The example runs in a trusted terminal and uses keyword search.
+Use Node.js 24, npm, and a disposable LucidLLM Memory 1.2.0 service backed by PostgreSQL 16 on schema 26. Follow the [self-hosted setup](getting-started.md) or the [Compose instructions](operations.md#local-compose-install). The example runs in a trusted terminal and uses keyword search.
 
-Check out the same release in the terminal where you will run the example. Set `MEMORY_BASE_URL` to the service address and supply its bearer as `MEMORY_API_KEY` through your terminal environment. Keep the bearer out of source files and browser code.
+Run the example from the same source checkout used to set up the service. Set `MEMORY_BASE_URL` to the service address and supply its bearer as `MEMORY_API_KEY` through your terminal environment. Keep the bearer out of source files and browser code.
 
 ```sh
-git clone --branch v1.1.1 https://github.com/LucidLLM/memory.git
-cd memory
 npm ci --include=dev --ignore-scripts --no-audit --no-fund
 npm run build:examples
 export MEMORY_BASE_URL=http://127.0.0.1:8787
 node examples/plain/dist/withdraw-evidence.js
 ```
 
-Adjust the example address if your service uses a different loopback port. See the [runnable TypeScript source](https://github.com/LucidLLM/memory/blob/v1.1.1/examples/plain/src/withdraw-evidence.ts).
+Adjust the example address if your service uses a different loopback port. See the [runnable TypeScript source](../examples/plain/src/withdraw-evidence.ts).
 
 ## Review the proposed changes
 
@@ -59,4 +57,4 @@ Verified independently supported fact is still recalled with its remaining evide
 
 The example cleans up its synthetic records after either approval or cancellation. An approved withdrawal also leaves a durable marker scoped to the synthetic user, so run it on a disposable service. See the [TypeScript SDK reference](sdk-typescript.md) and the [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) for the full request and response behavior.
 
-For a development service on schema 13 or later, use the [independently held checkpoint procedure](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) to verify an audit event against the original receipt.
+Use the [independently held checkpoint procedure](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) to verify an audit event against the original receipt.

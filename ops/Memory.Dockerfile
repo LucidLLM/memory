@@ -1,8 +1,13 @@
 # The release builder uses the Linux amd64 Node and native pnpm distributions.
 FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime-base
 # Drop build-time package logs and the auxiliary loader cache in the install layer.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends --no-remove \
+        libc6=2.36-9+deb12u15 libc-bin=2.36-9+deb12u15 \
+        bsdutils=1:2.38.1-5+deb12u4 libblkid1=2.38.1-5+deb12u4 \
+        libmount1=2.38.1-5+deb12u4 libsmartcols1=2.38.1-5+deb12u4 \
+        libuuid1=2.38.1-5+deb12u4 mount=2.38.1-5+deb12u4 \
+        util-linux=2.38.1-5+deb12u4 util-linux-extra=2.38.1-5+deb12u4 \
         libatomic1=12.2.0-14+deb12u1 libstdc++6=12.2.0-14+deb12u1 \
         libpam-modules=1.5.2-6+deb12u3 libpam-modules-bin=1.5.2-6+deb12u3 \
         libpam-runtime=1.5.2-6+deb12u3 libpam0g=1.5.2-6+deb12u3 \
@@ -10,7 +15,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 node \
     && useradd --uid 1000 --gid node --create-home --shell /bin/bash node \
-    && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log /var/cache/ldconfig/aux-cache
+    && rm -f /var/log/apt/history.log /var/log/apt/term.log /var/log/dpkg.log \
+        /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
 FROM runtime-base AS distributions
 ARG TARGETOS

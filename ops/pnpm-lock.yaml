@@ -48,10 +48,10 @@ importers:
   demo/frontend:
     dependencies:
       '@lucidllm/memory':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/client
       '@lucidllm/memory-react':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/react
       react:
         specifier: 18.3.1
@@ -70,10 +70,10 @@ importers:
   demo/server:
     dependencies:
       '@lucidllm/memory':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/client
       '@lucidllm/memory-contracts':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/contracts
       express:
         specifier: 4.22.3
@@ -86,16 +86,16 @@ importers:
   examples/plain:
     dependencies:
       '@lucidllm/memory':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/client
 
   examples/react:
     dependencies:
       '@lucidllm/memory':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/client
       '@lucidllm/memory-react':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/react
       react:
         specifier: 18.3.1
@@ -114,7 +114,7 @@ importers:
   packages/client:
     dependencies:
       '@lucidllm/memory-contracts':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../contracts
 
   packages/contracts:
@@ -126,13 +126,13 @@ importers:
   packages/core:
     dependencies:
       '@lucidllm/memory-contracts':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../contracts
 
   packages/react:
     dependencies:
       '@lucidllm/memory':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../client
       '@types/react':
         specifier: 18.3.28
@@ -144,10 +144,10 @@ importers:
   packages/server:
     dependencies:
       '@lucidllm/memory-contracts':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../contracts
       '@lucidllm/memory-core':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../core
       '@types/express':
         specifier: 4.17.25
@@ -168,7 +168,7 @@ importers:
   services/memory:
     dependencies:
       '@lucidllm/memory-server':
-        specifier: 1.1.1
+        specifier: 1.2.0
         version: link:../../packages/server
       pg:
         specifier: 8.20.0

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.2.0
+
+The service and SDKs use version 1.2.0 with HTTP v1 and PostgreSQL 16. Before upgrading from schema 11, stop writes, retain the previous service image, and take a verified backup. Apply the explicit migrations to schema 26 and refresh runtime grants before reopening traffic. [Upgrade and rollback](docs/operations.md#upgrade-and-rollback)
+
+- The 1.1.x line stops receiving fixes when 1.2.0 ships. The 1.2.x line receives security fixes and critical bug fixes until the next stable minor or major release. [Release maintenance](SECURITY.md#release-maintenance)
+
+- Refresh Debian glibc and util-linux in the Linux amd64 Memory image and glibc and OpenSSL in the PostgreSQL image.
+
+- The Compose lock verifier rejects mismatched workspace dependency specifiers, including stale version pins with the correct local link target. [Container build lock](docs/releasing.md#refresh-the-container-build-lock)
 - A subject-bound auditor can retrieve one complete mutation range in HTTP v1 and inspect it through the direct TypeScript and both Python clients. The content-free response works with the offline verifier and independently held checkpoints. [Audit event range](docs/api.md#read-a-bounded-audit-event-range)
 
 - Package one scoped mutation range and verify its exact sequence coverage offline against independently held checkpoints. [Anchored mutation bundles](docs/operations.md#share-an-anchored-mutation-range-with-an-auditor)
