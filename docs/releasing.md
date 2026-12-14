@@ -86,7 +86,7 @@ cp "$scratch/pnpm-lock.yaml" ops/pnpm-lock.yaml
 } > ops/pnpm-lock.sha256
 ```
 
-Review the lock changes and refresh the [dependency notices](development.md#generated-reference-and-fixture-checks) for any changed dependency. Run the clean Compose build and E12 before approving the new release inputs.
+The lock check compares each workspace dependency's requested specifier and resolved local link with the npm lockfile. If a specifier differs, regenerate the projection from the updated manifests and npm lockfile. Review the lock changes and refresh the [dependency notices](development.md#generated-reference-and-fixture-checks) for any changed dependency. Run the clean Compose build and E12 before approving the new release inputs.
 
 ## Earlier dev16 candidate
 

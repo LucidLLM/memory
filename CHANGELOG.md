@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Compose lock verifier rejects mismatched workspace dependency specifiers, including stale version pins with the correct local link target. [Container build lock](docs/releasing.md#refresh-the-container-build-lock)
 - A subject-bound auditor can retrieve one complete mutation range in HTTP v1 and inspect it through the direct TypeScript and both Python clients. The content-free response works with the offline verifier and independently held checkpoints. [Audit event range](docs/api.md#read-a-bounded-audit-event-range)
 
 - Package one scoped mutation range and verify its exact sequence coverage offline against independently held checkpoints. [Anchored mutation bundles](docs/operations.md#share-an-anchored-mutation-range-with-an-auditor)
