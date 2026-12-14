@@ -1,7 +1,11 @@
 FROM postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a AS prepared
 # Drop build-time package logs and the auxiliary loader cache in the install layer.
-RUN apt-get update \
-    && apt-get install -y --only-upgrade --no-install-recommends \
+RUN apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --only-upgrade --no-install-recommends --no-remove \
+        libc6=2.41-12+deb13u6 libc-bin=2.41-12+deb13u6 \
+        libc-l10n=2.41-12+deb13u6 locales=2.41-12+deb13u6 \
+        libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
         libzstd1=1.5.7+dfsg-1+deb13u1 zstd=1.5.7+dfsg-1+deb13u1 \
         login.defs=1:4.17.4-2+deb13u1 passwd=1:4.17.4-2+deb13u1 \
     && rm -rf /var/lib/apt/lists/* \
