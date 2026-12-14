@@ -1,8 +1,8 @@
 import {
-  schemas, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
+  isCompleteAuditEventRange, schemas, type AuditEventHeader as WireAuditEventHeader, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type Memory, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type AuditEventHeader, type Memory, type MemoryAuditRangeClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -54,6 +54,66 @@ function createIdempotencyKey(): string {
   } catch {
     throw new MemoryApiError("validation");
   }
+}
+
+function auditEventHeader(item: WireAuditEventHeader): AuditEventHeader {
+  return { workspaceId: item.workspace_id, userId: item.user_id, sequence: item.sequence,
+    formatVersion: item.format_version, operation: item.operation, occurredAt: item.occurred_at,
+    principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
+}
+
+export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryAuditRangeClient, "getAuditEventRange" | "getAuditEventHeader" | "setHistoryHold" | "pruneHistory" | "eraseMemory"> {
+  return {
+    async getAuditEventRange(input, options) {
+      fields(input, ["userId", "startSequence", "endSequence"]);
+      const query = validate(schemas.AuditEventRangeQuery, {
+        user_id: input.userId, start_sequence: input.startSequence, end_sequence: input.endSequence,
+      });
+      return send("getAuditEventRange", { query, decode(value) {
+        const events = schemas.AuditEventRange.parse(value);
+        if (!isCompleteAuditEventRange(events, query)) throw new MemoryApiError("response");
+        return events.map((event) => ({
+          ...auditEventHeader(event), approvalDigest: event.approval_digest, effects: event.effects,
+        }));
+      } }, options);
+    },
+    async getAuditEventHeader(input, options) {
+      fields(input, ["userId", "sequence"]);
+      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      const { sequence } = validate(schemas.AuditSequencePath, { sequence: input.sequence });
+      return send("getAuditEventHeader", { query, sequence, decode(value) {
+        const item = schemas.AuditEventHeader.parse(value);
+        if (item.user_id !== query.user_id || item.sequence !== sequence) throw new MemoryApiError("response");
+        return auditEventHeader(item);
+      } }, options);
+    },
+    async eraseMemory(input, options) {
+      fields(input, ["userId", "id", "ifRevision", "idempotencyKey"]);
+      const { id } = validate(schemas.IdPath, { id: input.id });
+      const body = validate(schemas.MemoryEraseInput, { user_id: input.userId, if_revision: input.ifRevision });
+      const key = validate(schemas.IdempotencyKey, input.idempotencyKey);
+      return send("eraseMemory", { id, key, body, decode: () => undefined }, options);
+    },
+    async pruneHistory(input, options) {
+      fields(input, ["userId", "idempotencyKey"]);
+      const body = validate(schemas.HistoryPruneInput, { user_id: input.userId });
+      const key = validate(schemas.IdempotencyKey, input.idempotencyKey);
+      return send("pruneHistory", { key, body, decode(value) {
+        const { pruned_count } = schemas.HistoryPruneReceipt.parse(value);
+        return { prunedCount: pruned_count };
+      } }, options);
+    },
+    async setHistoryHold(input, options) {
+      fields(input, ["userId", "held", "idempotencyKey"]);
+      const body = validate(schemas.HistoryHoldInput, { user_id: input.userId, held: input.held });
+      const key = validate(schemas.IdempotencyKey, input.idempotencyKey);
+      return send("setHistoryHold", { key, body, decode(value) {
+        const { held } = schemas.HistoryHoldReceipt.parse(value);
+        if (held !== body.held) throw new MemoryApiError("response");
+        return { held };
+      } }, options);
+    },
+  };
 }
 
 export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenceWithdrawalClient {
@@ -183,9 +243,10 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenc
       } }, options);
     },
     async applyEvidenceWithdrawal(input, options) {
-      fields(input, ["userId", "evidenceRef", "reviewToken", "items"]);
+      fields(input, ["userId", "evidenceRef", "reviewToken", "items", "actor"]);
       const body = validate(schemas.EvidenceWithdrawalApplyInput, {
         user_id: input.userId, evidence_ref: input.evidenceRef, items: input.items, review_token: input.reviewToken,
+        actor: input.actor,
       });
       const reviewed = new Set(body.items.map(({ id }) => id.toLowerCase()));
       return send("applyEvidenceWithdrawal", { body, decode(value) {
@@ -266,9 +327,9 @@ export function memoryMethods(send: ReturnType<typeof requester>): MemoryEvidenc
       } }, options);
     },
     async get(input, options) {
-      fields(input, ["userId", "id"]);
+      fields(input, ["userId", "id", "asOf"]);
       const { id } = validate(schemas.IdPath, { id: input.id });
-      const query = validate(schemas.UserQuery, { user_id: input.userId });
+      const query = validate(schemas.GetMemoryQuery, { user_id: input.userId, as_of: input.asOf });
       return send("getMemory", { id, query, decode: (value) => memory(schemas.Memory.parse(value)) }, options);
     },
     async previous(input, options) {

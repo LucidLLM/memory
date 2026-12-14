@@ -1,8 +1,26 @@
 import {
-  createMemoryClient, MemoryApiError, type AddOptions, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
+  createMemoryClient, MemoryApiError, type AddOptions, type AuditEvent, type AuditEventHeader, type HistoryHoldInput, type HistoryHoldReceipt, type HistoryPruneInput, type MemoryEraseInput, type HistoryPruneReceipt, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
 } from "@lucidllm/memory";
 
 const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "synthetic" });
+export function eraseReviewedMemory(input: MemoryEraseInput): Promise<void> {
+  return client.eraseMemory(input);
+}
+
+export function removeExpiredHistory(input: HistoryPruneInput): Promise<HistoryPruneReceipt> {
+  return client.pruneHistory(input);
+}
+
+export function configureHistoryHold(input: HistoryHoldInput): Promise<HistoryHoldReceipt> {
+  return client.setHistoryHold(input);
+}
+export function inspectAuditRange(userId: string, startSequence: string, endSequence: string): Promise<AuditEvent[]> {
+  return client.getAuditEventRange({ userId, startSequence, endSequence });
+}
+export function inspectAuditHeader(userId: string, sequence: string): Promise<AuditEventHeader> {
+  return client.getAuditEventHeader({ userId, sequence });
+}
+
 export async function consume(userId: string, metadata: JsonObject, options: AddOptions): Promise<Page> {
   const receipt = await client.add({ userId, text: "synthetic", metadata }, options);
   const result: Memory = await client.get({ userId, id: receipt.id });

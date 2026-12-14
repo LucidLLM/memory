@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, request as socketRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { createMemoryClient } from "@lucidllm/memory";
 import { createHostMemoryClient } from "@lucidllm/memory/browser";
 import { schemas } from "@lucidllm/memory-contracts";
-import { createMemoryApp } from "@lucidllm/memory-server";
+import { createCredentialRegistry, createMemoryApp, migrate } from "@lucidllm/memory-server";
+import { verifyChain, verifyReceipt } from "../../scripts/withdrawal-audit.mjs";
 import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
 import { exerciseExamples } from "./example-clis.mjs";
@@ -17,8 +20,14 @@ import { exerciseExportUnavailable, exerciseScopedExport } from "./export-exampl
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
 import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
 import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
+import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
+import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
+import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
+import { proveAuditConformance } from "./audit-conformance.mjs";
+import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
+import { proveLexicalRecallReceipts } from "./lexical-recall-receipts.mjs";
 import { assertDeleteUsesOneTimestamp, prepareGuardedDelete } from "./guarded-delete.mjs";
-import { proveStandaloneCliMatrix } from "./standalone-cli-matrix.mjs";
+import { proveStandaloneCliMatrix, proveStartupDrain } from "./standalone-cli-matrix.mjs";
 import { unicodeCases } from "../fixtures/contracts/unicode-cases.mjs";
 
 import {
@@ -31,9 +40,189 @@ const reportSource = (step) => console.log(`E01 verified: ${step}.`);
 const reportRevision = (step) => console.log(`E02 verified: ${step}.`);
 const reportHistory = (step) => console.log(`E03 verified: ${step}.`);
 
+const noRetainedRevisions = `NOT EXISTS (
+  SELECT 1 FROM lucid_memory.memory_revisions AS retained
+  WHERE retained.workspace_id = memories.workspace_id AND retained.user_id = memories.user_id AND retained.memory_id = memories.id
+)`;
+
 const revisionsOf = (base, key, user, id) => request(
   base, `${endpoint}/${id}/history?${new URLSearchParams({ user_id: user })}`, { key },
 );
+
+async function proveAuditorScope({ database, workspace, cursorSecret }) {
+  const bearer = () => randomBytes(24).toString("hex");
+  const subject = "audit-fixture +/青";
+  const otherSubject = "other-audit-fixture";
+  const otherWorkspace = "other-audit-workspace";
+  const memory = { key: bearer(), principal: "fixture-mutation", workspace };
+  const remoteMemory = { key: bearer(), principal: "fixture-other-mutation", workspace: otherWorkspace };
+  const audit = { key: bearer(), principal: "fixture-auditor", workspace, user: subject };
+  const auditRotation = { ...audit, key: bearer() };
+  const remoteAudit = { ...audit, key: bearer(), workspace: otherWorkspace };
+  const entry = ({ key, principal, workspace, user }) => ({
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: principal, workspace_id: workspace,
+    ...(user === undefined ? {} : { role: "auditor", user_id: user }),
+  });
+  const credentialRegistry = createCredentialRegistry([memory, remoteMemory, audit, remoteAudit].map(entry), cursorSecret);
+  const server = createServer(createMemoryApp({ pool: database, cursorSecret, credentialRegistry }));
+  const base = `http://127.0.0.1:${await listen(server)}`;
+  const path = (userId, sequence = "1") => `/v1/audit/events/${sequence}?${new URLSearchParams({ user_id: userId })}`;
+  try {
+    const content = "Synthetic audit boundary content";
+    const receipt = status(await postMemory(base, memory.key, subject, "audit-one", content), 201, "Receipt");
+    status(await postMemory(base, memory.key, otherSubject, "audit-two", content), 201, "Receipt");
+    status(await postMemory(base, remoteMemory.key, subject, "audit-three", content), 201, "Receipt");
+    const read = (credential, selected = subject, sequence) => request(base, path(selected, sequence), { key: credential.key });
+    const home = status(await read(audit), 200, "AuditEventHeader");
+    const remote = status(await read(remoteAudit), 200, "AuditEventHeader");
+    assert.deepEqual(Object.keys(home).sort(), ["event_hash", "format_version", "occurred_at", "operation", "previous_hash",
+      "principal_id", "sequence", "user_id", "workspace_id"]);
+    assert.equal(home.workspace_id, workspace);
+    assert.equal(home.user_id, subject);
+    assert.equal(home.sequence, "1");
+    assert.equal(home.principal_id, memory.principal);
+    assert.equal(home.occurred_at, receipt.created_at);
+    assert.equal(home.operation, "memory.created");
+    assert.equal(remote.workspace_id, otherWorkspace);
+    assert.equal(remote.principal_id, remoteMemory.principal);
+    assert.notEqual(remote.event_hash, home.event_hash);
+    const sdk = createMemoryClient({ baseUrl: base, apiKey: audit.key });
+    assert.equal((await sdk.getAuditEventHeader({ userId: subject, sequence: "1" })).eventHash, home.event_hash);
+    error(await read(audit, otherSubject), 403, "forbidden");
+    error(await read(audit, subject, "2"), 404, "not_found");
+    error(await read(memory), 403, "forbidden");
+    error(await byId(base, audit.key, subject, receipt.id), 403, "forbidden");
+    const range = (credential, selected = subject, end = "2") => request(base, "/v1/audit/events?" +
+      new URLSearchParams({ user_id: selected, start_sequence: "0", end_sequence: end }), { key: credential.key });
+    status(await postMemory(base, memory.key, subject, "audit-four", content), 201, "Receipt");
+    const terminal = status(await read(audit, subject, "2"), 200, "AuditEventHeader");
+    const reply = await range(audit);
+    const events = status(reply, 200, "AuditEventRange");
+    assert.equal(reply.raw.includes(content), false);
+    assert.deepEqual(verifyChain({
+      workspace_id: workspace, user_id: subject, sequence: terminal.sequence, event_hash: terminal.event_hash,
+    }, events), { anchored_through: "2", supplied_through: "2", pending_count: 0 });
+    assert.deepEqual((await sdk.getAuditEventRange({ userId: subject, startSequence: "0", endSequence: "2" }))
+      .map(({ eventHash }) => eventHash), [home.event_hash, terminal.event_hash]);
+    assert.equal(status(await range(remoteAudit, subject, "1"), 200, "AuditEventRange")[0].event_hash, remote.event_hash);
+    error(await range(remoteAudit), 404, "not_found");
+    error(await range(audit, otherSubject), 403, "forbidden");
+    error(await range(memory), 403, "forbidden");
+    credentialRegistry.replace([memory, remoteMemory, audit, auditRotation, remoteAudit].map(entry));
+    assert.deepEqual(status(await read(auditRotation), 200, "AuditEventHeader"), home);
+    assert.deepEqual(status(await range(auditRotation), 200, "AuditEventRange"), events);
+    credentialRegistry.replace([memory, remoteMemory, auditRotation, remoteAudit].map(entry));
+    error(await read(audit), 401, "unauthenticated");
+    error(await range(audit), 401, "unauthenticated");
+    assert.deepEqual(status(await read(auditRotation), 200, "AuditEventHeader"), home);
+    assert.deepEqual(status(await range(auditRotation), 200, "AuditEventRange"), events);
+  } finally {
+    await closeServer(server);
+  }
+}
+
+async function provePointInTimeReads({ database, service, apiKey, workspace, workspaceBKey, cursorSecret }) {
+  const userId = "point-in-time-fixture +/青";
+  const principals = [{ key: apiKey, workspace }, { key: workspaceBKey, workspace: "timeline-other-workspace" }];
+  const app = createMemoryApp({ pool: database, cursorSecret, principals, pointInTimeReads: true });
+  const server = createServer(app);
+  const baseUrl = `http://127.0.0.1:${await listen(server)}`;
+  const sdk = createMemoryClient({ baseUrl, apiKey });
+  const liveSdk = createMemoryClient({ baseUrl: service, apiKey });
+  const boundary = async (id) => {
+    const { rows: [row] } = await database.query(`
+      SELECT history_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+    `, [workspace, userId, id]);
+    return row.history_at.toISOString();
+  };
+  const later = () => database.query("SELECT pg_sleep(0.004)");
+  const missing = { status: 404, code: "not_found" };
+  const path = (id, asOf) => `${endpoint}/${id}?${new URLSearchParams({ user_id: userId, as_of: asOf })}`;
+  try {
+    const legacy = await liveSdk.add({ userId, text: "Synthetic legacy revision" });
+    const legacyTarget = { userId, id: legacy.id };
+    await assert.rejects(sdk.get({ ...legacyTarget, asOf: legacy.createdAt }), missing);
+    error(await request(service, path(legacy.id, legacy.createdAt), { key: apiKey }), 400, "validation_error");
+    await later();
+    await sdk.update({ ...legacyTarget, patch: { text: "Synthetic first tracked revision", retainHistory: true, ifRevision: legacy.id } });
+    await assert.rejects(sdk.get({ ...legacyTarget, asOf: legacy.createdAt }), missing);
+    assert.equal((await sdk.history(legacyTarget)).items[0].text, "Synthetic legacy revision");
+
+    // A future stored modification simulates a clock moving backwards before the first tracked edit.
+    const regressed = await liveSdk.add({ userId, text: "Synthetic legacy clock fixture" });
+    const regressedTarget = { userId, id: regressed.id };
+    const { rows: [{ updated_at: future }] } = await database.query(`
+      UPDATE lucid_memory.memories SET updated_at = clock_timestamp() + interval '1 minute'
+      WHERE workspace_id = $1 AND user_id = $2 AND id = $3 RETURNING updated_at
+    `, [workspace, userId, regressed.id]);
+    await sdk.update({ ...regressedTarget, patch: { text: "Synthetic edit after clock drift", ifRevision: regressed.id } });
+    assert.equal(await boundary(regressed.id), future.toISOString());
+    await assert.rejects(sdk.get({ ...regressedTarget, asOf: new Date().toISOString() }), missing);
+
+    const evidenceRef = "fixture.timeline.withdrawal";
+    const safetyRef = "fixture.timeline.remaining";
+    const created = await sdk.add({
+      userId, text: "Synthetic first revision", metadata: { value: 1 }, sourceRef: "fixture.timeline.source",
+      evidenceRefs: [evidenceRef, safetyRef],
+    });
+    const target = { id: created.id, userId };
+    const start = await boundary(created.id);
+    const original = await sdk.get(target);
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+    error(await request(baseUrl, path(created.id, "2026-01-01T00:00:00Z"), { key: apiKey }), 400, "validation_error");
+    error(await request(baseUrl, path(created.id, start), { key: workspaceBKey }), 404, "not_found");
+    await assert.rejects(sdk.get({ ...target, userId: "other-user", asOf: start }), missing);
+    await assert.rejects(sdk.get({ ...target, asOf: "9999-01-01T00:00:00.000Z" }), missing);
+
+    await later();
+    const revised = await sdk.update({ ...target, patch: {
+      text: "Synthetic revised memory", metadata: { value: 2 }, evidenceRefs: [evidenceRef, safetyRef],
+      ifRevision: original.revision, retainHistory: true,
+    } });
+    const editAt = await boundary(created.id);
+    assert.ok(editAt > start);
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+    assert.deepEqual(await sdk.get({ ...target, asOf: editAt }), revised);
+    await assert.rejects(database.query(`
+      UPDATE lucid_memory.memory_revisions SET history_until = history_from - interval '1 millisecond'
+      WHERE workspace_id = $1 AND user_id = $2 AND memory_id = $3
+    `, [workspace, userId, created.id]), { code: "23514", constraint: "memory_revision_history_interval" });
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+
+    // This intervening disabled write preserves the legacy history view but establishes no captured revision.
+    await later();
+    const disabled = await liveSdk.update({ ...target, patch: { text: "Synthetic untracked edit", ifRevision: revised.revision, retainHistory: true } });
+    const gap = await boundary(created.id);
+    await later();
+    const resumed = await sdk.update({ ...target, patch: {
+      text: "Synthetic resumed revision", evidenceRefs: [evidenceRef, safetyRef], ifRevision: disabled.revision, retainHistory: true,
+    } });
+    assert.deepEqual(await sdk.get({ ...target, asOf: start }), original);
+    await assert.rejects(sdk.get({ ...target, asOf: editAt }), missing);
+    await assert.rejects(sdk.get({ ...target, asOf: gap }), missing);
+    assert.deepEqual(await sdk.get({ ...target, asOf: await boundary(created.id) }), resumed);
+
+    const withdrawal = { userId, evidenceRef };
+    const review = await sdk.previewEvidenceWithdrawal(withdrawal);
+    await later();
+    const receipt = await sdk.applyEvidenceWithdrawal({
+      ...withdrawal, reviewToken: review.reviewToken, items: review.items.map(({ id, revision }) => ({ id, revision })),
+    });
+    assert.deepEqual(receipt, { deletedIds: [], keptIds: [created.id] });
+    const withdrawnAt = await boundary(created.id);
+    const surviving = await sdk.get({ ...target, asOf: withdrawnAt });
+    assert.deepEqual(surviving.evidenceRefs, [safetyRef]);
+    assert.equal(surviving.updatedAt, resumed.updatedAt);
+    assert.notEqual(surviving.revision, resumed.revision);
+    await assert.rejects(sdk.get({ ...target, asOf: start }), missing);
+
+    await sdk.delete(target);
+    await assert.rejects(sdk.get({ ...target, asOf: withdrawnAt }), missing);
+    console.log("Point-in-time revision checks covered legacy adoption, boundaries, scope, interrupted coverage, withdrawal and deletion.");
+  } finally {
+    await closeServer(server);
+  }
+}
 
 async function proveBffReceiptRecovery({ service, database, apiKey, workspace }) {
   const owner = "demo-riley";
@@ -488,30 +677,41 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   const countBatches = async () => (await database.query(`
     SELECT count(*)::int AS count FROM lucid_memory.retention_batches WHERE workspace_id=$1 AND user_id=$2
   `, [workspace, userId])).rows[0].count;
+  const readEvents = async () => (await database.query(`
+    SELECT format_version, operation, principal_id, approval_digest, effects, occurred_at, event_hash
+    FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id=$1 AND user_id=$2 AND operation='retention.applied' ORDER BY sequence
+  `, [workspace, userId])).rows;
   const verifyUnchanged = async () => {
     assert.deepEqual(await client.previewRetention(selector), preview);
     assert.deepEqual(await client.history({ userId, id: first.id }), current);
     assert.equal(await countBatches(), 0);
+    assert.deepEqual(await readEvents(), []);
   };
   await verifyUnchanged();
-  for (const failure of ["RAISE EXCEPTION 'Synthetic retention marker failure'", "RETURN NULL"]) {
+  for (const [table, condition, failure] of [
+    ["retention_batches", "true", "RAISE EXCEPTION 'Synthetic retention marker failure'"],
+    ["retention_batches", "true", "RETURN NULL"],
+    ["withdrawal_audit_events", "NEW.operation = 'retention.applied'", "RAISE EXCEPTION 'Synthetic retention ledger failure'"],
+    ["withdrawal_audit_events", "NEW.operation = 'retention.applied'", "RETURN NULL"],
+  ]) {
     await database.query(`
       CREATE FUNCTION lucid_memory.reject_fixture_retention() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
-        IF NEW.user_id = 'fixture-retention-apply' THEN
+        IF NEW.user_id = 'fixture-retention-apply' AND ${condition} THEN
           ${failure};
         END IF;
         RETURN NEW;
       END;
       $$;
-      CREATE TRIGGER reject_fixture_retention BEFORE INSERT ON lucid_memory.retention_batches
+      CREATE TRIGGER reject_fixture_retention BEFORE INSERT ON lucid_memory.${table}
         FOR EACH ROW EXECUTE FUNCTION lucid_memory.reject_fixture_retention()
     `);
     try {
       await assert.rejects(client.applyRetention(approval), { status: 500, code: "internal_error" });
       await verifyUnchanged();
     } finally {
-      await database.query("DROP TRIGGER reject_fixture_retention ON lucid_memory.retention_batches; DROP FUNCTION lucid_memory.reject_fixture_retention()");
+      await database.query(`DROP TRIGGER reject_fixture_retention ON lucid_memory.${table}; DROP FUNCTION lucid_memory.reject_fixture_retention()`);
     }
   }
 
@@ -543,6 +743,20 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   assert.deepEqual(receipt, { deletedIds: items.map(({ id }) => id).sort() });
   assert.deepEqual(replay, receipt);
   assert.equal(await countBatches(), 1);
+  const retainedEvents = await readEvents();
+  const { rows: [tombstone] } = await database.query(`
+    SELECT max(deleted_at) AS occurred_at FROM lucid_memory.memories
+    WHERE workspace_id=$1 AND user_id=$2 AND id=ANY($3::uuid[])
+  `, [workspace, userId, receipt.deletedIds]);
+  const byReviewedId = new Map(items.map(({ id, revision }) => [id, revision]));
+  const effects = receipt.deletedIds.map((id) => [id, byReviewedId.get(id)]);
+  assert.equal(retainedEvents.length, 1);
+  const [{ event_hash, ...recorded }] = retainedEvents;
+  assert.deepEqual(recorded, {
+    format_version: 2, operation: "retention.applied", principal_id: "legacy", approval_digest: null,
+    effects, occurred_at: tombstone.occurred_at,
+  });
+  assert.match(event_hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(await client.applyRetention({ ...approval, createdThrough: "0001-01-01T00:00:00.000Z" }), receipt);
   for (const { id } of items) {
     await assert.rejects(client.get({ userId, id }), missing);
@@ -556,14 +770,25 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
   assert.deepEqual((await client.search({ userId, query: "expiry", sourceRef })).items.map(({ id }) => id), [untouched.id]);
   const { rows: [purged] } = await database.query(`
     SELECT count(*)::int AS count, bool_and(deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND source_ref IS NULL
-      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AND previous_text IS NULL AND older_versions IS NULL
-      AND previous_change_reason IS NULL AND previous_consolidated_id IS NULL AND previous_consolidated_revision IS NULL
+      AND evidence_refs IS NULL AND ${noRetainedRevisions}
       AND embedding_revision IS NULL AND embedding_identity IS NULL AND embedding IS NULL) AS content_free
     FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND id=ANY($3::uuid[])
   `, [workspace, userId, receipt.deletedIds]);
   assert.deepEqual(purged, { count: 2, content_free: true });
   await assert.rejects(database.query(
     "INSERT INTO lucid_memory.retention_batches VALUES ($1, $2, 'invalid')", [workspace, userId]), { code: "23514" });
+  for (const malformed of [
+    [], [effects[0], effects[0]], effects.slice().reverse(), [[effects[0][0], null]],
+    [["AAAAAAAA-0000-4000-8000-000000000000", effects[0][1]]], [[...effects[0], sourceRef]], [{ 0: effects[0][0], 1: effects[0][1] }],
+  ]) {
+    await assert.rejects(database.query(`
+      INSERT INTO lucid_memory.withdrawal_audit_events
+        (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id, effects, previous_hash, event_hash)
+      VALUES ($1, $2, 1000, 2, 'retention.applied', now(), 'legacy', $3::jsonb, $4, $4)
+    `, [workspace, userId, JSON.stringify(malformed), "0".repeat(64)]), {
+      code: "23514", constraint: "withdrawal_audit_events_mutation_check",
+    });
+  }
 
   const writer = await database.connect();
   try {
@@ -588,8 +813,11 @@ async function proveRetentionApply({ baseUrl, apiKey, workspaceBKey, database, w
     await writer.query("ROLLBACK");
     writer.release();
   }
+  const assertAuditReplay = async () => assert.deepEqual(await readEvents(), retainedEvents);
+  await assertAuditReplay();
+  console.log("Retention audit verified: the whole scoped batch commits one event with all reviewed revisions, and denied, rolled-back and replayed batches append none.");
   console.log("Retention apply verified: scope, exact selector, reviewed-only deletion, atomic rollback and purge, and concurrent revision guards.");
-  return { approval, receipt };
+  return { approval, receipt, assertAuditReplay };
 }
 
 async function proveConsolidationPreview({ baseUrl, apiKey, workspaceBKey }) {
@@ -763,6 +991,12 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   const missing = { status: 404, code: "not_found" };
   const stale = { status: 409, code: "revision_conflict" };
   const conflict = { status: 409, code: "consolidation_conflict" };
+  const readEvents = async () => (await database.query(`
+    SELECT format_version, operation, principal_id, approval_digest, effects
+    FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 AND operation IN ('consolidation.applied', 'consolidation.rejected')
+    ORDER BY sequence
+  `, [workspace, userId])).rows;
   const [keep, remove] = await Promise.all([
     add({ evidenceRefs: ["Fixture.Keep"] }, "fixture-decision-keep"),
     add({ evidenceRefs: ["Fixture.Remove"], sourceRef: "Fixture.Transferred" }, "fixture-decision-remove"),
@@ -777,6 +1011,11 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   assert.deepEqual(await read(keep.id), beforeKeep);
   assert.deepEqual(await read(remove.id), beforeRemove);
   assert.deepEqual((await client.history({ userId, id: keep.id })).items, []);
+  const rejectionEvent = {
+    format_version: 2, operation: "consolidation.rejected", principal_id: "legacy", approval_digest: null,
+    effects: [[keep.id, rejected.keepRevision, rejected.keepRevision], [remove.id, rejected.removeRevision, rejected.removeRevision]],
+  };
+  assert.deepEqual(await readEvents(), [rejectionEvent]);
 
   const reviewUpdate = await client.update({ userId, id: keep.id, patch: {
     ifRevision: beforeKeep.revision, retainHistory: true, evidenceRefs: beforeKeep.evidenceRefs, changeReason: "Synthetic review",
@@ -811,6 +1050,7 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
     const receipts = await database.query("SELECT decision FROM lucid_memory.consolidation_decisions WHERE workspace_id=$1 AND user_id=$2",
       [workspace, userId]);
     assert.deepEqual(receipts.rows, [{ decision: "reject" }]);
+    assert.deepEqual(await readEvents(), [rejectionEvent]);
   };
   await verifyNoApproval();
   await database.query(`
@@ -832,12 +1072,39 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
     await database.query("DROP TRIGGER reject_fixture_approval ON lucid_memory.consolidation_decisions; DROP FUNCTION lucid_memory.reject_fixture_approval()");
   }
 
+  for (const [table, field, action] of [
+    ["consolidation_decisions", "decision", "approve"],
+    ["withdrawal_audit_events", "operation", "consolidation.applied"],
+  ]) {
+    await database.query(`
+      CREATE FUNCTION lucid_memory.suppress_fixture_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.user_id = 'fixture-consolidation-decision' AND NEW.${field} = '${action}' THEN
+          RETURN NULL;
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER suppress_fixture_approval BEFORE INSERT ON lucid_memory.${table}
+      FOR EACH ROW EXECUTE FUNCTION lucid_memory.suppress_fixture_approval()
+    `);
+    try {
+      await assert.rejects(client.decideConsolidation(approve), { status: 500, code: "internal_error" });
+      await verifyNoApproval();
+    } finally {
+      await database.query(`
+        DROP TRIGGER suppress_fixture_approval ON lucid_memory.${table};
+        DROP FUNCTION lucid_memory.suppress_fixture_approval()
+      `);
+    }
+  }
+
   for (const phase of ["survivor", "duplicate"]) {
     await database.query(`
       CREATE FUNCTION lucid_memory.suppress_fixture_approval() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         IF NEW.user_id = 'fixture-consolidation-decision' AND OLD.deleted_at IS NULL AND (
-          ('${phase}' = 'survivor' AND NEW.previous_consolidated_id IS NOT NULL) OR
+          ('${phase}' = 'survivor' AND NEW.id = '${keep.id}' AND NEW.edit_revision <> OLD.edit_revision) OR
           ('${phase}' = 'duplicate' AND NEW.deleted_at IS NOT NULL)
         ) THEN
           RETURN NULL;
@@ -863,6 +1130,25 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   assert.deepEqual(receipt, replay);
   assert.deepEqual(Object.keys(receipt).sort(), ["decision", "keepId", "keepRevision", "removeId"]);
   assert.notEqual(receipt.keepRevision, reviewUpdate.revision);
+  const approvalEvent = {
+    format_version: 2, operation: "consolidation.applied", principal_id: "legacy", approval_digest: null,
+    effects: [[keep.id, approve.keepRevision, receipt.keepRevision], [remove.id, approve.removeRevision, null]],
+  };
+  assert.deepEqual(await readEvents(), [rejectionEvent, approvalEvent]);
+  for (const [operation, effects] of [
+    ["consolidation.applied", [approvalEvent.effects[0]]],
+    ["consolidation.applied", [approvalEvent.effects[0], rejectionEvent.effects[1]]],
+    ["consolidation.applied", rejectionEvent.effects],
+    ["consolidation.applied", [approvalEvent.effects[0], [keep.id, approve.removeRevision, null]]],
+    ["consolidation.rejected", approvalEvent.effects],
+  ]) {
+    await assert.rejects(database.query(`
+      UPDATE lucid_memory.withdrawal_audit_events SET effects = $4
+      WHERE workspace_id = $1 AND user_id = $2 AND operation = $3
+    `, [workspace, userId, operation, JSON.stringify(effects)]), {
+      code: "23514", constraint: "withdrawal_audit_events_mutation_check",
+    });
+  }
   const after = await read(keep.id);
   assert.deepEqual(after, { ...reviewUpdate, updatedAt: after.updatedAt, revision: receipt.keepRevision,
     evidenceRefs: ["Fixture.Keep", "Fixture.Remove"], sourceRef: "Fixture.Transferred" });
@@ -880,8 +1166,9 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   }, ...beforeHistory.items]);
   assert.equal(Object.hasOwn((await client.previous({ userId, id: keep.id })).previous, "consolidatedFrom"), false);
   await assert.rejects(database.query(
-    "UPDATE lucid_memory.memories SET previous_consolidated_revision=NULL WHERE workspace_id=$1 AND user_id=$2 AND id=$3",
-    [workspace, userId, keep.id]), { code: "23514", constraint: "memory_previous_consolidation_complete" });
+    `UPDATE lucid_memory.memory_revisions SET consolidated_from_revision=NULL
+     WHERE workspace_id=$1 AND user_id=$2 AND memory_id=$3 AND consolidated_from_id IS NOT NULL`,
+    [workspace, userId, keep.id]), { code: "23514", constraint: "memory_revision_consolidation_complete" });
   assert.deepEqual(await client.history({ userId, id: keep.id }), history);
   const corrected = await client.update({ userId, id: keep.id, patch: {
     ifRevision: after.revision, retainHistory: true, text: "Synthetic correction",
@@ -895,6 +1182,7 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
     keepId: keep.id, removeId: remove.id, keepRevision: beforeKeep.revision, decision: "reject",
   });
   await assert.rejects(other.decideConsolidation(approve), missing);
+  assert.deepEqual(await readEvents(), [rejectionEvent, approvalEvent]);
 
   const [left, right] = await Promise.all([add({}), add({})]);
   const forward = { ...await review(left, right), decision: "approve" };
@@ -908,16 +1196,24 @@ async function proveConsolidationDecision({ baseUrl, apiKey, workspaceBKey, data
   const vanishedId = accepted.value.removeId;
   const loser = survivingId === left.id ? reverse : forward;
   await assert.rejects(client.decideConsolidation(loser), missing);
+  assert.deepEqual(await readEvents(), [rejectionEvent, approvalEvent, {
+    ...approvalEvent, effects: [[survivingId, survivingId, accepted.value.keepRevision], [vanishedId, vanishedId, null]],
+  }]);
   await client.delete({ userId, id: survivingId });
   const { rows: [purged] } = await database.query(`
     SELECT count(*)::int AS count, bool_and(text IS NULL AND metadata IS NULL AND source_ref IS NULL
-      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AND previous_text IS NULL AND older_versions IS NULL
-      AND previous_consolidated_id IS NULL AND previous_consolidated_revision IS NULL) AS content_free
+      AND evidence_refs IS NULL AND ${noRetainedRevisions}) AS content_free
     FROM lucid_memory.memories WHERE workspace_id=$1 AND user_id=$2 AND id IN ($3, $4, $5, $6)
   `, [workspace, userId, keep.id, remove.id, survivingId, vanishedId]);
   assert.deepEqual(purged, { count: 4, content_free: true });
+  const expectedEvents = await readEvents();
   console.log("Consolidation decision verified: both scoped guards, terminal rejection, same and reversed retries, late rollback, lineage, and purge.");
-  return { approve, receipt };
+  return {
+    approve, receipt, rejected, rejectedReceipt: {
+      decision: "reject", keepId: keep.id, removeId: remove.id, keepRevision: rejected.keepRevision,
+    },
+    assertAuditReplay: async () => assert.deepEqual(await readEvents(), expectedEvents),
+  };
 }
 
 async function proveDefaultPageSize({ service, database, apiKey, workspace }) {
@@ -975,12 +1271,211 @@ const serviceTimeout = 270_000;
 const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
 
+test("reviewed memory erasure removes active and historical projections and preserves authorized replay", { timeout }, proveMemoryErase);
+
+test("reviewed memory erasure rolls back failed projections, audit or receipt writes", { timeout }, proveMemoryEraseRollback);
+
+test("scoped history pruning batches expired revisions and preserves authorized replay", { timeout }, proveHistoryPrune);
+
+test("history pruning rolls back incomplete deletes, audit or receipt writes", { timeout }, proveHistoryPruneRollback);
+test("audit conformance joins reviewed withdrawal, durable recall and independently verified export", { timeout }, proveAuditConformance);
+test("audit conformance verifies lexical recall through interrupted commit, outage and response loss", { timeout }, proveAuditRecallFaults);
+test("opt-in lexical recall receipts record exactly the scoped response before success", { timeout }, proveLexicalRecallReceipts);
+
+test("scoped history hold protects destructive writes and survives restart", { timeout }, proveHistoryHold);
+
+test("history hold rolls back on failed audit or receipt insertion", { timeout }, proveHoldRollback);
+
+test("operator history retention captures unflagged edits and hides expired predecessors in PostgreSQL", { timeout }, async (t) => {
+  const fixture = createServiceFixture();
+  t.after(fixture.close);
+  const { database, apiKey, workspaceBKey, cursorSecret, service, workspace, adminEnv, version } = await fixture.initialize();
+  await fixture.runCommand("migrate", 0, '"status":"ready"');
+  const historyEnv = { ...adminEnv, MEMORY_POINT_IN_TIME_READS: "true" };
+  const retaining = await fixture.start({ ...historyEnv, MEMORY_HISTORY_RETENTION_DAYS: "2" });
+  await until(async () => (await request(service, "/ready")).status === 200, "retaining service readiness");
+  const sdk = createMemoryClient({ baseUrl: service, apiKey });
+  const userId = "fixture-retention-history +/青";
+  const evidenceRef = "fixture.history.expiring";
+  const independentRef = "fixture.history.independent";
+  const selectors = { userId, evidenceRef };
+  const input = { userId, text: "synthetic revision zero", sourceRef: "fixture.history.source", evidenceRefs: [evidenceRef] };
+  const addOptions = { idempotencyKey: "fixture-retention-history-key" };
+  const receipt = await sdk.add(input, addOptions);
+  const target = { userId, id: receipt.id };
+  const scope = [workspace, userId, receipt.id];
+  const liveScope = "workspace_id = $1 AND user_id = $2 AND id = $3";
+  const revisionScope = "workspace_id = $1 AND user_id = $2 AND memory_id = $3";
+  const start = await database.query(`SELECT history_at FROM lucid_memory.memories WHERE ${liveScope}`, scope);
+  const at = start.rows[0].history_at.toISOString();
+  await database.query("SELECT pg_sleep(0.004)");
+  const initial = await sdk.get(target);
+  const edits = [initial];
+  for (let i = 1; i <= 7; i += 1) {
+    const flags = i === 1 ? { retainPrevious: false, evidenceRefs: [evidenceRef] } : {};
+    const evidence = i === 7 ? { evidenceRefs: [evidenceRef, independentRef] } : {};
+    edits.push(await sdk.update({
+      ...target, patch: { ...flags, ...evidence, text: `synthetic revision ${i}`, ifRevision: edits.at(-1).revision },
+    }));
+  }
+  const current = edits.at(-1);
+  await assert.rejects(sdk.update({ ...target, patch: { text: "stale edit", ifRevision: initial.revision } }),
+    { status: 409, code: "revision_conflict" });
+  const stored = (await database.query(`
+    SELECT revision, extract(epoch FROM history_expires_at - history_until)::integer AS lifetime
+    FROM lucid_memory.memory_revisions WHERE ${revisionScope} ORDER BY position
+  `, scope)).rows;
+  assert.deepEqual(stored, edits.slice(0, -1).map(({ revision }) => ({ revision, lifetime: 172800 })));
+  const listed = async () => (await sdk.history(target)).items.map(({ revision }) => revision);
+  assert.deepEqual(await listed(), edits.slice(2, 7).reverse().map(({ revision }) => revision));
+  assert.deepEqual(await sdk.get({ ...target, asOf: at }), initial);
+
+  const other = createServer(createMemoryApp({
+    pool: database, cursorSecret, principals: [{ key: workspaceBKey, workspace: "fixture-history-peer" }],
+    pointInTimeReads: true, historyRetentionDays: 2,
+  }));
+  const otherUrl = `http://127.0.0.1:${await listen(other)}`;
+  t.after(() => closeServer(other));
+  const foreign = createMemoryClient({ baseUrl: otherUrl, apiKey: workspaceBKey });
+  const missing = { status: 404, code: "not_found" };
+  await assert.rejects(foreign.get({ ...target, asOf: at }), missing);
+  await assert.rejects(foreign.previous(target), missing);
+  await assert.rejects(sdk.history({ ...target, userId: "fixture-history-peer" }), missing);
+  await assert.rejects(sdk.get({ ...target, userId: "fixture-history-peer", asOf: at }), missing);
+
+  const embeddedReceipt = await foreign.add({ userId, text: "embedded predecessor" },
+    { idempotencyKey: "fixture-embedded-history-key" });
+  const embeddedTarget = { userId, id: embeddedReceipt.id };
+  const embeddedInitial = await foreign.get(embeddedTarget);
+  await foreign.update({ ...embeddedTarget, patch: { text: "embedded replacement", ifRevision: embeddedInitial.revision } });
+  assert.equal((await foreign.previous(embeddedTarget)).previous.revision, embeddedInitial.revision);
+  await assert.rejects(sdk.previous(embeddedTarget), missing);
+  await foreign.delete(embeddedTarget);
+
+  await assert.rejects(database.query(`
+    UPDATE lucid_memory.memory_revisions SET history_expires_at = history_until WHERE ${revisionScope}
+  `, scope), { code: "23514", constraint: "memory_revision_history_expiry" });
+  await assert.rejects(database.query(`
+    UPDATE lucid_memory.memory_revisions SET history_expires_at = 'infinity' WHERE ${revisionScope}
+  `, scope), { code: "23514", constraint: "memory_revision_history_expiry" });
+  // Set fixture deadlines explicitly rather than waiting for the configured two days.
+  await database.query("SELECT pg_sleep(0.004)");
+  const expired = [initial.revision, edits[6].revision];
+  const aged = await database.query(`
+    UPDATE lucid_memory.memory_revisions
+    SET history_expires_at = date_trunc('milliseconds', statement_timestamp())
+    WHERE ${revisionScope} AND revision = ANY($4::uuid[])
+  `, [...scope, expired]);
+  assert.equal(aged.rowCount, expired.length);
+  await assert.rejects(sdk.get({ ...target, asOf: at }), missing);
+  assert.equal((await sdk.previous(target)).previous.revision, edits[5].revision);
+  assert.deepEqual(await listed(), edits.slice(1, 6).reverse().map(({ revision }) => revision));
+  assert.deepEqual(await sdk.get(target), current);
+  assert.deepEqual((await sdk.list({ userId })).items, [current]);
+  assert.equal((await sdk.search({ userId, query: "synthetic" })).items[0].id, current.id);
+  assert.deepEqual(await sdk.add(input, addOptions), receipt);
+
+  const exited = once(retaining, "exit", { signal: AbortSignal.timeout(8_000) });
+  assert.ok(retaining.kill("SIGTERM"));
+  assert.deepEqual(await exited, [0, null]);
+  await fixture.start(historyEnv);
+  await until(async () => (await request(service, "/ready")).status === 200, "legacy retention readiness");
+  await assert.rejects(sdk.get({ ...target, asOf: at }), missing);
+  assert.equal((await sdk.previous(target)).previous.revision, edits[5].revision);
+  const sibling = await foreign.add({ userId, text: "Synthetic independent workspace", evidenceRefs: [evidenceRef] },
+    { idempotencyKey: "fixture-retention-history-sibling" });
+  const siblingReview = await foreign.previewEvidenceWithdrawal(selectors);
+  const review = await sdk.previewEvidenceWithdrawal(selectors);
+  assert.deepEqual(review.items, [{ id: target.id, revision: current.revision, action: "keep",
+    remainingEvidenceRefs: [independentRef], retainedRemoved: 2, retainedUpdated: 0 }]);
+  const approval = ({ reviewToken, items }) => ({
+    ...selectors, reviewToken, items: items.map(({ id, revision }) => ({ id, revision })),
+  });
+  const legacyToken = (evidence, id, revision) => createHmac("sha256", cursorSecret).update(JSON.stringify([
+    "evidence-withdrawal-review-v1", workspace, userId, evidence, [[id, revision]],
+  ])).digest("hex");
+  const conflict = { status: 409, code: "evidence_withdrawal_conflict" };
+  await assert.rejects(sdk.applyEvidenceWithdrawal({
+    ...approval(review), reviewToken: legacyToken(evidenceRef, target.id, current.revision),
+  }), conflict);
+  await assert.rejects(sdk.applyEvidenceWithdrawal({ ...approval(review), userId: "fixture-history-peer" }), conflict);
+  await assert.rejects(foreign.applyEvidenceWithdrawal(approval(review)), conflict);
+
+  // Simulate independent expiry pruning without changing the live revision.
+  const removeSnapshot = (revision) => database.query(`
+    DELETE FROM lucid_memory.memory_revisions WHERE ${revisionScope} AND revision = $4
+  `, [...scope, revision]);
+  assert.equal((await removeSnapshot(edits[6].revision)).rowCount, 1);
+  assert.deepEqual(await sdk.previewEvidenceWithdrawal(selectors), review);
+  const replacement = randomUUID();
+  const changed = await database.query(`
+    UPDATE lucid_memory.memory_revisions SET revision = $5 WHERE ${revisionScope} AND revision = $4
+  `, [...scope, initial.revision, replacement]);
+  assert.equal(changed.rowCount, 1);
+  const substituted = await sdk.previewEvidenceWithdrawal(selectors);
+  assert.deepEqual(substituted.items, review.items);
+  assert.notEqual(substituted.reviewToken, review.reviewToken);
+  await assert.rejects(sdk.applyEvidenceWithdrawal(approval(review)), conflict);
+  assert.equal((await removeSnapshot(replacement)).rowCount, 1);
+  const refreshed = await sdk.previewEvidenceWithdrawal(selectors);
+  assert.deepEqual(refreshed.items, [{ ...review.items[0], retainedRemoved: 1 }]);
+  await assert.rejects(sdk.applyEvidenceWithdrawal(approval(substituted)), conflict);
+  assert.deepEqual(await sdk.get(target), current);
+  assert.deepEqual(await foreign.previewEvidenceWithdrawal(selectors), siblingReview);
+  const withdrawalEvents = async () => (await database.query(`
+    SELECT effects FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 AND operation = 'evidence.withdrawn'
+  `, [workspace, userId])).rows;
+  assert.deepEqual(await withdrawalEvents(), []);
+
+  const apply = approval(refreshed);
+  const withdrawal = await sdk.applyEvidenceWithdrawal(apply);
+  assert.deepEqual(withdrawal, { deletedIds: [], keptIds: [target.id] });
+  assert.deepEqual(await sdk.applyEvidenceWithdrawal(apply), withdrawal);
+  const surviving = await sdk.get(target);
+  assert.deepEqual(surviving.evidenceRefs, [independentRef]);
+  assert.deepEqual(await withdrawalEvents(), [{ effects: [[target.id, current.revision, surviving.revision, 1, 0]] }]);
+  assert.deepEqual((await foreign.get({ userId, id: sibling.id })).evidenceRefs, [evidenceRef]);
+  const remains = (await database.query(`
+    SELECT revision FROM lucid_memory.memory_revisions WHERE ${revisionScope} ORDER BY position
+  `, scope)).rows.map(({ revision }) => revision);
+  assert.deepEqual(remains, edits.slice(2, 6).map(({ revision }) => revision));
+  await sdk.delete(target);
+  assert.equal((await database.query(`SELECT 1 FROM lucid_memory.memory_revisions WHERE ${revisionScope}`, scope)).rowCount, 0);
+  await assert.rejects(sdk.history(target), missing);
+  assert.deepEqual(await sdk.add(input, addOptions), receipt);
+
+  const soleEvidence = "fixture.history.delete";
+  const { id } = await sdk.add({ userId, text: "Synthetic predecessor without evidence" });
+  const live = await sdk.update({ userId, id, patch: { ifRevision: id, retainPrevious: true, evidenceRefs: [soleEvidence] } });
+  const deleteReview = await sdk.previewEvidenceWithdrawal({ userId, evidenceRef: soleEvidence });
+  assert.deepEqual(deleteReview.items, [{ id, revision: live.revision, action: "delete",
+    remainingEvidenceRefs: [], retainedRemoved: 1, retainedUpdated: 0 }]);
+  assert.equal((await database.query(`DELETE FROM lucid_memory.memory_revisions WHERE ${revisionScope}`,
+    [workspace, userId, id])).rowCount, 1);
+  const deleteApproval = { ...approval(deleteReview), evidenceRef: soleEvidence };
+  await assert.rejects(sdk.applyEvidenceWithdrawal(deleteApproval), conflict);
+  await assert.rejects(sdk.applyEvidenceWithdrawal({ ...deleteApproval, reviewToken: legacyToken(soleEvidence, id, live.revision) }), conflict);
+  assert.deepEqual(await sdk.get({ userId, id }), live);
+  const emptyHistoryReview = await sdk.previewEvidenceWithdrawal({ userId, evidenceRef: soleEvidence });
+  assert.deepEqual(emptyHistoryReview.items, [{ ...deleteReview.items[0], retainedRemoved: 0 }]);
+  assert.deepEqual(await sdk.applyEvidenceWithdrawal({ ...deleteApproval, reviewToken: emptyHistoryReview.reviewToken }),
+    { deletedIds: [id], keptIds: [] });
+  console.log(`History retention deadline, scope, restart and reviewed snapshot effects verified on PostgreSQL ${version.version.split(" ")[0]}.`);
+});
+
 test("compiled service and migration commands use a real isolated PostgreSQL 16 database", { timeout }, async (t) => {
   const fixture = createServiceFixture();
   t.after(fixture.close);
   const { database, container, dbPassword, apiKey, workspaceBKey, cursorSecret, logs, connectionString,
     mapping, version, service, workspace, adminEnv } = await fixture.initialize();
   const { start, runCommand } = fixture;
+  const stopStandalone = async (child) => {
+    const closed = once(child, "close", { signal: AbortSignal.timeout(8_000) });
+    void closed.catch(() => {}); // Preserve the signal assertion if the child has already exited.
+    assert.equal(child.kill("SIGTERM"), true);
+    assert.deepEqual(await closed, [0, null]);
+  };
   report(`loopback PostgreSQL ${version.version.split(" ")[0]}`);
 
   const user = "fixture-user-a";
@@ -1003,6 +1498,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       "SELECT current_setting('server_encoding') AS encoding, to_regnamespace('lucid_memory') IS NULL AS no_schema",
     );
     assert.deepEqual(rows, [{ encoding: "LATIN1", no_schema: true }], "Refused LATIN1 migration leaves no application schema");
+    const incompatibleHost = await start(incompatibleEnv);
+    try {
+      status(await request(service, "/health"), 200, "Status");
+      error(await request(service, "/ready"), 503, "unavailable");
+      error(await listing(service, apiKey, user), 503, "unavailable");
+    } finally {
+      await stopStandalone(incompatibleHost);
+    }
     await proveStandaloneCliMatrix({ database, connectionString, adminEnv, incompatibleUrl, service });
     const { rows: afterMatrix } = await incompatibleDatabase.query(
       "SELECT current_setting('server_encoding') AS encoding, to_regnamespace('lucid_memory') IS NULL AS no_schema",
@@ -1023,6 +1526,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
   console.log("Standalone startup verified: occupied loopback port failed cleanly with the bounded bind diagnostic.");
   await runCommand("status", 1, '"status":"unmigrated"');
+  const readinessStatus = async (expected, description) => {
+    let reply;
+    await until(async () => {
+      reply = await request(service, "/ready");
+      return reply.status === expected;
+    }, description, 10_750);
+    if (expected === 200) status(reply, 200, "Status");
+    else error(reply, 503, "unavailable");
+  };
   let child = await start();
   status(await request(service, "/health"), 200, "Status");
   error(await request(service, "/health?extra=yes"), 400, "validation_error");
@@ -1032,9 +1544,9 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("migrate", 0, '"status":"ready"');
   await runCommand("migrate", 0, '"status":"ready"');
   await runCommand("status", 0, '"status":"ready"');
-  status(await request(service, "/ready"), 200, "Status");
+  await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1148,13 +1660,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     receiptObserver.release(rollbackFailure);
     if (rollbackFailure) throw rollbackFailure;
   }
-  await assert.rejects(database.query(`
-    INSERT INTO lucid_memory.memories (workspace_id, user_id, id, text, metadata, created_at, updated_at, previous_revision)
-    VALUES ($1, $2, $3, 'synthetic migration fixture', '{}', now(), now(), $4)
-  `, [workspace, "fixture-migration-predecessor", randomUUID(), randomUUID()]),
-    (failure) => failure.code === "23514" && failure.constraint === "memory_previous_version_complete",
-    "Migration 004 rejects a partial predecessor snapshot");
-  console.log("Migration boundaries verified: the deferred receipt stayed in its owner scope and partial predecessors were rejected.");
+  console.log("Migration boundary verified: the deferred receipt stayed in its owner scope.");
 
   await database.query("CREATE DATABASE fixture_e01_legacy");
   const legacyUrl = new URL(connectionString);
@@ -1224,7 +1730,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -1252,16 +1758,19 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   }
 
 
-  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+  for (const baselineVersion of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]) {
     const dbName = `fixture_previous_${baselineVersion}`;
     await database.query(`CREATE DATABASE ${dbName}`);
     const previousUrl = new URL(connectionString);
     previousUrl.pathname = "/" + dbName;
     const previousEnv = { ...adminEnv, MEMORY_DATABASE_URL: previousUrl.toString() };
     const previous = new pg.Pool({ connectionString: previousUrl.toString() });
+    const embeddingIdentity = "9".repeat(64);
     const previousHost = createServer(createMemoryApp({
-      pool: previous, principals: [{ key: apiKey, workspace }], cursorSecret,
+      pool: previous, principals: [{ key: apiKey, workspace }, { key: workspaceBKey, workspace: "fixture-workspace-b" }],
+      cursorSecret,
       log: (event) => logs.push(JSON.stringify(event)),
+      embedding: { identity: embeddingIdentity, dimensions: 2, async embed() { return [1, 0]; } },
     }));
     try {
       const path = "packages/server/migrations/";
@@ -1276,6 +1785,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         ["008_consolidation_decisions.sql", "e21b1ddb684f309a90db701655986b4da02bf23a97f3944afefe55f3a2acd985"],
         ["009_semantic_index.sql", "cca1d5c5cf8ea87dc59130a4a5c78f15100cd3aa0ab948d826e77d3da8b7f8f7"],
         ["010_retention_batches.sql", "a6258166efd987386d586c374564ab65703eb20704be346a6aa43afa54d00c74"],
+        ["011_evidence_withdrawals.sql", "fe0c8d588e20bce5666ac4d5516865278ec9e55b52583e735e753ba2d5bb36df"],
+        ["012_withdrawal_attribution.sql", "e2dee91983324d955a919681675a2bad0487ddb82e8389618a2463e03105f566"],
+        ["013_withdrawal_audit.sql", "e6a1c3e437452f08b724a1ab378e0e924270ae1192e5050948db163358cbc07a"],
+        ["014_create_audit.sql", "8559dd70e0cb35ccf77e04b18c822d5781c51712baadc0c530441beda01797bd"],
+        ["015_guarded_patch_audit.sql", "f84b8de4149b1a8de729cb1a138f4959f6a76db1fb03b22f2bae2064db80df91"],
+        ["016_delete_audit.sql", "1f300c28f5b8898bc02d70c05b7d2402dae35844705fb0bd2f77524fc606cc58"],
+        ["017_index_audit.sql", "cdb551c4a264620338cc49b0bd61f932efe5b1eff3b3fe3223bdb0d5a0a5b55a"],
+        ["018_consolidation_audit.sql", "d7cc75a7a6d08d7407ae3cdecfdc9365acda1999145e4f40aabf6c2eb260138a"],
+        ["019_retention_audit.sql", "68235259afbf2d4afc61b2bad4c401fa8746ac835b16ca2867c35208d64982de"],
       ].slice(0, baselineVersion);
       const previousBase = `http://127.0.0.1:${await listen(previousHost)}`;
       const owner = "fixture-e02-legacy";
@@ -1308,7 +1826,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         await previous.query("UPDATE lucid_memory.memories SET edit_revision = $2 WHERE id = $1", [fixtures[0].id, existingToken]);
       }
       const olderSnapshot = { revision: randomUUID(), text: "schema four retained text", metadata: { fixture: "legacy" }, updated_at: time };
-      const oldestSnapshot = { ...olderSnapshot, revision: randomUUID(), text: "schema five older retained text" };
+      const retainedOnlyEvidence = "Legacy.Retained-Only";
+      const oldestSnapshot = {
+        ...olderSnapshot, revision: randomUUID(), text: "schema five older retained text",
+        ...(baselineVersion === 11 ? {
+          change_reason: "Archived schema-11 correction",
+          evidence_refs: [retainedOnlyEvidence],
+          consolidated_from: { id: fixtures[1].id, revision: fixtures[1].id },
+        } : {}),
+      };
       if (baselineVersion >= 4) {
         await previous.query(`
           UPDATE lucid_memory.memories SET edit_revision = $2, previous_revision = $3, previous_text = $4,
@@ -1329,36 +1855,302 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         await previous.query("UPDATE lucid_memory.memories SET evidence_refs=$2, previous_evidence_refs=$3 WHERE id=$1",
           [fixtures[0].id, currentEvidence, previousEvidence]);
       }
-      const embeddingIdentity = "9".repeat(64);
+      if (baselineVersion === 4) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_text = NULL WHERE id = $1", [fixtures[0].id]),
+          { code: "23514", constraint: "memory_previous_version_complete" });
+      }
+      if (baselineVersion === 5) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1",
+          [fixtures[0].id, JSON.stringify(Array.from({ length: 5 }, () => oldestSnapshot))]),
+        { code: "23514", constraint: "memory_older_versions_bounded" });
+      }
+      if (baselineVersion === 6) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_change_reason = $2 WHERE id = $1",
+          [fixtures[0].id, "é".repeat(257)]), { code: "23514", constraint: "memory_previous_reason_bounded" });
+      }
+      if (baselineVersion === 7) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_evidence_refs = $2 WHERE id = $1",
+          [fixtures[0].id, Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index)]),
+        { code: "23514", constraint: "memory_previous_evidence_refs_bounded" });
+      }
+      if (baselineVersion === 8) {
+        await assert.rejects(previous.query("UPDATE lucid_memory.memories SET previous_consolidated_id = $2 WHERE id = $1",
+          [fixtures[0].id, fixtures[1].id]), { code: "23514", constraint: "memory_previous_consolidation_complete" });
+      }
       if (baselineVersion >= 9) {
         await previous.query(`
           UPDATE lucid_memory.memories SET embedding_revision=edit_revision, embedding_identity=$2, embedding=ARRAY[1, 0]
           WHERE id=$1
         `, [fixtures[0].id, embeddingIdentity]);
       }
-      const retainedBatch = { workspace_id: workspace, user_id: owner, batch: "9".repeat(64) };
-      if (baselineVersion === 10) {
+      const digest = (value) => createHash("sha256").update(value).digest("hex");
+      const deletedId = fixtures[1].id;
+      const retainedBatch = { workspace_id: workspace, user_id: owner, batch: digest(JSON.stringify([[deletedId, deletedId]])) };
+      if (baselineVersion >= 10) {
         await previous.query("INSERT INTO lucid_memory.retention_batches VALUES ($1, $2, $3)",
           [retainedBatch.workspace_id, retainedBatch.user_id, retainedBatch.batch]);
+      }
+      const evidenceRef = "Legacy.Withdrawn";
+      const reviewed = [[fixtures[1].id, fixtures[1].id]];
+      const reviewToken = createHmac("sha256", cursorSecret)
+        .update(JSON.stringify(["evidence-withdrawal-review-v1", workspace, owner, evidenceRef, reviewed])).digest("hex");
+      const withdrawn = {
+        workspace_id: workspace, user_id: owner, evidence_hash: digest(evidenceRef),
+        review_hash: digest(JSON.stringify([reviewToken, reviewed])), deleted_ids: [fixtures[1].id], kept_ids: [],
+      };
+      const principalId = baselineVersion >= 12 ? "fixture-legacy-withdrawal-principal" : null;
+      const actor = baselineVersion >= 12 ? "operator:legacy-review" : null;
+      const historicalEvents = [];
+      let historicalAnchor;
+      const historicalDecisions = [];
+      if (baselineVersion >= 11) {
+        await previous.query(`
+          INSERT INTO lucid_memory.evidence_withdrawals
+            (workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids)
+          VALUES ($1, $2, $3, $4, $5, $6)
+        `, Object.values(withdrawn));
+        if (baselineVersion >= 12) {
+          await previous.query("UPDATE lucid_memory.evidence_withdrawals SET principal_id = $1, actor = $2", [principalId, actor]);
+        }
+        if (baselineVersion >= 13) {
+          const effects = [[fixtures[1].id, fixtures[1].id, null, 0, 0]];
+          const previousHash = "0".repeat(64);
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 1, "evidence.withdrawn", workspace, owner, "1", previousHash,
+            time, principalId, withdrawn.review_hash, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                approval_digest, effects, previous_hash, event_hash)
+            VALUES ($1, $2, 1, 1, 'evidence.withdrawn', $3, $4, $5, $6, $7, $8) RETURNING *
+          `, [workspace, owner, time, principalId, withdrawn.review_hash, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+          await previous.query("UPDATE lucid_memory.evidence_withdrawals SET audit_sequence = 1");
+        }
+        if (baselineVersion >= 14) {
+          const effects = [[fixtures[0].id, fixtures[0].id]];
+          const previousHash = historicalEvents[0].event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "memory.created", workspace, owner, "2", previousHash,
+            time, principalId, null, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 2, 2, 'memory.created', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+        }
+        if (baselineVersion >= 15) {
+          const effects = [[fixtures[0].id, fixtures[0].id, existingToken]];
+          const previousHash = historicalEvents.at(-1).event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "memory.patched", workspace, owner, "3", previousHash,
+            time, principalId, null, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 3, 2, 'memory.patched', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+        }
+        if (baselineVersion >= 16) {
+          const id = randomUUID();
+          const effects = [[id, id]];
+          const previousHash = historicalEvents.at(-1).event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "memory.deleted", workspace, owner, "4", previousHash, time, principalId, null, effects,
+          ]));
+          await previous.query(`
+            INSERT INTO lucid_memory.memories (workspace_id, user_id, id, created_at, updated_at, deleted_at)
+            VALUES ($1, $2, $3, $4, $4, $4)
+          `, [workspace, owner, id, time]);
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 4, 2, 'memory.deleted', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+        }
+        if (baselineVersion >= 17) {
+          const [keep, remove] = fixtures;
+          const effects = [[keep.id, existingToken]];
+          const previousHash = historicalEvents.at(-1).event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "memory.indexed", workspace, owner, "5", previousHash, time, principalId, null, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 5, 2, 'memory.indexed', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+          historicalDecisions.push(["reject", keep.id, keep.id], ["approve", olderSnapshot.revision, existingToken]);
+          for (const [decision, reviewed, resulting] of historicalDecisions) {
+            await previous.query(`
+              INSERT INTO lucid_memory.consolidation_decisions
+                (workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision, reviewed_remove_revision, decision, keep_revision)
+              VALUES ($1, $2, $3, $4, $5, $4, $6, $7)
+            `, [workspace, owner, keep.id, remove.id, reviewed, decision, resulting]);
+          }
+        }
+        if (baselineVersion === 18) {
+          const [keep, remove] = fixtures;
+          const effects = [[keep.id, keep.id, keep.id], [remove.id, remove.id, remove.id]];
+          const previousHash = historicalEvents.at(-1).event_hash;
+          const eventHash = digest(JSON.stringify([
+            "lucid-memory-audit", 2, "consolidation.rejected", workspace, owner, "6", previousHash, time, principalId, null, effects,
+          ]));
+          const { rows: [event] } = await previous.query(`
+            INSERT INTO lucid_memory.withdrawal_audit_events
+              (workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                effects, previous_hash, event_hash)
+            VALUES ($1, $2, 6, 2, 'consolidation.rejected', $3, $4, $5, $6, $7) RETURNING *
+          `, [workspace, owner, time, principalId, JSON.stringify(effects), previousHash, eventHash]);
+          historicalEvents.push(event);
+        }
+      }
+      if (historicalEvents.length) {
+        const { sequence, event_hash } = historicalEvents.at(-1);
+        historicalAnchor = { workspace_id: workspace, user_id: owner, sequence, event_hash };
+      }
+      if (baselineVersion >= 20) {
+        const normalized = await readFile(path + "020_normalized_revisions.sql", "utf8");
+        const checksum = "eae9e2f478e22c0864d0c2c89ceb78f904c3d9ad3cd5b0c26231518d75d2198b";
+        assert.equal(createHash("sha256").update(normalized).digest("hex"), checksum);
+        await previous.query(normalized);
+        await previous.query("INSERT INTO lucid_memory.schema_migrations VALUES (20, $1, $2)", [checksum, time]);
+      }
+      if (baselineVersion === 21) {
+        const intervals = await readFile(path + "021_point_in_time.sql", "utf8");
+        const checksum = "2b7c1c7dfb50d77d2c60a31ba476b5d0714b78127f5663c605f3eeb4ff6d8634";
+        assert.equal(createHash("sha256").update(intervals).digest("hex"), checksum);
+        await previous.query(intervals);
+        await previous.query("INSERT INTO lucid_memory.schema_migrations VALUES (21, $1, $2)", [checksum, time]);
       }
       const before = (await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows;
       const ledgerBefore = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
       await runCommand("status", 1, '"status":"unmigrated"', previousEnv);
       error(await request(previousBase, "/ready"), 503, "unavailable");
+      if (baselineVersion === 19) {
+        const [{ id }] = fixtures;
+        const marker = "synthetic-private-malformed-timestamp";
+        for (const malformed of [{ text: false }, { updated_at: marker }]) {
+          const source = [{ ...oldestSnapshot, ...malformed }];
+          await previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1", [id, JSON.stringify(source)]);
+          await assert.rejects(migrate(previous), (failure) =>
+            failure.message === "Retained revision data must be repaired before migration." &&
+            failure.detail === undefined && !JSON.stringify(failure).includes(marker));
+          const { rows: [witness] } = await previous.query(`
+            SELECT older_versions, to_regclass('lucid_memory.memory_revisions') IS NULL AS absent
+            FROM lucid_memory.memories WHERE id = $1
+          `, [id]);
+          assert.deepEqual(witness, { older_versions: source, absent: true });
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows, ledgerBefore);
+        }
+        await previous.query("UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1", [id, JSON.stringify([oldestSnapshot])]);
+      }
+      if (baselineVersion === 19) {
+        await previous.query(`
+          CREATE FUNCTION lucid_memory.delay_fixture_cutover() RETURNS event_trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF current_query() LIKE '%CREATE TABLE lucid_memory.memory_revisions%' THEN
+              PERFORM pg_sleep(3.6);
+            END IF;
+          END $$;
+          CREATE EVENT TRIGGER delay_fixture_cutover ON ddl_command_start WHEN TAG IN ('CREATE TABLE')
+          EXECUTE FUNCTION lucid_memory.delay_fixture_cutover();
+        `);
+        try {
+          const bounded = new URL(previousUrl);
+          bounded.searchParams.set("options", "-c statement_timeout=400ms");
+          await runCommand("migrate", 1, "Migration failed", { ...previousEnv, MEMORY_DATABASE_URL: bounded.href });
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows, ledgerBefore);
+          await runCommand("migrate", 0, '"status":"ready"', previousEnv);
+        } finally {
+          await previous.query("DROP EVENT TRIGGER delay_fixture_cutover; DROP FUNCTION lucid_memory.delay_fixture_cutover()");
+        }
+        console.log("Revision 20 migration verified: malformed data and the configured SQL timeout rolled back, then a slow cutover succeeded.");
+      }
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
+      if (baselineVersion === 21) {
+        const { rows: [history] } = await previous.query(`
+          SELECT count(*)::integer AS snapshots, count(history_expires_at)::integer AS with_deadline
+          FROM lucid_memory.memory_revisions WHERE workspace_id = $1 AND user_id = $2
+        `, [workspace, owner]);
+        assert.deepEqual(history, { snapshots: 2, with_deadline: 0 });
+      }
       if (baselineVersion >= 9) {
         assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows,
-          baselineVersion === 10 ? [retainedBatch] : []);
-        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, []);
+          baselineVersion >= 10 ? [retainedBatch] : []);
+        if (baselineVersion >= 11) {
+          const previousClient = createMemoryClient({ baseUrl: previousBase, apiKey });
+          const replay = await previousClient.applyEvidenceWithdrawal({
+            userId: owner, evidenceRef, reviewToken, actor: "service:fixture-replay",
+            items: reviewed.map(([id, revision]) => ({ id, revision })),
+          });
+          assert.deepEqual(replay, { deletedIds: withdrawn.deleted_ids, keptIds: [] });
+          if (baselineVersion === 11) {
+            await assert.rejects(previous.query("UPDATE lucid_memory.evidence_withdrawals SET actor = $1", ["service:fixture"]), {
+              code: "23514", constraint: "evidence_withdrawal_attribution_format",
+            });
+          }
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, [
+            { ...withdrawn, principal_id: principalId, actor, audit_sequence: historicalEvents[0]?.sequence ?? null },
+          ]);
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
+            historicalEvents);
+          console.log(`Withdrawal audit migration verified: a schema-${baselineVersion} receipt replayed without an audit backfill.`);
+        } else {
+          assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.evidence_withdrawals")).rows, []);
+        }
         const { rows } = await previous.query(`
           SELECT embedding_revision, embedding_identity, embedding FROM lucid_memory.memories WHERE id=$1
         `, [fixtures[0].id]);
         assert.deepEqual(rows, [{ embedding_revision: existingToken, embedding_identity: embeddingIdentity, embedding: [1, 0] }]);
+      }
+      if (baselineVersion === 16) {
+        const [{ id }] = fixtures;
+        const existing = createMemoryClient({ baseUrl: previousBase, apiKey });
+        assert.deepEqual(await existing.indexMemory({ userId: owner, id, ifRevision: existingToken }), {
+          id, revision: existingToken,
+        });
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
+          historicalEvents);
+        console.log("Semantic audit upgrade verified: schema-16 projections and historical delete events carry forward without a backfill.");
+      }
+      if (baselineVersion === 17) {
+        const [keep, remove] = fixtures;
+        const client = createMemoryClient({ baseUrl: previousBase, apiKey });
+        for (const [decision, keepRevision, resulting] of historicalDecisions) {
+          assert.deepEqual(await client.decideConsolidation({
+            userId: owner, keepId: keep.id, removeId: remove.id, keepRevision, removeRevision: remove.id, decision,
+          }), { decision, keepId: keep.id, removeId: remove.id, keepRevision: resulting });
+        }
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
+          historicalEvents);
+        console.log("Consolidation audit upgrade verified: schema-17 approval and rejection receipts replay without a backfill.");
+      }
+      if (baselineVersion === 18) {
+        const client = createMemoryClient({ baseUrl: previousBase, apiKey });
+        assert.deepEqual(await client.applyRetention({
+          userId: owner, createdThrough: "0001-01-01T00:00:00.000Z", items: [{ id: deletedId, revision: deletedId }],
+        }), { deletedIds: [deletedId] });
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.retention_batches")).rows, [retainedBatch]);
+        assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence")).rows,
+          historicalEvents);
+        console.log("Retention audit upgrade verified: a schema-18 retention receipt and historical consolidation event survived without an audit backfill.");
       }
       const { rows: [unwritten] } = await previous.query(`
         SELECT count(*) = 2 AND bool_and(edit_revision IS NULL) AS no_backfill FROM lucid_memory.memories
@@ -1382,12 +2174,15 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
           AND conname = 'deleted_memory_has_no_edit_revision'
       `);
       assert.equal(constraint.convalidated, false);
+      let migratedEdit;
       for (const item of fixtures) {
         const replay = status(await add(previousBase, apiKey, owner, item.key, item.text, undefined, item.source), 201, "Receipt");
         assert.deepEqual(replay, { id: item.id, created_at: time });
         const lookup = await byId(previousBase, apiKey, owner, item.id);
-        if (item.deleted) error(lookup, 404, "not_found");
-        else {
+        if (item.deleted) {
+          error(lookup, 404, "not_found");
+          status(await byId(previousBase, apiKey, owner, item.id, "DELETE"), 204);
+        } else {
           const record = status(lookup, 200, "Memory");
           assert.equal(record.source_ref, item.source);
           assert.deepEqual(record.evidence_refs, baselineVersion >= 7 ? currentEvidence : undefined);
@@ -1407,6 +2202,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
             const updated = status(await byId(previousBase, apiKey, owner, item.id, "PATCH",
               { text: "revision six correction", if_revision: record.revision, retain_history: true, change_reason: changeReason, ...evidence }),
             200, "Memory");
+            migratedEdit = updated;
             const history = status(await revisionsOf(previousBase, apiKey, owner, item.id), 200, "RevisionHistoryResult");
             assert.equal(history.current_revision, updated.revision);
             assert.deepEqual(updated.evidence_refs, evidence.evidence_refs);
@@ -1418,19 +2214,130 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
         }
       }
       assert.deepEqual((await previous.query("SELECT * FROM lucid_memory.add_receipts ORDER BY memory_id")).rows, before);
+      if (baselineVersion === 11) {
+        const [live] = fixtures;
+        const args = { userId: owner, evidenceRef: retainedOnlyEvidence };
+        const client = createMemoryClient({ baseUrl: previousBase, apiKey });
+        const otherWorkspace = createMemoryClient({ baseUrl: previousBase, apiKey: workspaceBKey });
+        const noMatches = { items: [], nextCursor: null };
+        assert.deepEqual(await client.lookupEvidence(args), {
+          items: [{ id: live.id, currentRevision: migratedEdit.revision, live: false, retained: true }], nextCursor: null,
+        });
+        assert.deepEqual(await client.lookupEvidence({ ...args, userId: `${owner}-other` }), noMatches);
+        assert.deepEqual(await otherWorkspace.lookupEvidence(args), noMatches);
+        const cleared = status(await byId(previousBase, apiKey, owner, live.id, "PATCH",
+          { if_revision: migratedEdit.revision, text: "Synthetic edit without history retention" }), 200, "Memory");
+        assert.deepEqual(status(await historyOf(previousBase, apiKey, owner, live.id), 200, "PreviousResult"),
+          { current_revision: cleared.revision, previous: null });
+        assert.deepEqual(status(await revisionsOf(previousBase, apiKey, owner, live.id), 200, "RevisionHistoryResult"),
+          { current_revision: cleared.revision, items: [] });
+        assert.deepEqual(await client.lookupEvidence(args), noMatches);
+        console.log("Schema-11 history upgrade verified: revision order, evidence, change reason, consolidation lineage, scope isolation and clearing.");
+      }
+      if (historicalAnchor) {
+        const auditRows = () => previous.query("SELECT * FROM lucid_memory.withdrawal_audit_events ORDER BY sequence");
+        const created = status(await add(previousBase, apiKey, owner, "fixture-post-upgrade-create", "Synthetic post-upgrade create"),
+          201, "Receipt");
+        const currentClient = createMemoryClient({ baseUrl: previousBase, apiKey });
+        assert.deepEqual(await currentClient.indexMemory({ userId: owner, id: created.id, ifRevision: created.id }), {
+          id: created.id, revision: created.id,
+        });
+        status(await byId(previousBase, apiKey, owner, created.id.toUpperCase(), "DELETE"), 204);
+        const { rows: [tombstone] } = await previous.query(`
+          SELECT deleted_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+        `, [workspace, owner, created.id]);
+        const { rows } = await auditRows();
+        assert.deepEqual(rows.slice(0, historicalEvents.length), historicalEvents);
+        const events = rows.map((event) => ({ ...event, occurred_at: event.occurred_at.toISOString() }));
+        const suffix = events.slice(historicalEvents.length);
+        assert.equal(suffix.length, 4, "One edit, one create, one index and one direct delete extend the original checkpoint.");
+        const [edit, create, indexed, deletion] = suffix;
+        assert.equal(indexed.operation, "memory.indexed");
+        assert.equal(indexed.approval_digest, null);
+        assert.equal(indexed.principal_id, "legacy");
+        assert.deepEqual(indexed.effects, [[created.id, created.id]]);
+        assert.equal(edit.operation, "memory.patched");
+        assert.equal(edit.approval_digest, null);
+        assert.deepEqual(edit.effects, [[migratedEdit.id, existingToken, migratedEdit.revision]]);
+        assert.equal(edit.occurred_at, migratedEdit.updated_at);
+        assert.equal(edit.principal_id, "legacy");
+        assert.equal(create.operation, "memory.created");
+        assert.deepEqual(create.effects, [[created.id, created.id]]);
+        assert.equal(create.occurred_at, created.created_at);
+        assert.equal(create.principal_id, "legacy");
+        assert.equal(deletion.operation, "memory.deleted");
+        assert.equal(deletion.approval_digest, null);
+        assert.deepEqual(deletion.effects, [[created.id, created.id]]);
+        assert.equal(deletion.occurred_at, tombstone.deleted_at.toISOString());
+        assert.equal(deletion.principal_id, "legacy");
+        const head = { ...historicalAnchor, sequence: deletion.sequence, event_hash: deletion.event_hash };
+        assert.deepEqual(verifyChain(head, suffix, historicalAnchor), {
+          from_exclusive: historicalAnchor.sequence, anchored_through: deletion.sequence, supplied_through: deletion.sequence,
+          pending_count: 0,
+        });
+        const anchored = verifyChain(head, events);
+        assert.equal(anchored.anchored_through, deletion.sequence);
+        assert.deepEqual(verifyReceipt({
+          approval_digest: withdrawn.review_hash, deleted_ids: withdrawn.deleted_ids, kept_ids: [],
+        }, events, events.length), { sequence: "1", principal_id: principalId });
+        const [memoryId, previousRevision, resultingRevision] = edit.effects[0];
+        for (const [sequence, version, operation, digestValue, effects] of [
+          ["1", 1, "evidence.withdrawn", null, events[0].effects],
+          [create.sequence, 1, "memory.created", null, create.effects],
+          [create.sequence, 2, "memory.created", withdrawn.review_hash, create.effects],
+          [create.sequence, 2, "memory.created", null, []],
+          [create.sequence, 2, "memory.created", null, [[created.id, fixtures[0].id]]],
+          [edit.sequence, 1, "memory.patched", null, edit.effects],
+          [edit.sequence, 2, "memory.patched", withdrawn.review_hash, edit.effects],
+          [edit.sequence, 2, "memory.patched", null, [[memoryId, previousRevision, previousRevision]]],
+          [edit.sequence, 2, "memory.patched", null, [[memoryId, "9E363A78-6EA8-43D2-A807-91F33D497431", resultingRevision]]],
+          [edit.sequence, 2, "memory.patched", null, [[memoryId, previousRevision, null]]],
+          [edit.sequence, 2, "memory.patched", null, [[memoryId, previousRevision, resultingRevision, "extra"]]],
+          [edit.sequence, 2, "memory.patched", null, [...edit.effects, ...edit.effects]],
+          [indexed.sequence, 1, "memory.indexed", null, indexed.effects],
+          [indexed.sequence, 2, "memory.indexed", withdrawn.review_hash, indexed.effects],
+          [indexed.sequence, 2, "memory.indexed", null, []],
+          [indexed.sequence, 2, "memory.indexed", null, [[created.id, null]]],
+          [indexed.sequence, 2, "memory.indexed", null, [[created.id, "9E363A78-6EA8-43D2-A807-91F33D497431"]]],
+          [indexed.sequence, 2, "memory.indexed", null, [[created.id, created.id, "embedding"]]],
+          [indexed.sequence, 2, "memory.indexed", null, [...indexed.effects, ...indexed.effects]],
+          [deletion.sequence, 1, "memory.deleted", null, deletion.effects],
+          [deletion.sequence, 2, "memory.deleted", withdrawn.review_hash, deletion.effects],
+          [deletion.sequence, 2, "memory.deleted", null, []],
+          [deletion.sequence, 2, "memory.deleted", null, [[created.id]]],
+          [deletion.sequence, 2, "memory.deleted", null, [[created.id, created.id, "extra"]]],
+          [deletion.sequence, 2, "memory.deleted", null, [[created.id, "9E363A78-6EA8-43D2-A807-91F33D497431"]]],
+          [deletion.sequence, 2, "memory.deleted", null, [[created.id, null]]],
+          [deletion.sequence, 2, "memory.deleted", null, [...deletion.effects, ...deletion.effects]],
+        ]) {
+          await assert.rejects(previous.query(`
+            UPDATE lucid_memory.withdrawal_audit_events
+            SET format_version = $2, operation = $3, approval_digest = $4, effects = $5
+            WHERE sequence = $1
+          `, [sequence, version, operation, digestValue, JSON.stringify(effects)]),
+          { code: "23514", constraint: "withdrawal_audit_events_mutation_check" });
+        }
+        assert.deepEqual((await auditRows()).rows, rows);
+        console.log(`Audit migration verified: schema-${baselineVersion} checkpoint, retained revisions and receipts survive the upgrade.`);
+      }
       if (baselineVersion === 2) {
+        const [legacy] = fixtures;
+        const updated = status(await byId(previousBase, apiKey, owner, legacy.id, "PATCH",
+          { text: "Synthetic unguarded edit of pre-revision memory" }), 200, "Memory");
+        assert.notEqual(updated.revision, legacy.id);
+        const { rows } = await previous.query(`
+          SELECT sequence::text, operation, principal_id, effects FROM lucid_memory.withdrawal_audit_events
+          WHERE workspace_id = $1 AND user_id = $2
+        `, [workspace, owner]);
+        assert.deepEqual(rows, [{ sequence: "1", operation: "memory.patched", principal_id: "legacy",
+          effects: [[legacy.id, legacy.id, updated.revision]] }]);
         reportRevision("revision-2 upgrade preserved preexisting records and receipts without a rewrite");
+        console.log("Mutation audit verified: unguarded edit audited the initial revision of a migrated legacy record.");
       } else if (baselineVersion === 3) {
         const { rows: [snapshot] } = await previous.query(`
-          SELECT count(*) = 2 AND bool_and(previous_revision IS NULL AND previous_text IS NULL
-            AND previous_metadata IS NULL AND previous_updated_at IS NULL) AS empty FROM lucid_memory.memories
+          SELECT count(*) = 2 AND bool_and(${noRetainedRevisions}) AS empty FROM lucid_memory.memories
         `);
         assert.equal(snapshot.empty, true);
-        const { rows: [constraint] } = await previous.query(`
-          SELECT convalidated FROM pg_constraint WHERE conrelid = 'lucid_memory.memories'::regclass
-            AND conname = 'memory_previous_version_complete'
-        `);
-        assert.equal(constraint.convalidated, false);
         error(await historyOf(previousBase, apiKey, owner, fixtures[1].id), 404, "not_found");
         reportHistory("revision-3 upgrade preserved edit tokens and receipts without inventing history");
       } else if (baselineVersion === 6) {
@@ -1525,10 +2432,12 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   error(await request(scoped, endpoint + "/search", {
     key: apiKey, method: "POST", body: { user_id: user, query: "synthetic semantic request", mode: "semantic" },
   }), 503, "semantic_unavailable");
+  await proveAuditorScope({ database, workspace, cursorSecret });
+  await provePointInTimeReads({ database, service, apiKey, workspace, workspaceBKey, cursorSecret });
   await proveConsolidationDiscovery({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
   await proveConsolidationPreview({ baseUrl: scoped, apiKey, workspaceBKey });
   await proveEvidenceLookup({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
-  const withdrawalReplay = await exerciseEvidenceWithdrawal({ database, apiKey, workspace, workspaceBKey, cursorSecret });
+  const withdrawalReplay = await exerciseEvidenceWithdrawal({ database, apiKey, workspace, workspaceBKey, cursorSecret, logs });
   await proveRetentionPreview({ baseUrl: scoped, apiKey, workspaceBKey, database });
   await proveProfileRefresh({ baseUrl: scoped, apiKey, workspaceBKey, database });
   const retentionReplay = await proveRetentionApply({ baseUrl: scoped, apiKey, workspaceBKey, database, workspace });
@@ -1797,28 +2706,36 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const patchEdit = (body, key = apiKey, owner = editOwner) => byId(scoped, key, owner, editId, "PATCH", body);
   for (const invalid of [{ if_revision: startEdit.revision }, { text: "bad edit", if_revision: null },
     { text: "bad edit", if_revision: "bad" }]) error(await patchEdit(invalid), 400, "validation_error");
-  const held = await database.connect();
-  let competingEdits;
-  try {
-    await held.query("BEGIN");
-    await held.query("SELECT id FROM lucid_memory.memories WHERE id = $1 FOR UPDATE", [editId]);
-    competingEdits = Promise.allSettled(["revisionwinnera", "revisionwinnerb"].map((text) =>
-      patchEdit({ text, if_revision: startEdit.revision.toUpperCase() })));
-    await until(async () => {
-      const { rows: [waiters] } = await database.query(`
-        SELECT count(*)::integer AS count FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%AS matches%'
-      `);
-      return waiters.count === 2;
-    }, "two independently blocked scoped edits", 3000);
-  } finally {
-    await held.query("ROLLBACK");
-    held.release();
-  }
-  const edits = (await competingEdits).map((reply) => {
-    assert.equal(reply.status, "fulfilled");
-    return reply.value;
-  });
+  const behindEditBarrier = async (count, submit) => {
+    const held = await database.connect();
+    try {
+      await held.query("BEGIN");
+      await held.query("SELECT id FROM lucid_memory.memories WHERE id = $1 FOR UPDATE", [editId]);
+      await submit(() => until(async () => {
+        const { rows: [waiters] } = await database.query(`
+          SELECT count(*)::integer AS count FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%AS matches%'
+        `);
+        return waiters.count === count;
+      }, `${count} blocked scoped edits`, 3000));
+    } finally {
+      await held.query("ROLLBACK");
+      held.release();
+    }
+  };
+  const raceEdits = async (patches) => {
+    let pending;
+    await behindEditBarrier(patches.length, async (wait) => {
+      pending = Promise.allSettled(patches.map((body) => patchEdit(body)));
+      await wait();
+    });
+    return (await pending).map((reply) => {
+      assert.equal(reply.status, "fulfilled");
+      return reply.value;
+    });
+  };
+  const edits = await raceEdits(["revisionwinnera", "revisionwinnerb"].map((text) =>
+    ({ text, if_revision: startEdit.revision.toUpperCase() })));
   assert.deepEqual(edits.map((result) => result.status).sort(), [200, 409]);
   const winner = status(edits.find((result) => result.status === 200), 200, "Memory");
   assert.notEqual(winner.revision, startEdit.revision);
@@ -1830,13 +2747,72 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(status(await byId(scoped, apiKey, editOwner, editId), 200, "Memory"), winner);
   error(await patchEdit({ text: "forbidden overwrite", if_revision: startEdit.revision }, apiKey, otherUser), 404, "not_found");
   error(await patchEdit({ text: "forbidden overwrite", if_revision: startEdit.revision }, workspaceBKey), 404, "not_found");
+  error(await patchEdit({ text: "forbidden unguarded overwrite" }, apiKey, otherUser), 404, "not_found");
+  error(await patchEdit({ text: "forbidden unguarded overwrite" }, workspaceBKey), 404, "not_found");
+  error(await patchEdit({ text: "unauthenticated unguarded overwrite" }, ""), 401, "unauthenticated");
+
   const unconditional = status(await patchEdit({ text: winner.text }), 200, "Memory");
   assert.notEqual(unconditional.revision, winner.revision, "Every successful edit invalidates its old token.");
   error(await patchEdit({ text: "stale after unconditional", if_revision: winner.revision }), 409, "revision_conflict");
-  const edited = status(await patchEdit({ text: "revisionkept", if_revision: unconditional.revision }), 200, "Memory");
+  const edited = status(await patchEdit({ text: unconditional.text, if_revision: unconditional.revision }), 200, "Memory");
   assert.notEqual(edited.revision, unconditional.revision);
+  const racingPatches = [{ text: "unguardedracea" }, { text: "unguardedraceb" }];
+  const racingResults = (await raceEdits(racingPatches)).map((reply) => status(reply, 200, "Memory"));
+  assert.deepEqual(racingResults.map(({ text }) => text), racingPatches.map(({ text }) => text));
+  const raceLast = status(await byId(scoped, apiKey, editOwner, editId), 200, "Memory");
+  const raceFirst = racingResults.find(({ revision }) => revision !== raceLast.revision);
+  assert.ok(raceFirst && racingResults.some(({ revision }) => revision === raceLast.revision));
+
+  const lostPatch = { text: "syntheticlostunguardededit" };
+  await behindEditBarrier(1, async (wait) => {
+    const payload = JSON.stringify(lostPatch);
+    const url = `${service}${endpoint}/${editId}?${new URLSearchParams({ user_id: editOwner })}`;
+    const abandoned = socketRequest(url, { method: "PATCH", headers: {
+      authorization: `Bearer ${apiKey}`, "content-type": "application/json", "content-length": Buffer.byteLength(payload),
+    } });
+    abandoned.on("error", () => {});
+    try {
+      abandoned.end(payload);
+      await wait();
+    } finally {
+      abandoned.destroy();
+    }
+  });
+  let lostEdit;
+  await until(async () => {
+    const current = status(await byId(scoped, apiKey, editOwner, editId), 200, "Memory");
+    if (current.text !== lostPatch.text) return false;
+    lostEdit = current;
+    return true;
+  }, "commit of the unguarded edit whose response was lost");
+
   assert.deepEqual(status(await add(scoped, apiKey, editOwner, "edit-race", "revisionbaseline", {}, reference), 201, "Receipt"), editSeed);
+  const readEditEvents = async () => (await database.query(`
+    SELECT sequence::text, operation, principal_id, occurred_at, effects FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 ORDER BY sequence
+  `, [workspace, editOwner])).rows;
+  const patchEvent = (sequence, previous, result) => ({
+    sequence, operation: "memory.patched", principal_id: "legacy", occurred_at: new Date(result.updated_at),
+    effects: [[editId, previous.revision, result.revision]],
+  });
+  const editEvents = await readEditEvents();
+  assert.deepEqual(editEvents, [
+    { sequence: "1", operation: "memory.created", principal_id: "legacy", occurred_at: new Date(editSeed.created_at),
+      effects: [[editId, editId]] },
+    patchEvent("2", startEdit, winner),
+    patchEvent("3", winner, unconditional),
+    patchEvent("4", unconditional, edited),
+    patchEvent("5", edited, raceFirst),
+    patchEvent("6", raceFirst, raceLast),
+    patchEvent("7", raceLast, lostEdit),
+  ]);
+  const { rows: foreignEditEvents } = await database.query(`
+    SELECT sequence FROM lucid_memory.withdrawal_audit_events
+    WHERE (workspace_id <> $1 OR user_id <> $2) AND effects @> $3::jsonb
+  `, [workspace, editOwner, JSON.stringify([[editId]])]);
+  assert.deepEqual(foreignEditEvents, []);
   reportRevision("one concurrent conditional edit won and scoped conflicts preserved state");
+  console.log("Mutation audit verified: unguarded contenders recorded distinct ordered revisions.");
 
   const historyOwner = "fixture-e03-history";
   const originalMetadata = { keeper: "synthetic-history-metadata" };
@@ -1947,29 +2923,29 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     text: "reason without history", change_reason: "Rejected correction",
   }), 400, "validation_error");
   await assert.rejects(database.query(
-    "UPDATE lucid_memory.memories SET previous_change_reason = $2 WHERE id = $1", [extendedId, "é".repeat(257)],
-  ), (failure) => failure.code === "23514" && failure.constraint === "memory_previous_reason_bounded",
-  "Migration 006 rejects an over-cap reason");
-  for (const [column, constraint] of [
-    ["evidence_refs", "memory_evidence_refs_bounded"], ["previous_evidence_refs", "memory_previous_evidence_refs_bounded"],
-  ]) {
-    await assert.rejects(database.query(`UPDATE lucid_memory.memories SET ${column} = $2 WHERE id = $1`,
-      [extendedId, Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index)]),
-    (failure) => failure.code === "23514" && failure.constraint === constraint);
-  }
+    "UPDATE lucid_memory.memory_revisions SET change_reason = $2 WHERE memory_id = $1", [extendedId, "é".repeat(257)],
+  ), { code: "23514", constraint: "memory_revision_reason_bounded" });
+  const tooManyRefs = Array.from({ length: 9 }, (_, index) => "Fixture.OverCap-" + index);
+  await assert.rejects(database.query("UPDATE lucid_memory.memories SET evidence_refs = $2 WHERE id = $1",
+    [extendedId, tooManyRefs]), { code: "23514", constraint: "memory_evidence_refs_bounded" });
+  await assert.rejects(database.query("UPDATE lucid_memory.memory_revisions SET evidence_refs = $2 WHERE memory_id = $1",
+    [extendedId, tooManyRefs]), { code: "23514", constraint: "memory_revision_evidence_refs_bounded" });
   assert.deepEqual(await inspectExtended(), expectedExtended);
   assert.deepEqual((await revisionClient.get(extendedScope)).evidenceRefs, raceEvidence[winnerIndex]);
   assert.deepEqual((await revisionClient.search({ userId: extendedOwner, query: expectedExtended.items[0].text })).items, []);
   await assert.rejects(revisionClient.history({ ...extendedScope, userId: otherUser }), { status: 404, code: "not_found" });
   error(await revisionsOf(scoped, workspaceBKey, extendedOwner, extendedId), 404, "not_found");
-  await assert.rejects(database.query(
-    "UPDATE lucid_memory.memories SET older_versions = $2::jsonb WHERE id = $1",
-    [extendedId, JSON.stringify(Array.from({ length: 5 }, () => snapshotOf({
-      revision: randomUUID(), text: "over-cap fixture snapshot", metadata: {}, updated_at: fixed,
-    })))],
-  ), (failure) => failure.code === "23514" && failure.constraint === "memory_older_versions_bounded",
-  "Migration 005 rejects five older versions when the immediate predecessor is already retained.");
-  assert.deepEqual(await inspectExtended(), expectedExtended);
+  const { rows: [storage] } = await database.query(`
+    SELECT array_agg(revision ORDER BY position DESC) AS revisions
+    FROM lucid_memory.memory_revisions WHERE workspace_id=$1 AND user_id=$2 AND memory_id=$3
+  `, [workspace, extendedOwner, extendedId]);
+  assert.deepEqual(storage.revisions, expectedExtended.items.map(({ revision }) => revision));
+  const { rows: [legacyStorage] } = await database.query(`
+    SELECT count(*)::int AS columns FROM information_schema.columns
+    WHERE table_schema='lucid_memory' AND table_name='memories' AND
+      (left(column_name, 9) = 'previous_' OR column_name = 'older_versions')
+  `);
+  assert.equal(legacyStorage.columns, 0);
   console.log("Revision history verified: five predecessors in commit order with tied timestamps, one concurrent winner, and scoped reads.");
 
   const pagingUser = "fixture-pages";
@@ -2332,7 +3308,16 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(status(await add(service, apiKey, user, "concurrent-key", content, {}), 201, "Receipt"), concurrent);
   await assertConflictingReplay();
   console.log("Create replay verified: concurrent different-payload creates left one linked row and receipt through restart.");
-  assert.equal(status(await add(service, apiKey, user, "lost-response-key", "syntheticlostresponse"), 201, "Receipt").id, lostId);
+  const recoveredCreate = status(await add(service, apiKey, user, "lost-response-key", "syntheticlostresponse"), 201, "Receipt");
+  assert.equal(recoveredCreate.id, lostId);
+  const { rows: recoveredAudit } = await database.query(`
+    SELECT event.principal_id, event.occurred_at, event.effects
+    FROM lucid_memory.withdrawal_audit_events AS event
+    WHERE workspace_id = $1 AND user_id = $2 AND operation = 'memory.created'
+      AND effects = jsonb_build_array(jsonb_build_array($3::text, $3::text))
+  `, [workspace, user, lostId]);
+  assert.deepEqual(recoveredAudit,
+    [{ principal_id: "legacy", occurred_at: new Date(recoveredCreate.created_at), effects: [[lostId, lostId]] }]);
   assert.deepEqual(status(await add(service, apiKey, user, "fixture-key", content, { z: [1, 2], a: true }), 201, "Receipt"), first);
   error(await byId(service, apiKey, user, first.id), 404, "not_found");
   assert.deepEqual(status(await listing(service, apiKey, pagingUser, 2, page1.next_cursor), 200, "ListResult").items.map((item) => item.id), order.slice(1));
@@ -2346,12 +3331,30 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await assertUnicodeRoundTrip();
   console.log("Unicode persistence verified: exact owner scope, text, metadata keys and original receipts survived restart.");
 
-  assert.deepEqual(status(await byId(service, apiKey, editOwner, editId), 200, "Memory"), edited);
+  assert.deepEqual(status(await byId(service, apiKey, editOwner, editId), 200, "Memory"), lostEdit);
+  error(await byId(service, apiKey, editOwner, editId, "PATCH",
+    { text: unconditional.text, if_revision: unconditional.revision }), 409, "revision_conflict");
+  assert.deepEqual(await readEditEvents(), editEvents, "Retry with the original guard after restart adds no event.");
+  const reissued = status(await byId(service, apiKey, editOwner, editId, "PATCH", lostPatch), 200, "Memory");
+  assert.equal(reissued.text, lostEdit.text);
+  assert.notEqual(reissued.revision, lostEdit.revision);
+  const reissuedEvents = [...editEvents, patchEvent("8", lostEdit, reissued)];
+  assert.deepEqual(await readEditEvents(), reissuedEvents, "Reissuing an unguarded edit after restart adds one event.");
   status(await byId(service, apiKey, editOwner, editId, "DELETE"), 204);
-  error(await byId(service, apiKey, editOwner, editId, "PATCH", { text: "late edit", if_revision: edited.revision }), 404, "not_found");
-  const { rows: [clearedEdit] } = await database.query("SELECT edit_revision FROM lucid_memory.memories WHERE id = $1", [editId]);
+  const { rows: [clearedEdit] } = await database.query(`
+    SELECT edit_revision, deleted_at FROM lucid_memory.memories WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+  `, [workspace, editOwner, editId]);
   assert.equal(clearedEdit.edit_revision, null);
-  await assert.rejects(database.query("UPDATE lucid_memory.memories SET edit_revision=$2 WHERE id=$1", [editId, edited.revision]),
+  assert.ok(clearedEdit.deleted_at instanceof Date);
+  const deletedEvents = [...reissuedEvents, {
+    sequence: "9", operation: "memory.deleted", principal_id: "legacy", occurred_at: clearedEdit.deleted_at,
+    effects: [[editId, reissued.revision]],
+  }];
+  assert.deepEqual(await readEditEvents(), deletedEvents, "The direct DELETE adds one event for the last live revision.");
+  error(await byId(service, apiKey, editOwner, editId, "PATCH", { text: "late edit", if_revision: reissued.revision }), 404, "not_found");
+  error(await byId(service, apiKey, editOwner, editId, "PATCH", lostPatch), 404, "not_found");
+  assert.deepEqual(await readEditEvents(), deletedEvents, "A tombstone cannot append an edit event.");
+  await assert.rejects(database.query("UPDATE lucid_memory.memories SET edit_revision=$2 WHERE id=$1", [editId, reissued.revision]),
     (failure) => failure.code === "23514" && failure.constraint === "deleted_memory_has_no_edit_revision",
     "Migration 003 rejects an edit revision on a tombstone");
   reportRevision("service restart kept the edit token and deletion scrubbed it");
@@ -2418,10 +3421,45 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
 
   reportHistory("opted-in edits kept one scoped predecessor and stale and failed writes left it unchanged");
 
+  await database.query(`
+    CREATE FUNCTION lucid_memory.fixture_suppress_retained_write() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RETURN NULL; END $$;
+    CREATE TRIGGER fixture_suppress_retained_insert BEFORE INSERT ON lucid_memory.memory_revisions
+      FOR EACH ROW WHEN (NEW.memory_id = '${historyId}') EXECUTE FUNCTION lucid_memory.fixture_suppress_retained_write();
+    CREATE TRIGGER fixture_suppress_prune BEFORE DELETE ON lucid_memory.memory_revisions
+      FOR EACH ROW WHEN (OLD.memory_id = '${historyId}') EXECUTE FUNCTION lucid_memory.fixture_suppress_retained_write();
+  `);
+  try {
+    const before = status(await revisionsOf(service, apiKey, historyOwner, historyId), 200, "RevisionHistoryResult");
+    const auditRows = () => database.query(`
+      SELECT sequence, event_hash FROM lucid_memory.withdrawal_audit_events
+      WHERE workspace_id=$1 AND user_id=$2 ORDER BY sequence
+    `, [workspace, historyOwner]).then(({ rows }) => rows);
+    const audit = await auditRows();
+    const assertUnchanged = async () => {
+      assert.deepEqual(status(await byId(service, apiKey, historyOwner, historyId), 200, "Memory"), retried);
+      assert.deepEqual(status(await revisionsOf(service, apiKey, historyOwner, historyId), 200, "RevisionHistoryResult"), before);
+      assert.deepEqual(await auditRows(), audit);
+    };
+    error(await byId(service, apiKey, historyOwner, historyId, "PATCH", {
+      text: "synthetic suppressed snapshot", if_revision: retried.revision, retain_history: true,
+    }), 500, "internal_error");
+    await assertUnchanged();
+    error(await byId(service, apiKey, historyOwner, historyId, "PATCH", { text: "synthetic suppressed prune" }), 500, "internal_error");
+    error(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 500, "internal_error");
+    await assertUnchanged();
+  } finally {
+    await database.query(`
+      DROP TRIGGER fixture_suppress_retained_insert ON lucid_memory.memory_revisions;
+      DROP TRIGGER fixture_suppress_prune ON lucid_memory.memory_revisions;
+      DROP FUNCTION lucid_memory.fixture_suppress_retained_write();
+    `);
+  }
+
   status(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 204);
   status(await byId(service, apiKey, historyOwner, historyId, "DELETE"), 204);
   const { rows: [scrubbed] } = await database.query(`
-    SELECT previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL AND previous_updated_at IS NULL AS clean
+    SELECT ${noRetainedRevisions} AS clean
     FROM lucid_memory.memories WHERE id = $1
   `, [historyId]);
   assert.equal(scrubbed.clean, true);
@@ -2461,9 +3499,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await restartedRevisionClient.delete(extendedScope);
   await assert.rejects(inspectExtended(restartedRevisionClient), { status: 404, code: "not_found" });
   const { rows: [extendedTombstone] } = await database.query(`
-    SELECT older_versions IS NULL AND previous_revision IS NULL AND previous_text IS NULL
-      AND previous_metadata IS NULL AND previous_updated_at IS NULL AND previous_change_reason IS NULL
-      AND evidence_refs IS NULL AND previous_evidence_refs IS NULL AS clean
+    SELECT deleted_at IS NOT NULL AND evidence_refs IS NULL AND ${noRetainedRevisions} AS clean
     FROM lucid_memory.memories WHERE id=$1
   `, [extendedId]);
   assert.equal(extendedTombstone.clean, true);
@@ -2480,20 +3516,21 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     ["delete", "DELETE-first overlap rejected the waiting guarded edit and kept the content-free tombstone and receipt."],
   ]) {
     const race = await prepareGuardedDelete({ database, workspace, base: scoped, key: apiKey, owner: "fixture-guarded-delete-" + first });
-    const lastWrite = race.assertResponses(first, await race.overlap(first));
-    await race.assertDeleted(lastWrite);
+    const lastLive = race.assertResponses(first, await race.overlap(first));
+    await race.assertDeleted(lastLive);
     console.log("Guarded delete verified: " + proof);
   }
 
   const { rows: [applied] } = await database.query("SELECT checksum FROM lucid_memory.schema_migrations WHERE version=1");
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum='fixture-checksum-mismatch' WHERE version=1");
-  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(503, "readiness to detect the incompatible checksum");
   await database.query("UPDATE lucid_memory.schema_migrations SET checksum=$1 WHERE version=1", [applied.checksum]);
+  await readinessStatus(200, "readiness to recover after repairing the checksum");
   const { rows: [ahead] } = await database.query(`
     INSERT INTO lucid_memory.schema_migrations (version, checksum)
     SELECT max(version) + 1, 'fixture-incompatible' FROM lucid_memory.schema_migrations RETURNING version
   `);
-  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(503, "readiness to detect the future schema revision");
   error(await listing(service, apiKey, user), 503, "unavailable");
   await runCommand("status", 1, '"status":"incompatible"');
   await runCommand("migrate", 1, "Migration failed");
@@ -2504,7 +3541,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const roleUrl = new URL(connectionString);
   roleUrl.searchParams.set("options", "-c role=phase1a_read_only");
   await runCommand("status", 1, '"status":"unavailable"', { ...adminEnv, MEMORY_DATABASE_URL: roleUrl.toString() });
-  status(await request(service, "/ready"), 200, "Status");
+  await readinessStatus(200, "readiness to recover after removing the future schema revision");
 
   const interruptedOwner = "fixture-backend-loss";
   const interruptedKey = "backend-loss-create-key";
@@ -2578,7 +3615,8 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.deepEqual(Object.keys(unavailableCreate.body), ["error"]);
   assert.deepEqual(Object.keys(unavailableCreate.body.error).sort(), ["code", "message", "request_id"]);
   status(await request(service, "/health"), 200, "Status");
-  status(await request(service, "/ready"), 200, "Status");
+  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(200, "the same service to revalidate after backend termination");
   assert.equal(child.exitCode, null, "the standalone process stays alive after backend loss");
   assert.equal(child.signalCode, null, "backend loss does not signal the standalone process");
 
@@ -2617,10 +3655,21 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT USAGE ON SCHEMA lucid_memory TO phase1a_runtime_grants;
     GRANT SELECT ON lucid_memory.schema_migrations TO phase1a_runtime_grants;
     GRANT SELECT, INSERT, UPDATE ON lucid_memory.memories TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON lucid_memory.memory_revisions TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.add_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.withdrawal_audit_events TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT, UPDATE ON lucid_memory.history_holds TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.memory_erase_receipts TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.history_prune_receipts TO phase1a_runtime_grants;
+    GRANT INSERT ON lucid_memory.lexical_recall_receipts TO phase1a_runtime_grants;
+    REVOKE EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) TO phase1a_runtime_grants;
+    REVOKE EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) TO phase1a_runtime_grants;
   `);
   const writableUrl = new URL(connectionString);
   writableUrl.searchParams.set("options", "-c role=phase1a_runtime_grants");
@@ -2638,6 +3687,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.memories', 'SELECT') AND
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'SELECT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'INSERT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'DELETE') AND
              has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
              has_table_privilege('lucid_memory.add_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
@@ -2645,21 +3698,31 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
              has_table_privilege('lucid_memory.retention_batches', 'INSERT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
-             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AS has_grants
+             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_holds', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'UPDATE') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.memory_erase_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.memory_erase_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_prune_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_prune_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.lexical_recall_receipts', 'INSERT') AND
+             NOT has_table_privilege('lucid_memory.lexical_recall_receipts', 'SELECT,UPDATE,DELETE,TRUNCATE') AND
+             has_function_privilege('lucid_memory.valid_history_prune_audit_effects(jsonb)', 'EXECUTE') AND
+             has_function_privilege('lucid_memory.valid_retention_audit_effects(jsonb)', 'EXECUTE') AND
+             NOT has_table_privilege('lucid_memory.withdrawal_audit_events', 'UPDATE,DELETE,TRUNCATE') AS has_grants
     `);
     assert.deepEqual(witness, { role: "phase1a_runtime_grants", mode: "on", has_grants: true });
   } finally {
     await observer.end();
   }
   console.log("Read-only fixture observed: PostgreSQL read-only transactions with all required runtime grants.");
-  const stopStandalone = async () => {
-    const closed = once(child, "close", { signal: AbortSignal.timeout(8_000) });
-    void closed.catch(() => {}); // Preserve the signal assertion if the child has already exited.
-    assert.equal(child.kill("SIGTERM"), true);
-    assert.deepEqual(await closed, [0, null]);
-  };
   const restartWith = async (environment) => {
-    await stopStandalone();
+    await stopStandalone(child);
     child = await start(environment);
   };
   await restartWith(readOnlyEnv);
@@ -2696,22 +3759,95 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   status(await request(service, "/ready"), 200, "Status");
   const restartedClient = createMemoryClient({ baseUrl: service, apiKey });
   assert.deepEqual(await restartedClient.decideConsolidation(decisionReplay.approve), decisionReplay.receipt);
+  assert.deepEqual(await restartedClient.decideConsolidation(decisionReplay.rejected), decisionReplay.rejectedReceipt);
+  await decisionReplay.assertAuditReplay();
   console.log("Consolidation decision verified: the content-free approval receipt replayed through the restarted standalone service.");
+  await database.query("REVOKE DELETE ON lucid_memory.memory_revisions FROM phase1a_runtime_grants");
+  await readinessStatus(503, "background validation to detect revoked retained revision deletion grant");
+  await database.query("GRANT DELETE ON lucid_memory.memory_revisions TO phase1a_runtime_grants");
+  await readinessStatus(200, "the restricted service to revalidate after restoring retained revision grants");
+
   await database.query("REVOKE INSERT ON lucid_memory.consolidation_decisions FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await database.query("GRANT INSERT ON lucid_memory.consolidation_decisions TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring consolidation decision grants");
   assert.deepEqual(await restartedClient.applyRetention(retentionReplay.approval), retentionReplay.receipt);
+  await retentionReplay.assertAuditReplay();
   await database.query("REVOKE INSERT ON lucid_memory.retention_batches FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await database.query("GRANT INSERT ON lucid_memory.retention_batches TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring retention batch grants");
+  await database.query("REVOKE EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await database.query("GRANT EXECUTE ON FUNCTION lucid_memory.valid_retention_audit_effects(jsonb) TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring the retention validator grant");
+  for (const [table, privilege] of [
+    ["history_holds", "UPDATE"], ["history_hold_receipts", "INSERT"], ["history_prune_receipts", "INSERT"],
+    ["memory_erase_receipts", "INSERT"], ["lexical_recall_receipts", "INSERT"],
+  ]) {
+    await database.query(`REVOKE ${privilege} ON lucid_memory.${table} FROM phase1a_runtime_grants`);
+    await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+    await database.query(`GRANT ${privilege} ON lucid_memory.${table} TO phase1a_runtime_grants`);
+    await runCommand("status", 0, '"status":"ready"', writableEnv);
+  }
+  await database.query("REVOKE EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await readinessStatus(503, "the restricted service to observe the revoked history pruning validator grant");
+  await database.query("GRANT EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring the history pruning validator grant");
+  const restrictedOwner = "fixture-retention-restricted-role";
+  assert.deepEqual(await restartedClient.pruneHistory({
+    userId: restrictedOwner, idempotencyKey: "restricted-prune",
+  }), { prunedCount: 0 });
+  assert.deepEqual(await restartedClient.setHistoryHold({
+    userId: restrictedOwner, held: true, idempotencyKey: "restricted-set",
+  }), { held: true });
+  assert.deepEqual(await restartedClient.setHistoryHold({
+    userId: restrictedOwner, held: false, idempotencyKey: "restricted-release",
+  }), { held: false });
+  const restrictedRecord = await restartedClient.add({ userId: restrictedOwner, text: "Synthetic restricted retention" });
+  assert.deepEqual(await restartedClient.applyRetention({
+    userId: restrictedOwner, createdThrough: restrictedRecord.createdAt,
+    items: [{ id: restrictedRecord.id, revision: restrictedRecord.id }],
+  }), { deletedIds: [restrictedRecord.id] });
+  console.log("Retention audit grants verified: denying and restoring validator EXECUTE changed readiness and explicit grants allowed a new batch.");
   console.log("Retention apply verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   assert.deepEqual(await restartedClient.applyEvidenceWithdrawal(withdrawalReplay.approval), withdrawalReplay.receipt);
+  assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
+  assert.deepEqual(await restartedClient.add(withdrawalReplay.withdrawnInput, withdrawalReplay.addOptions), withdrawalReplay.removed);
+  await withdrawalReplay.assertAuditReplay();
+  const legacyWithdrawalScope = { userId: "fixture-legacy-withdrawal-principal", evidenceRef: "Fixture.Unused.Legacy" };
+  const legacyPreview = await restartedClient.previewEvidenceWithdrawal(legacyWithdrawalScope);
+  assert.deepEqual(await restartedClient.applyEvidenceWithdrawal({
+    ...legacyWithdrawalScope, reviewToken: legacyPreview.reviewToken, items: [],
+  }), { deletedIds: [], keptIds: [] });
+  assert.deepEqual((await database.query(`
+    SELECT principal_id, actor FROM lucid_memory.evidence_withdrawals WHERE workspace_id = $1 AND user_id = $2
+  `, [workspace, legacyWithdrawalScope.userId])).rows, [{ principal_id: "legacy", actor: null }]);
   await database.query("REVOKE INSERT ON lucid_memory.evidence_withdrawals FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await readinessStatus(503, "background validation to detect revoked withdrawal grants without a write");
+  assertUnavailable(await listing(service, apiKey, readOnlyOwner));
   await database.query("GRANT INSERT ON lucid_memory.evidence_withdrawals TO phase1a_runtime_grants");
   await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring withdrawal grants");
+  await database.query("REVOKE INSERT ON lucid_memory.withdrawal_audit_events FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await readinessStatus(503, "background validation to detect revoked audit grants without a write");
+  await database.query("GRANT INSERT ON lucid_memory.withdrawal_audit_events TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring audit grants");
+  await database.query("REVOKE SELECT ON lucid_memory.memories FROM phase1a_runtime_grants");
+  status(await request(service, "/ready"), 200, "Status");
+  assertUnavailable(await listing(service, apiKey, readOnlyOwner));
+  assertUnavailable(await request(service, "/ready"));
+  await database.query("GRANT SELECT ON lucid_memory.memories TO phase1a_runtime_grants");
+  await readinessStatus(200, "the restricted service to revalidate after an actual memory query failed");
+  console.log("Readiness monitor verified: detected unused grant drift without a write, invalidated on a failed read, and recovered on the same listener.");
   console.log("Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart.");
   const writableReceipt = status(await submitReadOnly(), 201, "Receipt");
   assert.deepEqual(Object.keys(writableReceipt).sort(), ["created_at", "id"]);
@@ -2728,9 +3864,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const installed = process.env.LUCID_TEST_SDK_ARTIFACTS;
   sandboxDocker("stop", "--time", "1", container);
   status(await request(service, "/health"), 200, "Status");
-  error(await request(service, "/ready"), 503, "unavailable");
+  await readinessStatus(503, "readiness to detect the PostgreSQL outage");
   if (installed) await exerciseExportUnavailable(installed, service, apiKey);
   await runCommand("status", 1, '"status":"unavailable"');
+  await stopStandalone(child);
+  child = await start();
+  status(await request(service, "/health"), 200, "Status");
+  error(await request(service, "/ready"), 503, "unavailable");
+  error(await listing(service, apiKey, user), 503, "unavailable");
   sandboxDocker("start", container);
   assert.equal(sandboxDocker("port", container, "5432/tcp"), mapping);
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after database recovery");
@@ -2829,11 +3970,115 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await assertDrainedCreate("Bearer rotation and replay must keep one linked record and receipt.");
   const continued = status(await listing(service, replacementBearer, pagingUser, 2, page1.next_cursor), 200, "ListResult");
   assert.ok(isDeepStrictEqual(continued, originalPage), "Bearer rotation keeps the exact old cursor continuation.");
-  await stopStandalone();
+  const credentialsDirectory = await mkdtemp(join(tmpdir(), "memory-rotation-fixture-"));
+  t.after(() => rm(credentialsDirectory, { recursive: true, force: true }));
+  const keysFile = join(credentialsDirectory, "credentials.json");
+  const pendingKeysFile = join(credentialsDirectory, "credentials.next.json");
+  const fileEnv = { ...adminEnv, MEMORY_API_KEYS_FILE: keysFile };
+  delete fileEnv.MEMORY_API_KEY;
+  delete fileEnv.MEMORY_WORKSPACE_ID;
+  const overlapBearer = randomBytes(32).toString("hex");
+  const expiredBearer = randomBytes(32).toString("hex");
+  const readerBearer = randomBytes(32).toString("hex");
+  const credential = (key, workspaceId = workspace, principalId = "legacy") => ({
+    key_sha256: createHash("sha256").update(key).digest("hex"), workspace_id: workspaceId, principal_id: principalId,
+  });
+  const oldCredential = credential(replacementBearer);
+  const newCredential = { ...credential(overlapBearer), role: "write" };
+  const readerCredential = { ...credential(readerBearer), role: "read" };
+  const expiredCredential = { ...credential(expiredBearer), not_after: "2000-01-01T00:00:00Z" };
+  const otherCredential = credential(workspaceBKey, "fixture-workspace-b", "synthetic-other-host");
+  const privateInvalidFile = "{synthetic-private-credential-file-marker";
+  async function installCredentials(contents) {
+    await writeFile(pendingKeysFile, contents, { mode: 0o600 });
+    await rename(pendingKeysFile, keysFile);
+  }
+  await installCredentials(privateInvalidFile);
+  await runCommand("start", 1, "Set MEMORY_API_KEYS_FILE to an absolute path to a valid credential file.", fileEnv);
+  await installCredentials(JSON.stringify([oldCredential, expiredCredential, otherCredential]));
+  await restartWith(fileEnv);
+  error(await byId(service, expiredBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
+  error(await byId(service, overlapBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
+  assert.ok(isDeepStrictEqual(status(await byId(service, replacementBearer, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation));
+
+  async function reloadCredentials(contents, event) {
+    const marker = `"event":"${event}"`;
+    const seen = () => logs.join("").split(marker).length;
+    const previousCount = seen();
+    await installCredentials(contents);
+    assert.equal(child.kill("SIGHUP"), true);
+    await until(() => seen() > previousCount, "expected safe credential reload result");
+    assert.equal(child.exitCode, null);
+    status(await request(service, "/ready"), 200, "Status");
+  }
+
+  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential, readerCredential];
+  const stillServing = Promise.all(Array.from({ length: 12 }, () => byId(service, replacementBearer, drainOwner, drainedReceipt.id)));
+  void stillServing.catch(() => {});
+  await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
+  assert.ok((await stillServing).every((result) => result.status === 200));
+  const overlappingReceipts = await Promise.all([replacementBearer, overlapBearer].map((key) =>
+    add(service, key, drainOwner, drainKey, drainText)));
+  assert.ok(overlappingReceipts.every((result) => isDeepStrictEqual(status(result, 201, "Receipt"), drainedReceipt)));
+  error(await byId(service, workspaceBKey, drainOwner, drainedReceipt.id), 404, "not_found");
+  error(await byId(service, overlapBearer, otherUser, drainedReceipt.id), 404, "not_found");
+  error(await listing(service, workspaceBKey, pagingUser, 2, page1.next_cursor), 400, "invalid_cursor");
+  const reader = createMemoryClient({ baseUrl: service, apiKey: readerBearer });
+  const writer = createMemoryClient({ baseUrl: service, apiKey: overlapBearer });
+  const administrator = createMemoryClient({ baseUrl: service, apiKey: replacementBearer });
+  for (const restricted of [reader, writer]) {
+    await assert.rejects(restricted.applyRetention(retentionReplay.approval), { status: 403, code: "forbidden" });
+  }
+  assert.deepEqual(await administrator.applyRetention(retentionReplay.approval), retentionReplay.receipt);
+  await retentionReplay.assertAuditReplay();
+  assert.deepEqual(status(await byId(service, readerBearer, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation);
+  error(await byId(service, readerBearer, otherUser, drainedReceipt.id), 404, "not_found");
+  await assert.rejects(reader.add({ userId: drainOwner, text: drainText }, { idempotencyKey: drainKey }),
+    (failure) => failure.code === "forbidden" && failure.status === 403 && !failure.retryable);
+  await assert.rejects(writer.applyEvidenceWithdrawal(withdrawalReplay.approval),
+    (failure) => failure.code === "forbidden" && failure.status === 403);
+  const changedAssertion = { ...withdrawalReplay.approval, actor: "service:fixture-rotated-assertion" };
+  assert.deepEqual(await administrator.applyEvidenceWithdrawal(changedAssertion), withdrawalReplay.receipt);
+  assert.deepEqual(await writer.add(withdrawalReplay.withdrawnInput, withdrawalReplay.addOptions), withdrawalReplay.removed);
+  assert.deepEqual(await withdrawalReplay.readAttribution(), withdrawalReplay.firstAttribution);
+  await withdrawalReplay.assertAuditReplay();
+  await assertDrainedCreate("Denied replay must preserve the original scoped record and receipt.");
+
+  const demoted = { ...newCredential, role: "read" };
+  const demotedSnapshot = [oldCredential, demoted, expiredCredential, otherCredential, readerCredential];
+  await reloadCredentials(JSON.stringify(demotedSnapshot), "credentials_reloaded");
+  status(await byId(service, overlapBearer, drainOwner, drainedReceipt.id), 200, "Memory");
+  error(await add(service, overlapBearer, drainOwner, drainKey, drainText), 403, "forbidden");
+  await reloadCredentials(JSON.stringify([{ ...newCredential, role: "synthetic-invalid-role" }]), "credentials_reload_failed");
+  error(await add(service, overlapBearer, drainOwner, drainKey, drainText), 403, "forbidden");
+  await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
+  assert.deepEqual(status(await add(service, overlapBearer, drainOwner, drainKey, drainText), 201, "Receipt"), drainedReceipt);
+
+  await reloadCredentials(privateInvalidFile, "credentials_reload_failed");
+  for (const key of [replacementBearer, overlapBearer]) {
+    assert.ok(isDeepStrictEqual(status(await byId(service, key, drainOwner, drainedReceipt.id), 200, "Memory"), beforeRotation));
+  }
+  await reloadCredentials(JSON.stringify(overlapping.slice(1)), "credentials_reloaded");
+  error(await byId(service, replacementBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
+  error(await add(service, replacementBearer, drainOwner, drainKey, drainText), 401, "unauthenticated");
+  assert.ok(isDeepStrictEqual(status(await listing(service, overlapBearer, pagingUser, 2, page1.next_cursor), 200, "ListResult"),
+    originalPage));
+  const retiredPid = child.pid;
+  await restartWith(fileEnv);
+  assert.notEqual(child.pid, retiredPid, "Persisted replacement is usable on a fresh start.");
+  assert.ok(isDeepStrictEqual(status(await add(service, overlapBearer, drainOwner, drainKey, drainText), 201, "Receipt"), drainedReceipt));
+  await assertDrainedCreate("File rotation, restart and replay must keep one linked record and receipt.");
+  assert.deepEqual((await database.query(bootQuery)).rows[0].started, databaseBeforeRotation);
+  console.log("Credential file rotation verified: overlap, reload recovery, expiry, scoped replay and revocation survived restart.");
+  await stopStandalone(child);
+  await proveStartupDrain(database, fileEnv, service);
   const logged = logs.join("");
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));
-  for (const privateValue of [...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
+  const rotationPrivate = [overlapBearer, expiredBearer, readerBearer, keysFile, privateInvalidFile, otherCredential.principal_id,
+    "synthetic-invalid-role", "service:fixture-rotated-assertion",
+    ...overlapping.map(({ key_sha256 }) => key_sha256)];
+  for (const privateValue of [...rotationPrivate, ...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,
     connectionString, user, reference, exactRef, variantRef, filterText, ...unicodeUsers, ...unicodeTexts, unicodeKey,
     ...unicodeUsers.map((owner) => new URLSearchParams({ user_id: owner }).toString()),
     startEdit.revision, winner.revision, edited.revision, historyId, lockEdit.text,

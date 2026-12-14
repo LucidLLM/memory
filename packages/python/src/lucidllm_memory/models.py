@@ -20,6 +20,28 @@ class Status:
 
 
 @dataclass(frozen=True, slots=True)
+class AuditEventHeader:
+    workspace_id: str
+    user_id: str
+    sequence: str
+    format_version: int
+    operation: str
+    occurred_at: datetime
+    principal_id: str
+    previous_hash: str
+    event_hash: str
+
+
+type AuditEffect = tuple[str, str] | tuple[str, str, str | None] | tuple[str, str, str | None, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEvent(AuditEventHeader):
+    approval_digest: str | None
+    effects: list[AuditEffect]
+
+
+@dataclass(frozen=True, slots=True)
 class Receipt:
     id: str
     created_at: datetime
@@ -91,6 +113,16 @@ class RetentionTarget(TypedDict):
 @dataclass(frozen=True, slots=True)
 class RetentionApplyReceipt:
     deleted_ids: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryPruneReceipt:
+    pruned_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryHoldReceipt:
+    held: bool
 
 
 @dataclass(frozen=True, slots=True)

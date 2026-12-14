@@ -55,7 +55,7 @@ const fixtures = {
   deleted: "restoredeleted", activeKey: "fixture-replay-active", deletedKey: "fixture-replay-deleted",
   activeBefore: "beforeactive", activeRef: "Compose.Active-01", deletedRef: "Compose.Deleted-02",
 };
-const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql"];
+const migrationFiles = ["001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql", "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql", "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql", "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql", "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql", "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql", "023_history_holds.sql", "024_history_pruning.sql", "025_memory_erasure.sql", "026_lexical_recall_receipts.sql"];
 const ledgerChecksums = migrationFiles.map((file) =>
   createHash("sha256").update(readFileSync(`packages/server/migrations/${file}`)).digest("hex"));
 const endpoint = "/v1/memories";
@@ -162,6 +162,13 @@ function assertRuntimePrivileges(project) {
       AND NOT has_schema_privilege('memory_runtime', 'lucid_memory', 'CREATE')
       AND NOT has_table_privilege('memory_runtime', 'lucid_memory.schema_migrations', 'INSERT,UPDATE,DELETE,TRUNCATE')
       AND NOT has_table_privilege('memory_runtime', 'lucid_memory.memories', 'DELETE,TRUNCATE')
+      AND CASE WHEN to_regclass('lucid_memory.memory_revisions') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.memory_revisions', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.memory_revisions', 'INSERT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.memory_revisions', 'UPDATE')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.memory_revisions', 'DELETE')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.memory_revisions', 'TRUNCATE')
+        ELSE true END
       AND NOT has_table_privilege('memory_runtime', 'lucid_memory.add_receipts', 'UPDATE,DELETE,TRUNCATE')
       AND CASE WHEN to_regclass('lucid_memory.consolidation_decisions') IS NOT NULL THEN
         has_table_privilege('memory_runtime', 'lucid_memory.consolidation_decisions', 'SELECT')
@@ -177,6 +184,25 @@ function assertRuntimePrivileges(project) {
         has_table_privilege('memory_runtime', 'lucid_memory.evidence_withdrawals', 'SELECT')
         AND has_table_privilege('memory_runtime', 'lucid_memory.evidence_withdrawals', 'INSERT')
         AND NOT has_table_privilege('memory_runtime', 'lucid_memory.evidence_withdrawals', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.memory_erase_receipts') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.memory_erase_receipts', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.memory_erase_receipts', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.memory_erase_receipts', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.history_prune_receipts') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.history_prune_receipts', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.history_prune_receipts', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.history_prune_receipts', 'UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.lexical_recall_receipts') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.lexical_recall_receipts', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.lexical_recall_receipts', 'SELECT,UPDATE,DELETE,TRUNCATE')
+        ELSE true END
+      AND CASE WHEN to_regclass('lucid_memory.withdrawal_audit_events') IS NOT NULL THEN
+        has_table_privilege('memory_runtime', 'lucid_memory.withdrawal_audit_events', 'SELECT')
+        AND has_table_privilege('memory_runtime', 'lucid_memory.withdrawal_audit_events', 'INSERT')
+        AND NOT has_table_privilege('memory_runtime', 'lucid_memory.withdrawal_audit_events', 'UPDATE,DELETE,TRUNCATE')
         ELSE true END
       AND NOT pg_has_role('memory_runtime', 'memory_migrator', 'MEMBER');
   `);
@@ -245,8 +271,10 @@ async function verifyPostgresDiagnostics(project, url) {
 
 const scrubbedTombstone = `deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL
   AND search_vector IS NULL AND source_ref IS NULL AND edit_revision IS NULL
-  AND previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL AND previous_updated_at IS NULL
-  AND older_versions IS NULL AND previous_change_reason IS NULL`;
+  AND NOT EXISTS (
+    SELECT 1 FROM lucid_memory.memory_revisions AS retained
+    WHERE retained.workspace_id = memories.workspace_id AND retained.user_id = memories.user_id AND retained.memory_id = memories.id
+  )`;
 
 const retentionRestoreUser = "fixture-post-backup-retention";
 const retentionRestoreSearch = "retentionrestorefixture";
@@ -389,7 +417,12 @@ function assertDatabaseState(project, records) {
     SELECT count(*) = 1 FROM lucid_memory.memories
      WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}' AND id = '${records.active.id}'
        AND deleted_at IS NULL AND source_ref = '${fixtures.activeRef}' AND edit_revision = '${records.revision}'
-       AND previous_revision = '${records.previous.revision}' AND previous_text = '${fixtures.activeBefore}';
+       AND EXISTS (
+         SELECT 1 FROM lucid_memory.memory_revisions AS retained
+         WHERE retained.workspace_id = memories.workspace_id AND retained.user_id = memories.user_id
+           AND retained.memory_id = memories.id AND retained.revision = '${records.previous.revision}'
+           AND retained.text = '${fixtures.activeBefore}'
+       );
     SELECT count(*) = 1 FROM lucid_memory.memories
      WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}' AND id = '${records.deleted.id}'
        AND ${scrubbedTombstone};
@@ -608,9 +641,14 @@ async function runEarlierImageRollback(earlierDirectory, earlier, candidate) {
       SELECT count(*) = 1 FROM lucid_memory.memories
       WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}' AND id = '${deleted.id}'
         AND deleted_at IS NOT NULL AND text IS NULL AND metadata IS NULL AND search_vector IS NULL
-        ${schema >= 4 ? `AND source_ref IS NULL AND edit_revision IS NULL
-          AND previous_revision IS NULL AND previous_text IS NULL AND previous_metadata IS NULL
-          AND previous_updated_at IS NULL` : ""};
+        ${schema >= 4 ? "AND source_ref IS NULL AND edit_revision IS NULL" : ""}
+        ${schema >= 4 && schema < 20 ? `AND previous_revision IS NULL AND previous_text IS NULL
+          AND previous_metadata IS NULL AND previous_updated_at IS NULL` : ""}
+        ${schema >= 20 ? `AND NOT EXISTS (
+          SELECT 1 FROM lucid_memory.memory_revisions AS retained
+          WHERE retained.workspace_id = memories.workspace_id AND retained.user_id = memories.user_id
+            AND retained.memory_id = memories.id
+        )` : ""};
       SELECT count(*) = 2 FROM lucid_memory.memories
       WHERE workspace_id = 'fixture-workspace' AND user_id = '${fixtures.user}';
       SELECT count(*) = 2 AND bool_and(
@@ -768,6 +806,22 @@ async function verifyRelease() {
   await waitFor(url, "/ready", 200);
   report("explicit repeat migration preserved ledger and scoped runtime grants enabled readiness");
   report("the runtime status command distinguished an unmigrated database, missing grants and ready storage");
+  const composeSettings = () =>
+    JSON.parse(compose(baseName, ["config", "--format", "json"], { privateOutput: true })).services.service.environment;
+  const { path: settingsPath } = projects.get(baseName);
+  assert.equal(composeSettings().MEMORY_POINT_IN_TIME_READS, "false");
+  assert.equal(composeSettings().MEMORY_HISTORY_RETENTION_DAYS, "");
+  assert.equal(composeSettings().MEMORY_LEXICAL_RECALL_RECEIPTS, "false");
+  const defaultSettings = readFileSync(settingsPath, "utf8");
+  try {
+    writeFileSync(settingsPath, defaultSettings +
+      "MEMORY_POINT_IN_TIME_READS=true\nMEMORY_HISTORY_RETENTION_DAYS=14\nMEMORY_LEXICAL_RECALL_RECEIPTS=true\n", { mode: 0o600 });
+    assert.equal(composeSettings().MEMORY_POINT_IN_TIME_READS, "true");
+    assert.equal(composeSettings().MEMORY_HISTORY_RETENTION_DAYS, "14");
+    assert.equal(composeSettings().MEMORY_LEXICAL_RECALL_RECEIPTS, "true");
+  } finally {
+    writeFileSync(settingsPath, defaultSettings, { mode: 0o600 });
+  }
   const verifyDiagnosticReplay = verifyRollback ? await verifyPostgresDiagnostics(baseName, url) : undefined;
 
   const active = await add(url, fixtures.activeKey, fixtures.activeBefore);

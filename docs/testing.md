@@ -34,7 +34,7 @@ Run the fast contributor gate from the repository root.
 bash scripts/autodev-verify quality
 ```
 
-The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only PR workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
+The gate uses Node.js 24, Python 3.12, uv, package-registry access for locked installs, and loopback for the existing SDK and BFF tests. It ends before package creation and live fixtures, so it runs without Docker, PostgreSQL or Chromium. The [read-only browser verification workflow](../.github/workflows/lucid-memory-phase-zero.yml) runs the same checks inside 1C on pull requests and pushes to `main`, `automation/lucid-memory-subscription` or `roadmap/auditable-memory`, then continues through the installed consumers and Chromium using that build. E12 and the focused Gherkin commands provide the deeper checks.
 
 For a behavior change, record the oldest supported caller or stored state, add a matching regression or acceptance check, and include the focused and cumulative results against the tested commit. Record coverage for changed executable code and name the test that proves each changed critical branch. Preserve first-failure evidence before retrying and record the reason for any exclusion and its compensating check.
 
@@ -108,7 +108,7 @@ The plain TypeScript CLI acceptance uses real compiled subprocesses and an owned
 
 The Python check measures executable source and outgoing arcs in touched logical statements, including multiline conditions. A standalone function-local annotation of a simple name without a value has no runtime statement in Python 3.12. The verifier recognizes that syntax and still requires native counters for executable statements on the same line. Name the tests that cover changed critical outcomes, including short-circuit operands that share a native branch coordinate. For removed source, migrations, and browser entry or style changes, add the source SHA-256, test path, acceptance assertion and fault control to the [integration evidence fixture](../tests/fixtures/changed-coverage-boundaries.json). Measure the named acceptance and fault controls in their owning gate. Missing evidence fails the source check. Real Chromium behavior and executable code in its bundle still need the browser gate. Review any syntax or instrumentation boundary together with compensating evidence.
 
-The live PostgreSQL fixture verifies the standalone HTTP v1 readiness method contract on one healthy listener. HEAD /ready returns a correlated, non-cacheable 404 with no body and zero PostgreSQL probes. GET /ready on the same listener returns ready JSON after its PostgreSQL probes complete. The [readiness QA procedure](quality-qa.md#readiness-request-methods) records the method-guard control.
+The live PostgreSQL fixture verifies the HTTP v1 readiness method contract on a healthy embedded listener using on-demand validation. HEAD /ready returns a correlated, non-cacheable 404 with no body and zero PostgreSQL probes. GET /ready on the same listener returns ready JSON after its PostgreSQL probes complete. The standalone host's background monitor answers GET /ready from the same cached gate used by memory operations. The [readiness QA procedure](quality-qa.md#readiness-request-methods) records the method-guard control.
 
 The same live fixture covers a malformed create receipt between the service and BFF. It validates the committed service receipt before replacing its creation timestamp for one response. The BFF sends a safe correlated 503 without automatic replay. An identical explicit retry returns the exact receipt, and SQL shows one linked memory and receipt before and afterward. See the [malformed receipt QA procedure](quality-qa.md#malformed-upstream-create-receipt).
 
@@ -136,7 +136,7 @@ The full gate reports seven scopes for the same candidate and tree. The TypeScri
 | Python wire correlation and read retries | 8 | The exact selected request and retry cases and their assertion messages in JUnit |
 | Python cursor characters | 3 | The exact affected request or response cases in JUnit, with opaque punctuation preserved |
 
-Every scope requires a passing pristine suite and native source coverage at the mutation sites. Each variant changes one source anchor in the isolated copy. The runner checks that TypeScript changes the compiled target and restores its JavaScript, source map and declarations after each variant. Python uses fresh bytecode paths. The runner restores the source after each variant and verifies cleanup of each live test process group and its owned database.
+Every scope requires a passing pristine suite and native source coverage at the targeted decision. The lock-timeout scope measures both outcomes of the standalone availability classifier. Its revert variant removes the timeout mapping from both the classifier and the compatibility error handler so a real timeout reaches the generic error response. The broader SQLSTATE variant changes only the classifier. The runner checks that each TypeScript mutation changes its compiled JavaScript and restores the sources, JavaScript, source maps and declarations. Python uses fresh bytecode paths. The runner verifies cleanup of each live test process group and its owned database.
 
 Keep the candidate SHA and tree, runtime versions, sanitized `Mutation result` JSON and exit code. The JSON reports killed, survived, uncovered, equivalent, timeout and error counts. Divide killed by killed plus survived plus uncovered. Require at least 90% for each scope, with no critical survivors, tool errors or timeouts. All 27 variants have exact distinguishing assertions, including separate checks for search, evidence lookup and filtered coverage retries. There are no equivalence exclusions. Expand or rotate the scope when critical behavior changes.
 
@@ -177,6 +177,8 @@ For an eligible engine, the native status test checks the ordered migration ledg
 
 The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.
 
+The populated schema-11 fixture verifies ordered retained revisions after upgrade, including a change reason, evidence references and consolidation lineage. It checks the previous-revision view and the scoped lookup of evidence found only in an older snapshot. An edit with `retain_history` preserves the match, and a subsequent edit without retention clears the history and lookup result. The same upgrade check verifies original create and withdrawal receipt replay.
+
 The checksum rejection case starts with the correct stored revision-1 version and a different checksum. Migration rolls back directly after reading the ledger and releases its client. The focused control omits only the checksum comparison and fails when the first pending SQL reaches the fixture. The live revision-1 database fixture checks that both status and migration reject the mismatch, the ledger and rows are unchanged and the revision-2 column remains absent. It then restores the original fixture checksum and checks normal upgrade and receipt replay.
 
 The native transaction cases hold the `COMMIT` acknowledgement pending and deliver a connection error before the transaction resumes. An acknowledged commit returns the original work result without rollback. A rejected acknowledgement preserves the original error and attempts one rollback. Both discard the connection and preserve the caller's error listener. A scratch control detaches only the transaction listener before `COMMIT` and fails both discard assertions. The live tests separately check replay after a lost HTTP response and recovery from a PostgreSQL backend loss before commit.
@@ -216,6 +218,68 @@ Use an isolated PostgreSQL 16 database for tests that create, migrate or remove 
 7. Force a controlled temporary unavailability and verify readiness, bounded connection behavior and operator-safe diagnostics. Check for redaction of bearer credentials, DSNs and memory text in logs and normalized errors.
 
 Use simple fixture terms and a documented text-search configuration so tests do not depend on stemming, locale or a changing provider. Record search query plan and timing only alongside corpus size, configuration and hardware when collecting local benchmark evidence.
+
+### Concurrent readiness benchmark
+
+Run from the repository root with Node.js 24.24.0, the locked dependencies and a local Docker socket. Use the same local PostgreSQL 16 image for both revisions. Each invocation creates and removes its own PostgreSQL container, binds the service and database on loopback, applies the real migration chain, and uses synthetic HTTP fixtures with lexical retrieval. The service source and the shared fixture must match the reported commit. Build the checkout just before measuring.
+
+```sh
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+npm run build
+LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
+  node tests/integration/readiness-benchmark.mjs > /tmp/lucid-readiness-baseline.json
+```
+
+For system Docker use `/var/run/docker.sock`. The corpus has 1,024 primary records and 64 neighboring records across two other scopes. Point reads rotate through known IDs. Lexical search returns eight of 32 eligible matches. Guarded edits give each client its own record and use the returned revision for the next edit. Withdrawal preview checks eight exact matches, four found only in retained revisions. All four workloads run at one and 16 closed-loop clients. Each of the three rounds has four unmeasured warmup requests per client and 1,024 measured attempts.
+
+The JSON identifies the Git revision, source tree, harness hash, machine, PostgreSQL image and settings. Save every round for both revisions. Latency is the client-observed time through reading and parsing the response, reported with nearest-rank percentiles. Throughput counts verified successes over elapsed wall time. Query histograms count client query submissions inside the HTTP request, including transaction control. The readiness histogram counts the engine, ledger, privilege and shape probes within those requests. Pool acquisition covers the time to receive a driver client, including initial connections. The queued subset records acquisitions that began with no idle client and the pool at its connection limit. Both service and load generator share the Node.js process, so compare runs on the same host under similar load.
+
+Keep the harness hash, fixture, PostgreSQL image and runtime constant for the before-and-after comparison. Copy the same benchmark file into the older source checkout before building and running both revisions. The harness uses the readiness monitor when the server exports it. The measured current host validates on its background cadence during the benchmark. Use an idle reference host and separate JSON files for repeated invocations. Run the correctness tests separately from timing and establish latency ceilings, throughput floors and an error budget from the observed variance before evaluating a readiness change.
+
+### Evidence lookup and withdrawal benchmark
+
+Use the locked dependencies, Node.js 24.24.0 and a local Docker Unix socket. From the repository root on the revision you want to measure, run:
+
+```sh
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+npm run build
+LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
+  node tests/integration/evidence-benchmark.mjs > /tmp/lucid-evidence-baseline.json
+```
+
+Use `/var/run/docker.sock` for system Docker. Each invocation provisions its own PostgreSQL 16 container, applies the committed migration chain and starts the HTTP app on loopback with background readiness validation and no inference provider. It uses the schema and default history policy of the built service. The seed uses ordinary creates and guarded edits. It then assigns the same creation timestamp to the eight oldest matching rows in each scope to exercise UUID ordering. The harness vacuums and analyzes the affected tables before timing and removes its own container and volumes on exit.
+
+The two study scopes begin with 512 and 4,096 live records. Each has a group of eight sparse matches, four live-only and four retained-only, plus references that match exactly 100 and 101 records. Approximately one quarter of the remaining filler records have a retained revision. Matching fixtures in a different user and a different workspace check scope on both axes. The harness verifies exact inspected-row pages at a limit of 100, stable ordering, retries and empty continuing pages. It checks the complete 100-record preview and checks that preview and apply return a scope error at 101. [Evidence lookup and withdrawal API](api.md#find-records-that-reference-a-revoked-evidence-id).
+
+The single-client workloads run from smaller to larger scope. Before any apply in a scope, they measure the first empty lookup page, three sparse traversals and a dense 100-match traversal, and sparse and 100-record withdrawal previews. The two scopes run six and 41 lookup pages per full traversal. Each workload has three rounds of two unmeasured warmups and eight measured samples. In each write round, fresh applies use disjoint sets of four records, with a durable deletion, one live keep and two retained-only keeps. Each round then repeats the same approvals to measure committed receipt replay. Afterward, the harness checks withdrawal and audit counts, removal of a withdrawn reference, and neighboring scope results.
+
+Keep the JSON reports and compare runs with the same harness hash, PostgreSQL image, settings and host. Latency uses nearest-rank percentiles through HTTP and response parsing, including all pages for a full traversal. For eight samples both p95 and p99 are the maximum in the round. Fixture creation, fresh approval preparation and semantic assertions are outside the sample durations. Operations per second use the sum of measured durations. The SQL histogram counts query submissions in the measured HTTP operations, including transaction control. The report includes result counts with no memory contents, evidence IDs, approvals or credentials. A failed assertion or request exits nonzero. These warm-cache, single-client measurements characterize this fixture. Run the [service and PostgreSQL tests](#service-and-postgresql-tests) separately for broad behavior and failure coverage.
+
+## Point-in-time reads
+
+The [PostgreSQL integration suite](#service-and-postgresql-tests) checks the current schema, earlier schema upgrades, and default-disabled time selection. Its synthetic timeline checks exact interval boundaries, disabled-write gaps, scope, the invalid interval constraint, reviewed withdrawal and deletion. The runtime and both SDKs also check shared timestamps through the contract vectors. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
+
+The live erasure fixtures cover guarded admin authorization, unavailable historical reads, projection cleanup, scoped replay and rollback on receipt and audit faults. [Erasure API](api.md#erase-a-reviewed-memory)
+
+The expired history pruning tests cover the 100-row cap, deadline and UUID ordering, both scope boundaries, pending withdrawal freshness and authorized receipt replay after a hold and service restart. The rollback fixture suppresses a selected delete, audit insert and receipt insert in turn and verifies a retry can still commit. Run the focused PostgreSQL cases with the local Docker socket configured.
+
+```sh
+node --test --test-name-pattern='history pruning' tests/integration/service.test.mjs
+```
+
+To run just the opt-in history window fixture, use the following after building and configuring the local Docker socket. It verifies unflagged capture, deadlines, the five-item view, scope, restart and withdrawal of an expired reference.
+
+```sh
+node --test --test-name-pattern='operator history retention' tests/integration/service.test.mjs
+```
+
+## Lexical recall receipts
+
+The standalone test compares opt-in and default-off lexical search, with filtered and limited results, both scope boundaries and an empty response. It verifies receipt lookup by the server request ID, exact revision order, request failures, durable-write failure at commit, restart and evidence retained after active-storage erasure. The embedded app verifies the persisted receipt before injecting a permission failure, both with a managed readiness gate and with direct database readiness checks. Apply the standard [local Docker configuration](#service-and-postgresql-tests) and build before running the focused fixture.
+
+```sh
+node --test --test-name-pattern='opt-in lexical recall receipts' tests/integration/service.test.mjs
+```
 
 ## Executable Gherkin
 
@@ -326,7 +390,7 @@ Host mapping tests can use synthetic upstream responses to trigger errors. Run a
 
 ## Compose and release checks
 
-E12 also exercises failed restore rollback and retry. The disposable restored target uses the current schema-revision-11 archive generated by the existing Compose fixture. PostgreSQL rejects a post-data Memory index after the migrator can see archived memory rows and receipts. The verifier requires the fixed diagnostic, checks that the entire schema is absent and confirms that the source service is still ready. It removes the fault fixture and restores the same checksummed bytes. The existing grant, migration ledger, scoped HTTP, receipt and tombstone checks run before the terminal acceptance marker. The E12 report requires the fault and recovery markers once and in order.
+E12 also exercises failed restore rollback and retry. The disposable restored target uses an archive at the current schema revision generated by the Compose fixture. PostgreSQL rejects a post-data Memory index after the migrator can see archived memory rows and receipts. The verifier requires the fixed diagnostic, checks that the entire schema is absent and confirms that the source service is still ready. It removes the fault fixture and restores the same checksummed bytes. The existing grant, migration ledger, scoped HTTP, receipt and tombstone checks run before the terminal acceptance marker. The E12 report requires the fault and recovery markers once and in order.
 
 E12 also rejects one synthetic HTTP create through a temporary database constraint. The rejection returns a generic correlated error and leaves no memory or receipt. The test reads both database log streams privately and checks for the named error and absence of row values and credentials. After the constraint is removed, retry creates one record and receipt. The exact receipt replays after database recreation on the retained volume. The E12 report requires one exact diagnostic redaction result.
 
@@ -359,7 +423,7 @@ Run the independent deep check from a clean Git checkout with the pinned earlier
 bash scripts/autodev-verify rollback
 ```
 
-The verifier checks the exact schema-1 rollback witness `56dcefb9c88ee8d47b48f9ab058eb53e38d069a6` and builds both images from verified Git archives. The old service uses schema 1 and unguarded HTTP v1 calls. The candidate upgrades the original database to schema 11 and records a new fixture write. The historical image refuses the upgraded ledger. It becomes ready after restoring the original checksum-verified archive into a separate PostgreSQL 16 project. The drill checks actual image IDs, source readiness, scoped record identity, edited content, create receipts and scrubbed deletion, and verifies that the post-backup write stays on the upgrade.
+The verifier checks the exact schema-1 rollback witness `56dcefb9c88ee8d47b48f9ab058eb53e38d069a6` and builds both images from verified Git archives. The old service uses schema 1 and unguarded HTTP v1 calls. The candidate upgrades the original database to its current schema revision and records a new fixture write. The historical image refuses the upgraded ledger. It becomes ready after restoring the original checksum-verified archive into a separate PostgreSQL 16 project. The drill checks actual image IDs, source readiness, scoped record identity, edited content, create receipts and scrubbed deletion, and verifies that the post-backup write stays on the upgrade.
 
 To rehearse an upgrade from the prior LucidLLM dev14 snapshot, use `57fbeb3b6671ef4ce3bf7aca91b4e2bd3ce05117` (tree `e6ede5ddad745ce58cde9408b7ca15e4985a5e4a`).
 
@@ -387,6 +451,8 @@ Run `bash scripts/autodev-verify E02` from the repository root. It retains 1D an
 - Hold a synthetic record lock until two scoped edits are waiting with the same revision. Exactly one succeeds. The loser sees a safe conflict, and a different scope sees the existing missing-resource response.
 - Retain the current token across a service restart and Compose restore. Clear the stored token on deletion. Verify independent post-restore edits produce different revisions.
 - Exercise matched and stale writes through installed SDKs. Two Chromium contexts verify that a competing session can change the record and that a stale draft survives until explicit review and resubmission.
+
+The [PostgreSQL service suite](../tests/integration/service.test.mjs) also verifies direct deletion auditing. It upgrades a populated schema-15 ledger with an existing tombstone, verifies its earlier withdrawal checkpoint and appends a new direct delete. It checks concurrent deletes, both orderings of a racing guarded edit and delete, denied requests, and suppressed deletes and audit inserts. Those assertions verify the committed revision, original receipt, tombstone timestamp and rollback of history and the semantic projection. The [offline verifier tests](../tests/withdrawal-audit-verifier.test.mjs) check signed ranges with direct delete events and reject malformed or replaced effects.
 
 ## E03 previous-version acceptance
 
@@ -470,9 +536,24 @@ The browser also refuses a changed or deleted predecessor and holds a genuine re
 
 ## Reviewed evidence withdrawal acceptance
 
-Use the [synthetic CLI walkthrough](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal) against a disposable schema-11 service. Confirm that preview leaves both facts searchable. Approve the displayed revisions, then check that the withdrawn-only fact is absent, the independently supported fact is still searchable with its remaining evidence, affected profile fields reflect the live records and evidence lookup has no matches.
+Use the [synthetic CLI walkthrough](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal) against a disposable service on schema 11 or later. Confirm that preview leaves both facts searchable. Approve the displayed revisions, then check that the withdrawn-only fact is absent, the independently supported fact is still searchable with its remaining evidence, affected profile fields reflect the live records and evidence lookup has no matches.
 
 Use the disposable PostgreSQL integration gate to check the write and replay boundary. Exercise an intervening edit or additional matching record before approval, a changed or cross-scope review token, retained-history removal and trimming, unaffected workspace and user scopes, a repeated exact approval and rejection of a later attempt to attach the same ID. Check lexical and semantic visibility independently. A synthetic embedding test verifies vector lifecycle and scope without measuring external provider quality.
+
+## Audit conformance
+
+The 1C gate includes [audit conformance](../tests/integration/audit-conformance.mjs) on a disposable PostgreSQL 16 database. The fixture uses the compiled standalone service and public TypeScript SDK. Build the workspace and set the local Docker socket before running the focused check.
+
+```sh
+node --test --test-name-pattern 'audit conformance' tests/integration/service.test.mjs
+```
+
+- Submit a reviewed withdrawal concurrently and compare the two receipts and the single ledger event. Verify that recall drops the withdrawn-only fact and retains the independently supported fact.
+- Run the consumer walkthrough and match the exact ordered returned revision IDs and principal to the stored receipt by request ID. Compare the application's model input with its separate invocation record and confirm erased content is unavailable.
+- Capture and sign the sequence boundaries independently of the HTTP export. Verify the exact scoped range offline after removing the disposable service and database. Reject wrong-role, wrong-user and wrong-workspace requests, modified data, missing events and a mismatched signing key.
+- In the [recall fault fixture](../tests/integration/audit-recall-faults.mjs), block the receipt commit and check that the service withholds the response. Terminate that PostgreSQL session and verify a correlated 503 with no receipt. Drop the next successful response at a loopback HTTP relay and compare the durable receipt with the ordered upstream revisions. Kill the fixture's PostgreSQL process and verify search fails closed during the outage. Recover PostgreSQL and restart the service, then verify the committed receipt survives and a fresh request creates its own receipt.
+
+The PostgreSQL suite separately covers [receipt persistence failures](../tests/integration/lexical-recall-receipts.mjs), expired history, and withdrawal rollback and replay. These fixtures cover LucidLLM Memory behavior through HTTP v1. A cross-vendor suite requires a shared contract and a participating second implementation.
 
 ## Root commands and CI
 

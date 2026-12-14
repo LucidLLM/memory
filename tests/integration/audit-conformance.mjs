@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMemoryClient } from "@lucidllm/memory";
+import { verifyRecallReceipts } from "../../examples/plain/dist/recall-receipts.js";
+import { createServiceFixture, error, request, status } from "./service-fixture.mjs";
+
+function signingKey() {
+  return generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { format: "pem", type: "spki" },
+    privateKeyEncoding: { format: "pem", type: "pkcs8" },
+  });
+}
+
+function offline(script, args, expected = 0) {
+  const result = spawnSync(process.execPath, [`scripts/${script}.mjs`, ...args], {
+    env: {}, encoding: "utf8", timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, expected, `${script} exit status`);
+  if (expected === 0) assert.equal(result.stderr, "");
+  else {
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /^Audit bundle check failed\.[^\n]*\n$/);
+  }
+  return result.stdout;
+}
+
+async function captureRange(database, workspace, userId, after = "0") {
+  const { rows } = await database.query(`
+    SELECT workspace_id, user_id, sequence::text, event_hash, previous_hash,
+      format_version, operation, principal_id, approval_digest, effects,
+      to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS occurred_at
+    FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 AND sequence > $3::bigint
+    ORDER BY withdrawal_audit_events.sequence
+  `, [workspace, userId, after]);
+  return rows;
+}
+
+async function proveConsumer(database, base, workspace, writer, administrator) {
+  const observations = [];
+  const invocations = [];
+  await verifyRecallReceipts({
+    MEMORY_BASE_URL: base, MEMORY_API_KEY: writer, MEMORY_ERASE_API_KEY: administrator,
+  }, (event) => observations.push(event), ({ id, memories }) => {
+    invocations.push({ id, revisionIds: memories.map(({ revision }) => revision) });
+  });
+
+  assert.deepEqual(observations.map(({ event }) => event), ["service_response", "model_invocation", "revision_availability"]);
+  const [returned, invoked, unavailable] = observations;
+  const { request_id: requestId, user_id: userId, revision_ids: returnedRevisions } = returned;
+  const { rows } = await database.query(`
+    SELECT workspace_id, user_id, principal_id, revision_ids
+    FROM lucid_memory.lexical_recall_receipts
+    WHERE request_id = $1
+  `, [requestId]);
+  assert.deepEqual(rows, [{ workspace_id: workspace, user_id: userId, principal_id: "conformance-writer",
+    revision_ids: returnedRevisions }]);
+  assert.equal(returnedRevisions.length, 2);
+  assert.equal(invoked.user_id, userId);
+  assert.equal(invoked.request_id, requestId);
+  assert.deepEqual(invocations, [{ id: invoked.invocation_id, revisionIds: [unavailable.revision] }]);
+  assert.deepEqual(invoked.revision_ids, invocations[0].revisionIds);
+  assert.ok(returnedRevisions.includes(unavailable.revision));
+  assert.equal(unavailable.user_id, userId);
+  assert.equal(unavailable.request_id, requestId);
+  assert.equal(unavailable.status, "unavailable");
+}
+
+export async function proveAuditConformance(t) {
+  const fixture = createServiceFixture();
+  t.after(fixture.close);
+  const directory = await mkdtemp(join(tmpdir(), "lucid-audit-conformance-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const save = async (name, data) => {
+    const path = join(directory, name);
+    await writeFile(path, data, { mode: 0o600, flag: "wx" });
+    return path;
+  };
+  const json = (name, data) => save(name, JSON.stringify(data));
+  const userId = "audit-conformance-subject";
+  const { database, service, workspace, adminEnv } = await fixture.initialize();
+  const credentials = [];
+  function credential(role, principal, scope = workspace, subject) {
+    const token = randomBytes(32).toString("hex");
+    credentials.push({
+      key_sha256: createHash("sha256").update(token).digest("hex"), role, workspace_id: scope, principal_id: principal,
+      ...(subject === undefined ? {} : { user_id: subject }),
+    });
+    return token;
+  }
+  const administrator = credential("admin", "conformance-admin");
+  const writer = credential("write", "conformance-writer");
+  const auditor = credential("auditor", "conformance-auditor", workspace, userId);
+  const otherAuditor = credential("auditor", "conformance-other-auditor", "other-conformance-workspace", userId);
+  const keysFile = await json("credentials.json", credentials);
+  const { MEMORY_API_KEY: _key, MEMORY_WORKSPACE_ID: _workspace, ...serviceEnv } = adminEnv;
+  await fixture.runCommand("migrate", 0, '"status":"ready"');
+  await fixture.start({ ...serviceEnv, MEMORY_API_KEYS_FILE: keysFile,
+    MEMORY_LEXICAL_RECALL_RECEIPTS: "true", MEMORY_POINT_IN_TIME_READS: "true" });
+
+  const client = createMemoryClient({ baseUrl: service, apiKey: administrator });
+  const evidenceRef = "Fixture.WithdrawalConformance";
+  const stableRef = "Fixture.IndependentConformance";
+  const canary = "conformance-private-memory";
+  const add = (text, evidenceRefs) => client.add({ userId, text, evidenceRefs });
+  const removed = await add(`${canary} auditremovable`, [evidenceRef]);
+  const kept = await add(`${canary} auditconformance`, [evidenceRef, stableRef]);
+
+  // Capture and sign each independent boundary before retrieving the HTTP export.
+  async function anchor(label, events, fromArgs = []) {
+    const { workspace_id, user_id, sequence, event_hash } = events.at(-1);
+    const key = signingKey();
+    const checkpoint = await json(`${label}.json`, { workspace_id, user_id, sequence, event_hash });
+    const eventFile = await json(`${label}-capture.json`, events);
+    const privateKey = await save(`${label}.pkcs8.pem`, key.privateKey);
+    const publicKey = await save(`${label}.spki.pem`, key.publicKey);
+    const signed = await save(`${label}-signed.json`,
+      offline("sign-withdrawal-checkpoint", [...fromArgs, checkpoint, eventFile, privateKey]));
+    return { signed, publicKey };
+  }
+  const start = await anchor("start", await captureRange(database, workspace, userId));
+  const fromArgs = ["--from", start.signed, "--from-public-key", start.publicKey];
+
+  const target = { userId, evidenceRef };
+  const preview = await client.previewEvidenceWithdrawal(target);
+  const approval = { ...target, reviewToken: preview.reviewToken, actor: "operator:conformance",
+    items: preview.items.map(({ id, revision }) => ({ id, revision })) };
+  const expected = { deletedIds: [removed.id], keptIds: [kept.id] };
+  assert.deepEqual(await Promise.all([client.applyEvidenceWithdrawal(approval), client.applyEvidenceWithdrawal(approval)]),
+    [expected, expected]);
+  await assert.rejects(client.get({ userId, id: removed.id }), { status: 404, code: "not_found" });
+  const recall = await client.search({ userId, query: "auditconformance", mode: "lexical" });
+  assert.deepEqual(recall.items.map(({ id, evidenceRefs }) => ({ id, evidenceRefs })), [{ id: kept.id, evidenceRefs: [stableRef] }]);
+  const absent = await client.search({ userId, query: "auditremovable", mode: "lexical" });
+  assert.deepEqual(absent.items, []);
+  await add("Synthetic independent appendix", [stableRef]);
+
+  const captured = await captureRange(database, workspace, userId, "2");
+  assert.deepEqual(captured.map(({ sequence, operation, principal_id }) => [sequence, operation, principal_id]),
+    [["3", "evidence.withdrawn", "conformance-admin"], ["4", "memory.created", "conformance-admin"]]);
+  const end = await anchor("end", captured, fromArgs);
+  const range = (key, user = userId) => request(service, "/v1/audit/events?" +
+    new URLSearchParams({ user_id: user, start_sequence: "2", end_sequence: "4" }), { key });
+  const exported = await range(auditor);
+  for (const privateValue of [canary, evidenceRef, stableRef, approval.actor, approval.reviewToken, administrator,
+    auditor, "auditconformance", "auditremovable", "Synthetic independent appendix"]) {
+    assert.ok(!exported.raw.includes(privateValue), "Export excludes private fixture data");
+  }
+  assert.deepEqual(status(exported, 200, "AuditEventRange"), captured);
+  error(await range(administrator), 403, "forbidden");
+  error(await range(auditor, "different-conformance-subject"), 403, "forbidden");
+  error(await range(otherAuditor), 404, "not_found");
+  error(await request(service, `/v1/memories/${kept.id}?${new URLSearchParams({ user_id: userId })}`,
+    { key: auditor }), 403, "forbidden");
+
+  await proveConsumer(database, service, workspace, writer, administrator);
+  await fixture.close();
+
+  const exportFile = await save("export.json", exported.raw);
+  const bundleArgs = [...fromArgs, "--public-key", end.publicKey, end.signed];
+  const bundle = offline("withdrawal-audit-bundle", ["create", ...bundleArgs, exportFile]);
+  const bundleFile = await save("bundle.json", bundle);
+  const verified = JSON.parse(offline("withdrawal-audit-bundle", ["verify", ...bundleArgs, bundleFile]));
+  assert.deepEqual(verified.scope, { workspace_id: workspace, user_id: userId });
+  assert.deepEqual(verified.sequence_range, {
+    from_exclusive: "2", through_inclusive: "4", start_event_hash: captured[0].previous_hash,
+    end_event_hash: captured[1].event_hash,
+  });
+  const times = captured.map(({ occurred_at }) => occurred_at).sort();
+  assert.deepEqual(verified.time_range, { earliest: times[0], latest: times[1] });
+  assert.deepEqual(verified.coverage, { event_count: 2, anchored_through: "4", gaps_in_range: [],
+    omitted_prefix_count: "2", after_range: "unverified" });
+
+  const changed = await save("changed-bundle.json", bundle.replace('"principal_id":"conformance-admin"',
+    '"principal_id":"conformance-impostor"'));
+  const gap = await json("gapped-export.json", captured.slice(1));
+  offline("withdrawal-audit-bundle", ["verify", ...bundleArgs, changed], 1);
+  offline("withdrawal-audit-bundle", ["create", ...bundleArgs, gap], 1);
+  offline("withdrawal-audit-bundle", ["verify", ...fromArgs, "--public-key", start.publicKey, end.signed, bundleFile], 1);
+}

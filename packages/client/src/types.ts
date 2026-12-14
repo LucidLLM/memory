@@ -1,4 +1,4 @@
-import type { JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
+import type { AuditEvent as WireAuditEvent, AuditEventHeader as WireAuditEventHeader, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
 export type { Json, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
@@ -22,7 +22,15 @@ export type SemanticIndexCoverage = { scannedCount: number; indexedCount: number
 export type FilteredSemanticIndexCoverage = SemanticIndexCoverage & { matchingCount: number };
 export type SearchResult<Mode extends SearchMode = "lexical"> = { items: Memory[]; explanation?: SearchExplanation<Mode> };
 export type UserScope = { userId: string };
+export type AuditEventHeader = {
+  workspaceId: string; userId: string; sequence: string; formatVersion: WireAuditEventHeader["format_version"];
+  operation: WireAuditEventHeader["operation"]; occurredAt: string; principalId: string;
+  previousHash: string; eventHash: string;
+};
+export type AuditEvent = AuditEventHeader & { approvalDigest: string | null; effects: WireAuditEvent["effects"] };
+export type AuditEventRangeInput = UserScope & { startSequence: string; endSequence: string };
 export type MemoryId = UserScope & { id: string };
+export type GetMemoryInput = MemoryId & { asOf?: string };
 export type AddInput = UserScope & { text: string; metadata?: JsonObject; sourceRef?: string; evidenceRefs?: string[] };
 export type ListInput = UserScope & { limit?: number; cursor?: string };
 export type SearchInput<Mode extends SearchMode = "lexical"> = UserScope & {
@@ -49,6 +57,7 @@ export type EvidenceWithdrawalPreviewInput = UserScope & { evidenceRef: string }
 export type EvidenceWithdrawalApplyInput = EvidenceWithdrawalPreviewInput & {
   reviewToken: string;
   items: readonly { id: string; revision: string }[];
+  actor?: string;
 };
 export type EvidenceWithdrawalItem = {
   id: string; revision: string; action: "delete" | "keep"; remainingEvidenceRefs: string[];
@@ -110,7 +119,7 @@ export interface MemoryClient<Mode extends SearchMode = "lexical"> {
   discoverConsolidationCandidates?(input: UserScope, options?: RequestOptions): Promise<ConsolidationCandidates>;
   previewConsolidation?(input: ConsolidationPreviewInput, options?: RequestOptions): Promise<ConsolidationPreview>;
   decideConsolidation?(input: ConsolidationDecisionInput, options?: RequestOptions): Promise<ConsolidationDecisionReceipt>;
-  get(input: MemoryId, options?: RequestOptions): Promise<Memory>;
+  get(input: GetMemoryInput, options?: RequestOptions): Promise<Memory>;
   previous?(input: MemoryId, options?: RequestOptions): Promise<PreviousResult>;
   history?(input: MemoryId, options?: RequestOptions): Promise<RevisionHistoryResult>;
   update(input: MemoryId & { patch: Patch }, options?: RequestOptions): Promise<Memory>;
@@ -146,6 +155,30 @@ export type MemoryFilteredSemanticCoverageClient = MemoryEvidenceClient &
 
 export type MemoryEvidenceWithdrawalClient = MemoryFilteredSemanticCoverageClient &
   Required<Pick<MemoryClient, "previewEvidenceWithdrawal" | "applyEvidenceWithdrawal">>;
+
+export type MemoryAuditClient = MemoryEvidenceWithdrawalClient & {
+  getAuditEventHeader(input: UserScope & { sequence: string }, options?: RequestOptions): Promise<AuditEventHeader>;
+};
+
+export type HistoryHoldInput = UserScope & { held: boolean; idempotencyKey: string };
+export type HistoryHoldReceipt = { held: boolean };
+export type MemoryHistoryHoldClient = MemoryAuditClient & {
+  setHistoryHold(input: HistoryHoldInput, options?: RequestOptions): Promise<HistoryHoldReceipt>;
+};
+
+export type HistoryPruneInput = UserScope & { idempotencyKey: string };
+export type HistoryPruneReceipt = { prunedCount: number };
+export type MemoryHistoryPruneClient = MemoryHistoryHoldClient & {
+  pruneHistory(input: HistoryPruneInput, options?: RequestOptions): Promise<HistoryPruneReceipt>;
+};
+export type MemoryEraseInput = UserScope & { id: string; ifRevision: string; idempotencyKey: string };
+export type MemoryEraseClient = MemoryHistoryPruneClient & {
+  eraseMemory(input: MemoryEraseInput, options?: RequestOptions): Promise<void>;
+};
+
+export type MemoryAuditRangeClient = MemoryEraseClient & {
+  getAuditEventRange(input: AuditEventRangeInput, options?: RequestOptions): Promise<AuditEvent[]>;
+};
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";
 const messages: Record<FailureKind, string> = {

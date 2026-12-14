@@ -199,7 +199,7 @@ test("database status checks the migration ledger and read capability on support
     { name: "wrong checksum", rows: [{ ...first, checksum: "f".repeat(64) }], expected: "incompatible", probes: 2 },
     { name: "valid prefix", rows: [first], expected: "unmigrated", probes: 2 },
     { name: "read-only session", rows: ledger, usable: false, expected: "unavailable", probes: 3 },
-    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 8 },
+    { name: "writable session", rows: ledger, usable: true, expected: "ready", probes: 14 },
   ];
   for (const { name, rows, usable, expected, probes } of cases) {
     const planned = [
@@ -207,10 +207,16 @@ test("database status checks the migration ledger and read capability on support
       [ledgerProbe, rows],
       [/^SELECT current_setting\('transaction_read_only'\) = 'off'/, [{ usable }]],
       [/FROM lucid_memory\.memories LIMIT 0$/, []],
+      [/FROM lucid_memory\.memory_revisions LIMIT 0$/, []],
       [/FROM lucid_memory\.add_receipts LIMIT 0$/, []],
       [/FROM lucid_memory\.consolidation_decisions LIMIT 0$/, []],
       [/FROM lucid_memory\.retention_batches LIMIT 0$/, []],
       [/FROM lucid_memory\.evidence_withdrawals LIMIT 0$/, []],
+      [/FROM lucid_memory\.history_holds LIMIT 0$/, []],
+      [/FROM lucid_memory\.history_hold_receipts LIMIT 0$/, []],
+      [/FROM lucid_memory\.memory_erase_receipts LIMIT 0$/, []],
+      [/FROM lucid_memory\.history_prune_receipts LIMIT 0$/, []],
+      [/FROM lucid_memory\.withdrawal_audit_events LIMIT 0$/, []],
     ].slice(0, probes);
     const commands = [];
     const pool = {
@@ -304,7 +310,7 @@ test("create rolls back when the conflicting scoped receipt is missing", async (
   const listener = () => {};
   client.on("error", listener);
 
-  await assert.rejects(new MemoryStore(pool).add(scope, key, input),
+  await assert.rejects(new MemoryStore(pool).add(scope, "fixture-create-principal", key, input),
     { name: "Error", message: "The conflicting receipt was unavailable." },
     "Missing receipt must reject instead of reporting an ordinary conflict");
   assert.deepEqual(commands.map(normalize), [begin, insertReceipt, readReceipt, "ROLLBACK"]);
@@ -360,21 +366,43 @@ test("create rejects withdrawn evidence and still honors the scoped create recei
           return { rows: [{ ...prior, memory_id: insertedId }] };
         } else if (statement.startsWith("INSERT INTO lucid_memory.memories ")) {
           assert.ok(!revoked, name);
-          assert.deepEqual(values, [...scopeValues, insertedId, input.text, "{}", null, created, input.evidence_refs]);
+          assert.deepEqual(values, [...scopeValues, insertedId, input.text, "{}", null, created, input.evidence_refs, false]);
+          return { rowCount: 1 };
+        } else if (statement.startsWith("SELECT pg_catalog.pg_advisory_xact_lock(")) {
+          assert.deepEqual(values, scopeValues);
+        } else if (statement.startsWith("SELECT event.sequence::text")) {
+          assert.deepEqual(values, scopeValues);
+          return { rows: [] };
+        } else if (statement.startsWith("INSERT INTO lucid_memory.withdrawal_audit_events ")) {
+          const previousHash = "0".repeat(64);
+          const effects = [[insertedId, insertedId]];
+          const occurredAt = created.toISOString();
+          const eventHash = createHash("sha256").update(JSON.stringify([
+            "lucid-memory-audit", 2, "memory.created", ...scopeValues, "1", previousHash, occurredAt,
+            "fixture-create-principal", null, effects,
+          ])).digest("hex");
+          assert.deepEqual(values, [
+            ...scopeValues, "1", 2, "memory.created", occurredAt, "fixture-create-principal",
+            null, JSON.stringify(effects), previousHash, eventHash,
+          ]);
+          return { rowCount: 1 };
         }
       },
     });
 
-    const result = await new MemoryStore(pool).add(scope, key, input);
+    const result = await new MemoryStore(pool).add(scope, "fixture-create-principal", key, input);
     assert.deepEqual(result, revoked ? expected : { id: insertedId, created_at: created.toISOString() }, name);
     const statements = commands.map((command) => command.trim().replace(/\s+/g, " "));
     assert.deepEqual(statements.slice(0, 3), [begin, lock, lookup], name);
     if (revoked) assert.deepEqual(statements.slice(3), [read, "COMMIT"], name);
     else {
-      assert.equal(statements.length, 6, name);
+      assert.equal(statements.length, 9, name);
       assert.match(statements[3], /^INSERT INTO lucid_memory\.add_receipts /, name);
       assert.match(statements[4], /^INSERT INTO lucid_memory\.memories /, name);
-      assert.equal(statements[5], "COMMIT", name);
+      assert.match(statements[5], /^SELECT pg_catalog\.pg_advisory_xact_lock\(/, name);
+      assert.match(statements[6], /^SELECT event\.sequence::text/, name);
+      assert.match(statements[7], /^INSERT INTO lucid_memory\.withdrawal_audit_events /, name);
+      assert.equal(statements[8], "COMMIT", name);
     }
     assert.deepEqual(releases, [false], name);
   }

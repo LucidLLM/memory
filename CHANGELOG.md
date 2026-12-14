@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+- A subject-bound auditor can retrieve one complete mutation range in HTTP v1 and inspect it through the direct TypeScript and both Python clients. The content-free response works with the offline verifier and independently held checkpoints. [Audit event range](docs/api.md#read-a-bounded-audit-event-range)
+
+- Package one scoped mutation range and verify its exact sequence coverage offline against independently held checkpoints. [Anchored mutation bundles](docs/operations.md#share-an-anchored-mutation-range-with-an-auditor)
+- PostgreSQL schema revision 26 adds opt-in lexical search receipts. The service commits the scoped principal, request ID and ordered result revisions before returning success. [Lexical recall receipts](docs/operations.md#enable-lexical-recall-receipts) · [Consumer walkthrough](examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation)
+- PostgreSQL schema revision 25 adds reviewed record erasure for an admin. The revision-guarded request removes live and retained content, records a content-free audit event and supports exact replay after a lost response. [Reviewed erasure](docs/operations.md#erase-one-reviewed-record-from-active-storage)
+- PostgreSQL schema revision 24 adds admin-controlled pruning for up to 100 expired predecessors per authorized scope and batch. A nonempty batch records the removed revision IDs in the audit ledger and can replay its original count. Active holds block new batches. [Scoped history pruning](docs/operations.md#prune-expired-retained-revisions)
+
+- PostgreSQL schema revision 23 adds an admin-controlled hold for one workspace and user. Holds protect retained history across edits and destructive operations. Hold changes are audited, and ambiguous submissions can replay their original receipts. Upgrade withdrawal clients and the offline verifier before enabling expanded history. [Scoped history holds](docs/operations.md#set-or-release-a-scoped-history-hold)
+
+- Reviewed evidence withdrawal checks the affected snapshots of records with point-in-time history, even when the live revision is unchanged. Committed approvals still replay from their original receipts. [Reviewed evidence withdrawal](docs/api.md#preview-and-apply-an-evidence-withdrawal)
+
+- PostgreSQL schema revision 22 adds optional history capture on every accepted edit, with a persisted read deadline for each predecessor. Existing installs keep flag-driven history by default. [History retention settings](docs/operations.md#configure-a-history-read-window)
+
+- PostgreSQL schema revision 21 adds an opt-in point-in-time read for a single memory. Historical coverage starts at a tracked write. Existing history flags, scoped reads and deletion behavior carry forward. [Point-in-time reads](docs/api.md#read-one-memory-at-a-point-in-time)
+
+- PostgreSQL schema revision 20 stores retained revisions in scoped rows and preserves existing HTTP history behavior and receipts. Stop the service and take a compatible backup before upgrading. [Upgrade and rollback](docs/operations.md#upgrade-and-rollback)
+
+- A subject-bound `auditor` credential can read one ledger event header without access to memory operations. The trusted TypeScript client and both Python clients expose this scoped read. [Audit event header](docs/api.md#read-one-audit-event-header)
+- PostgreSQL schema revision 19 commits one content-free audit event with the first successful scoped retention batch. The event records the authenticated principal and all reviewed revisions. Earlier batch receipts and authorized replays carry forward without appending events. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- PostgreSQL schema revision 18 commits one content-free audit event with the first approval or rejection of a reviewed consolidation. The event records the authenticated principal and the two revision effects. Earlier receipts and authorized replays carry forward without appending events. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- PostgreSQL schema revision 17 commits a content-free audit event for each changed semantic projection. Reindexing the same revision with the same model identity and normalized vector leaves the projection and ledger unchanged. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- PostgreSQL schema revision 16 records one content-free audit event with the first committed direct DELETE of a live memory. It records the authenticated principal and deleted revision. Repeating DELETE preserves the tombstone and adds no event. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- The current service records a content-free audit event for each committed PATCH. The event identifies the authenticated principal and the previous and resulting revisions. Retrying an unguarded edit after a successful commit creates a separate revision and event. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+
+- Documented scoped PostgreSQL capture of bounded withdrawal ranges, with snapshot lag reporting and recovery from missed checkpoint publication. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)
+- Documented which mutations have ledger evidence and how their committed actions, retries and no-ops affect audit coverage. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- Added offline signing and verification of bounded withdrawal exports from independently held checkpoints, with historical verification across key rotation. [Bounded withdrawal exports](docs/operations.md#continue-from-a-trusted-checkpoint)
+- Added Ed25519 signing and verification for scoped withdrawal checkpoints, with an operator procedure for independent key distribution, rotation and publication outages. [Signed withdrawal checkpoints](docs/operations.md#sign-and-verify-withdrawal-checkpoints)
+
+- Added an offline command for bounded verification of schema-13 withdrawal chains and their receipts against an independently held checkpoint. [Withdrawal verification](docs/operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint)
+- PostgreSQL schema revision 14 atomically records a content-free create event, including the authenticated principal and initial revision. Existing create receipts and withdrawal checkpoints carry forward. [Mutation audit coverage](docs/operations.md#mutation-audit-coverage)
+- PostgreSQL schema revision 13 records one scoped, content-free audit event in the transaction that first commits a reviewed evidence withdrawal. HTTP v1 keeps the existing receipt and replay behavior. [Withdrawal audit ledger](docs/operations.md#withdrawal-audit-ledger)
+- PostgreSQL schema revision 12 records the authenticated service principal and an optional caller-asserted actor on the first committed withdrawal. Earlier withdrawal receipts still replay. [Withdrawal attribution](docs/api.md#preview-and-apply-an-evidence-withdrawal)
+- Standalone credential files can grant read, write or admin access. Insufficient operation permissions return `403 forbidden`. Existing credentials without a role retain full workspace authority. HTTP v1 carries forward. [Credential roles](docs/api.md#credential-roles)
+- Direct standalone Linux installs can overlap and reload digest-only API credentials for the same workspace principal without restarting. Expired and retired credentials return `401`. See [credential file rotation](docs/operations.md#rotate-bearers-with-a-credential-file).
+- Enabled the 1C verification gate on ordinary pushes to `main`, including installed SDK, PostgreSQL, demo and browser checks. See [developer verification](docs/development.md#install-and-build).
+- The standalone service validates PostgreSQL in the background. Healthy memory requests issue zero readiness SQL statements. The host opens admission after validation and closes it when shutdown starts. See [operator readiness and failure behavior](docs/operations.md#health-failures-and-shutdown).
+- In a disposable PostgreSQL 16 benchmark with 16 clients, median round point-read latency fell from 70.05 to 23.84 ms at p50 and from 126.25 to 36.83 ms at p95 across three 1,024-request rounds, and every measured candidate round met the frozen comparison budgets. [Concurrent readiness benchmark](docs/testing.md#concurrent-readiness-benchmark)
+
 ## 1.1.1
 
 - Corrected the supported schema revision to 11 across the operator and test guides, and clarified the Compose upgrade sequence. HTTP v1 and PostgreSQL schema revision 11 carry forward from 1.1.0.

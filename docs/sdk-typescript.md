@@ -23,10 +23,14 @@ Construction validates configuration without making a network call. The factory 
 | --- | --- | --- |
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
+| `getAuditEventRange(input, options?)` | Explicit `userId`, exclusive `startSequence` and inclusive `endSequence` as decimal strings and a subject-bound auditor bearer. | Ordered `AuditEvent[]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
+| `getAuditEventHeader(input, options?)` | Explicit `userId`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, occurrence time, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`, `sourceRef` and `evidenceRefs`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
 | `list(input, options?)` | Explicit `userId` and optional `limit` and `cursor`. | `{ items, nextCursor }` page. Treat the continuation as opaque. |
 | `search(input, options?)` | Explicit `userId`, `query`, optional `limit`, `sourceRef`, `createdFrom`, `metadataEquals` and `explain`. | Ordered `items` and an optional `explanation`. |
 | `previewConsolidation(input, options?)` | Explicit `userId`, `keepId` and `removeId`. | Reviewed IDs, revisions, source evidence, and proposed replacement. |
+| `pruneHistory(input, options?)` | Trusted Node client with an admin bearer. Explicit `userId` and caller-supplied `idempotencyKey`. | `HistoryPruneReceipt` with the original `prunedCount`. |
+| `setHistoryHold(input, options?)` | Trusted Node client with an admin bearer. Explicit `userId`, boolean `held` and caller-supplied `idempotencyKey`. | `HistoryHoldReceipt` with the original `held` state. [HTTP contract](api.md#set-or-release-a-history-hold) |
 | `applyRetention(input, options?)` | Explicit `userId`, `createdThrough`, selected `items` with `id` and `revision`, and optional `sourceRef` and `metadataEquals`. | `RetentionApplyReceipt` with sorted `deletedIds`. |
 | `lookupEvidence(input, options?)` | Explicit `userId`, exact `evidenceRef`, optional scan `limit` and `cursor`. | `EvidenceLookupPage` with IDs, current revisions, membership flags and `nextCursor`. |
 | `previewEvidenceWithdrawal(input, options?)` | Explicit `userId` and exact `evidenceRef`. | `EvidenceWithdrawalPreview` with the complete reviewed set, proposed actions, retained-revision counts and an opaque `reviewToken`. |
@@ -43,6 +47,12 @@ Construction validates configuration without making a network call. The factory 
 REST paths, exact field names, defaults and status behavior are defined in [the API reference](api.md). Tests must demonstrate identical scope selection and visible results through both SDK and direct HTTP on a live local service.
 
 Runtime encoding and decoding uses an explicit mapping layer for SDK DTOs. Map `userId` to `user_id` and map other compound wire keys deliberately. A typed memory exposes `id`, `userId`, `text`, `metadata`, `createdAt`, and `updatedAt`. It includes the optional `sourceRef` when the service supplies it. Use the same value on a create replay. A create request with `sourceRef` needs E01 or later. Use `client.search({ userId, query, sourceRef })` on E04 or later for exact, case-sensitive filtering. On E09 or later, pass `createdFrom` as an exact UTC millisecond string such as `2026-04-01T12:00:00.001Z` to include memories created at or after that instant. It combines with `sourceRef`. Earlier services return a validation error for the new field. Calls that omit it keep the established request shape. On E11 or later, use `metadataEquals: { key: "Ticket.Label", value: "ready" }` in `search` for exact top-level JSON string filtering. The public `MetadataEquals` type is available from both client entry points. An empty string is an exact value. When present, `revision` is the current opaque edit token. Older responses may omit it. Keep arbitrary metadata keys untouched. Use RFC 3339 timestamp strings in the TypeScript model and leave localization to the application. Use TS types that express omission with optional properties and tighten compile-time checking around optional keys. Add request options only when the service specifies their effect.
+
+Create the direct Node client with the auditor bearer to inspect an authorized range. Use the [raw HTTP capture](operations.md#share-an-anchored-mutation-range-with-an-auditor) when preparing the offline evidence file.
+
+```ts
+const events = await auditorClient.getAuditEventRange({ userId: "example-user", startSequence: "0", endSequence: "3" });
+```
 
 ## Explain a search
 
@@ -70,6 +80,18 @@ Pass `cursor: null` to start paging. Pass the returned `nextCursor` string with 
 
 Both client factories expose `previewRetention({ userId, createdThrough, limit, sourceRef, metadataEquals })`. Pass an inclusive UTC millisecond cutoff. Each item in `RetentionPreview` exposes `id`, `revision` and `createdAt`. Use `hasMore` to tell whether additional records meet the filter. To approve selected records, call `applyRetention({ userId, createdThrough, items, sourceRef, metadataEquals })` with their `{ id, revision }` pairs. Both factories expose this method on a schema-10 service. It checks the entire batch and returns sorted `deletedIds`. Repeating the same reviewed pairs within the same scope replays the receipt. The [HTTP contract](api.md#apply-reviewed-retention) describes conflicts. The demo host applies its session and CSRF policy to both operations. See the [Node example](../examples/plain/README.md#preview-scoped-retention).
 
+## Manage a scoped history hold
+
+Call `client.setHistoryHold({ userId, held: true, idempotencyKey })` with an admin credential in your trusted Node application. Use `held: false` and a new key for a release. The application stores the key with the instruction and reuses the original input to recover a lost response. The receipt describes that instruction even after later changes. [Operator procedure](operations.md#set-or-release-a-scoped-history-hold)
+
+## Prune expired history
+
+Call `await client.pruneHistory({ userId, idempotencyKey })` from a trusted Node application with an admin credential and schema revision 24 or later. The `prunedCount` is the number of predecessors removed by the original batch. Retry with the same explicit key and user ID after a lost response. Use a fresh key for each new batch. [Pruning API](api.md#prune-expired-history)
+
+## Erase a reviewed memory
+
+With a schema-25 or newer service and an admin credential in a trusted Node application, call `await client.eraseMemory({ userId, id, ifRevision, idempotencyKey })` with the reviewed live revision. The method returns no value. Reuse all four values after a lost response. [Erasure API](api.md#erase-a-reviewed-memory)
+
 ## Refresh a derived profile
 
 Call `client.refreshProfile({ userId, keys: ["meeting_format", "send_digest"] })` through either factory. `DerivedProfile.attributes` follows the requested key order for attributes with live evidence. Each item's `evidence` has `id`, `revision`, optional `sourceRef` and optional `evidenceRefs`, typed as `RevisionEvidence`. The browser host applies its session and CSRF policy. Call again after changing the contributing memories. See the [HTTP contract](api.md#refresh-a-derived-profile) and the [runnable Node example](../examples/plain/README.md#refresh-a-derived-profile).
@@ -85,6 +107,8 @@ if (memory.revision) {
   console.log(changed.revision);
 }
 ```
+
+On an enabled service, `client.get({ userId, id, asOf })` reads the retained revision at a UTC instant with millisecond precision, for example `"2026-01-02T03:04:05.678Z"`. Handle `404 not_found` when the time is outside available coverage. A browser host must explicitly authorize and forward this parameter. [Point-in-time API](api.md#read-one-memory-at-a-point-in-time)
 
 A stale guarded write reports `MemoryApiError` with status 409 and code `revision_conflict`. Read the latest record and let the caller decide how to reconcile the draft. This applies to the Node and browser clients. Older servers reject the supplied guard.
 
@@ -106,9 +130,9 @@ Call `client.lookupEvidence({ userId, evidenceRef, limit, cursor })` through eit
 
 ### Review and withdraw an evidence ID
 
-Use `client.previewEvidenceWithdrawal({ userId, evidenceRef })` in a trusted host running against schema 11. Review each item's `action`, `remainingEvidenceRefs`, `retainedRemoved` and `retainedUpdated`. Read live details with the same scope if the reviewer needs context, and check each revision against the preview. When the reviewer approves, call `client.applyEvidenceWithdrawal({ userId, evidenceRef, items, reviewToken: preview.reviewToken })` using all the preview's `{id, revision}` pairs.
+Use `client.previewEvidenceWithdrawal({ userId, evidenceRef })` in a trusted host running against schema 11 or later. Review each item's `action`, `remainingEvidenceRefs`, `retainedRemoved` and `retainedUpdated`. Read live details with the same scope if the reviewer needs context, and check each revision against the preview. When the reviewer approves, call `client.applyEvidenceWithdrawal({ userId, evidenceRef, items, reviewToken: preview.reviewToken })` using all the preview's `{id, revision}` pairs.
 
-The SDK sends one approval attempt. On an interrupted response, repeat the original approval including its review token to retrieve the receipt. A `409 evidence_withdrawal_conflict` requires a fresh preview and review. Verify the outcome with fresh `lookupEvidence`, `search` and `refreshProfile` requests. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) · [Runnable example](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal)
+On schema 12, the trusted host may include `actor: "operator:reviewer-17"` in the approval. Omit it when calling an older service. The SDK sends one approval attempt. On an interrupted response, repeat the original approval including its review token to retrieve the receipt. A `409 evidence_withdrawal_conflict` requires a fresh preview and review. Verify the outcome with fresh `lookupEvidence`, `search` and `refreshProfile` requests. [HTTP contract](api.md#preview-and-apply-an-evidence-withdrawal) · [Runnable example](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal)
 
 ## Inspect a previous version
 

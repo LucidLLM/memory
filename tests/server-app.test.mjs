@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { createMemoryApp } from "@lucidllm/memory-server";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import express from "express";
+import { operations } from "@lucidllm/memory-contracts";
+import { createCredentialRegistry, createMemoryApp } from "@lucidllm/memory-server";
+import { closeServer, error, listen, request } from "./integration/service-fixture.mjs";
 import { handleRequestError, requireAuthority } from "../packages/server/dist/app.js";
 
 test("server rejects invalid operator principals before accessing PostgreSQL", () => {
@@ -42,6 +47,198 @@ test("server requires resolved workspace authority for scoped operations", () =>
       failure.message === "A valid bearer credential is required." && !("cause" in failure),
     "Absent or invalid internal scope must have a fixed authority refusal.");
   }
+});
+
+test("embedded history retention configuration requires a supported duration and time capture", () => {
+  const options = { pool: {}, principals: [], cursorSecret: "synthetic-cursor-secret", pointInTimeReads: true };
+  const invalid = { message: "History retention requires point-in-time reads and a duration of 1 to 3650 days." };
+  for (const historyRetentionDays of [null, "1", 0, -1, 1.5, NaN, 3651]) {
+    assert.throws(() => createMemoryApp({ ...options, historyRetentionDays }), invalid);
+  }
+  for (const pointInTimeReads of [false, "false"]) {
+    assert.throws(() => createMemoryApp({ ...options, pointInTimeReads, historyRetentionDays: 1 }), invalid);
+  }
+  for (const historyRetentionDays of [undefined, 1, 3650]) {
+    assert.equal(typeof createMemoryApp({ ...options, historyRetentionDays }), "function");
+  }
+});
+
+test("every protected operation enforces its role before parsing inputs or accessing dependencies", async (t) => {
+  const expected = {
+    read: [
+      "listMemories", "searchMemories", "semanticIndexCoverage", "filteredSemanticIndexCoverage",
+      "discoverConsolidationCandidates", "previewConsolidation", "previewRetention", "lookupEvidence",
+      "previewEvidenceWithdrawal", "refreshProfile", "getMemory", "getPreviousMemory", "getMemoryHistory",
+    ],
+    write: ["addMemory", "indexMemory", "patchMemory", "deleteMemory"],
+    admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal", "setHistoryHold", "pruneHistory", "eraseMemory"],
+    auditor: ["getAuditEventHeader", "getAuditEventRange"],
+  };
+  const roles = ["read", "write", "admin"];
+  const workspace = "synthetic-workspace";
+  const keyFor = (role) => `synthetic-${role}-${"a".repeat(32)}`;
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const entries = [...roles, "unscoped", "auditor"].map((role) => ({
+    key_sha256: createHash("sha256").update(keyFor(role)).digest("hex"),
+    principal_id: "synthetic-host",
+    workspace_id: workspace,
+    ...(role === "unscoped" ? {} : { role }),
+    ...(role === "auditor" ? { user_id: "synthetic-subject" } : {}),
+  }));
+  const accesses = [];
+  const pool = new Proxy({}, {
+    get(_target, property) {
+      accesses.push(property);
+      throw new Error("This test must never access PostgreSQL.");
+    },
+  });
+  const registry = createCredentialRegistry(entries, cursorSecret);
+  const server = createServer(createMemoryApp({
+    pool, cursorSecret, credentialRegistry: { authenticate(key) {
+      return key === keyFor("malformed-adapter")
+        ? { id: "synthetic-host", workspace, role: null }
+        : registry.authenticate(key);
+    } },
+    accepting() {
+      accesses.push("readiness");
+      return false;
+    },
+  }));
+  const address = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const protectedOperations = operations.filter((operation) => operation.protected);
+  assert.deepEqual(protectedOperations.map(({ id }) => id).sort(), Object.values(expected).flat().sort());
+
+  for (const operation of operations) {
+    const method = operation.method.toUpperCase();
+    const path = operation.path.replace("{id}", "69c05955-a80a-449c-97da-ba08a2c907e8").replace("{sequence}", "1");
+    if (!operation.protected) {
+      assert.ok(!operation.errors.includes(403));
+      error(await request(address, path + "?malformed", { method }), 400, "validation_error");
+      continue;
+    }
+    const required = Object.keys(expected).find((role) => expected[role].includes(operation.id));
+    assert.equal(operation.permission, required, operation.id);
+    assert.ok(operation.errors.includes(403));
+    error(await request(address, path + "?malformed", { method }), 401, "unauthenticated");
+    for (const [index, role] of [...roles, "unscoped", "auditor", "malformed-adapter"].entries()) {
+      const response = await request(address, path + "?malformed", { method, key: keyFor(role) });
+      const allowed = required === "auditor" ? role === "auditor" : index <= roles.length && index >= roles.indexOf(required);
+      if (!allowed) {
+        assert.equal(error(response, 403, "forbidden"), "This credential cannot perform the requested operation.");
+      } else {
+        error(response, 400, "validation_error");
+      }
+    }
+  }
+  assert.deepEqual(accesses, []);
+});
+
+test("auditor requests bind the explicit subject before readiness and validate bigint sequences", async (t) => {
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const key = "synthetic-auditor-" + "a".repeat(32);
+  const credentialRegistry = createCredentialRegistry([{
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: "synthetic-auditor",
+    workspace_id: "synthetic-workspace", role: "auditor", user_id: "Synthetic Subject",
+  }], cursorSecret);
+  let readyChecks = 0;
+  const server = createServer(createMemoryApp({
+    pool: {}, credentialRegistry, cursorSecret,
+    accepting() { readyChecks += 1; return false; },
+  }));
+  const address = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const path = (sequence, user = "Synthetic Subject") => `/v1/audit/events/${sequence}?${new URLSearchParams({ user_id: user })}`;
+  error(await request(address, path("1", "synthetic subject"), { key }), 403, "forbidden");
+  error(await request(address, path("1") + "&workspace_id=synthetic-workspace", { key }), 400, "validation_error");
+  error(await request(address, path("1") + "&user_id=Synthetic+Subject", { key }), 400, "validation_error");
+  for (const sequence of ["0", "01", "-1", "1.0", "1e0", "9223372036854775808", "10000000000000000000", "1%0A", "%2F"]) {
+    error(await request(address, path(sequence), { key }), 400, "validation_error");
+  }
+  assert.equal(readyChecks, 0);
+  for (const sequence of ["1", "9223372036854775807"]) {
+    error(await request(address, path(sequence), { key }), 503, "unavailable");
+  }
+  assert.equal(readyChecks, 2);
+});
+
+test("auditor range accepts only complete scoped sequences with safe effects", async (t) => {
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const key = "synthetic-auditor-" + "a".repeat(32);
+  const workspace = "synthetic-workspace";
+  const user = "Synthetic Subject";
+  const credentialRegistry = createCredentialRegistry([{
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: "synthetic-auditor",
+    workspace_id: workspace, role: "auditor", user_id: user,
+  }], cursorSecret);
+  const id = "00000000-0000-4000-8000-000000000001";
+  const makeRow = (sequence) => ({
+    workspace_id: workspace, user_id: user, sequence, format_version: 2, operation: "memory.created",
+    occurred_at: new Date("2026-01-02T03:04:05.678Z"), principal_id: "synthetic-writer",
+    previous_hash: "0".repeat(64), event_hash: "a".repeat(64), approval_digest: null, effects: [[id, id]],
+    ignored_storage_field: "synthetic private detail",
+  });
+  const queries = [];
+  let ready = true;
+  let queryFailure;
+  let rows = [makeRow("9"), makeRow("10")];
+  const server = createServer(createMemoryApp({
+    pool: { async query(sql, values) {
+      queries.push({ sql, values });
+      if (queryFailure) throw queryFailure;
+      return { rows };
+    } },
+    credentialRegistry, cursorSecret, readiness: { isReady: () => ready, invalidate() { ready = false; } },
+  }));
+  const address = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const path = (start, end, subject = user) => "/v1/audit/events?" + new URLSearchParams({
+    user_id: subject, start_sequence: start, end_sequence: end,
+  });
+  const read = (target) => request(address, target, { key });
+  error(await read(path("8", "10", "Unbound Subject")), 403, "forbidden");
+  for (const bounds of [["0", "0"], ["2", "1"], ["1", "1002"], ["01", "2"], ["bad", "2"],
+    ["1", "9223372036854775808"], ["0", "10\n"], ["0", "1.0"]]) {
+    error(await read(path(...bounds)), 400, "validation_error");
+  }
+  error(await read(path("8", "10") + "&workspace_id=untrusted"), 400, "validation_error");
+  error(await read(path("8", "10") + "&end_sequence=10"), 400, "validation_error");
+  assert.equal(queries.length, 0);
+  const result = await read(path("8", "10"));
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.map(({ sequence }) => sequence), ["9", "10"]);
+  assert.equal(Object.keys(result.body[0]).length, 11);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].sql, /ORDER BY event\.sequence/);
+  assert.deepEqual(queries[0].values, [workspace, user, "8", "10"]);
+  rows = [makeRow("9"), makeRow("11")];
+  error(await read(path("8", "10")), 404, "not_found");
+  rows = [makeRow("9"), { ...makeRow("10"), workspace_id: "another-workspace" }];
+  error(await read(path("8", "10")), 404, "not_found");
+  rows = [makeRow("9"), { ...makeRow("10"), operation: "evidence.withdrawn", format_version: 1,
+    approval_digest: "b".repeat(64), effects: [[id, id, "synthetic private detail", 0, 0]] }];
+  error(await read(path("8", "10")), 500, "internal_error");
+  queryFailure = Object.assign(new Error("synthetic storage detail"), { code: "ECONNREFUSED" });
+  error(await read(path("8", "10")), 503, "unavailable");
+  const queried = queries.length;
+  error(await read(path("8", "10")), 503, "unavailable");
+  assert.equal(queries.length, queried);
+});
+
+test("mounted authenticator logs fixed route templates for protected namespaces", async (t) => {
+  const events = [];
+  const app = express();
+  app.use("/gateway/:tenant", createMemoryApp({ pool: {}, principals: [], cursorSecret: "synthetic-cursor-secret",
+    log: (event) => events.push(event) }));
+  const server = createServer(app);
+  const address = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+
+  error(await request(address, "/gateway/Private-Tenant/v1/memories?user_id=private-subject"), 401, "unauthenticated");
+  error(await request(address, "/gateway/Private-Tenant/v1/audit/events/1?user_id=private-subject"), 401, "unauthenticated");
+  assert.deepEqual(events.map(({ route }) => route), ["/v1/memories", "/v1/audit"]);
+  assert.ok(!JSON.stringify(events).includes("Private-Tenant"));
+  assert.ok(!JSON.stringify(events).includes("private-subject"));
 });
 
 test("server maps body dependency failures to exact correlated safe responses", () => {

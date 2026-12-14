@@ -70,6 +70,10 @@ The synthetic aliases are for a private loopback demo. The host issues a 30-minu
 
 The demo host also serves the [exact-duplicate preview route](api.md#preview-exact-duplicate-consolidation) for browser SDK consumers. A preview uses the active session and the standard same-origin and CSRF checks for JSON requests. The [TypeScript example](../examples/plain/README.md#preview-exact-duplicates) demonstrates the read-only workflow.
 
+For a standalone host example that correlates an audited lexical recall with a model invocation and checks an erased revision, see the [Node receipt walkthrough](../examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation).
+
+The [reviewed extraction walkthrough](../examples/plain/README.md#review-an-extracted-fact) saves a synthetic proposal with evidence and model provenance after explicit approval. It also demonstrates denial of a proposal whose source was withdrawn before the save. The [restart walkthrough](../examples/plain/README.md#resume-a-saved-proposal-in-a-new-process) keeps a fixture or [local Ollama proposal](../examples/plain/README.md#review-a-proposal-from-local-ollama) in a private host file so a later process can display the same payload and request approval without running inference. The [offline fixture evaluation](../examples/plain/README.md#evaluate-the-fixture-extractor-offline) reports precision and recall on labeled synthetic sources. The [Ollama evaluation](../examples/plain/README.md#evaluate-a-local-ollama-model) scores the same corpus using a selected local model.
+
 ## Walkthrough
 
 Use the optional **Source reference** field to associate a saved fact with an application identifier such as `Notebook.Page-12`. The detail view shows it as plain text under **Source reference at creation**. Edits preserve it. Switching to another identity and deleting the original record remove it from the visible detail. Use the [context preview](#assemble-an-agent-context-preview) to inspect the selected text and IDs.
@@ -95,7 +99,7 @@ Use Tab and Enter to select an alias, save, search, inspect and confirm deletion
 
 If two sessions inspect the same memory, an accepted save changes its revision. A save from the older view shows an edit conflict and retains the draft. Choose **Review latest** or reselect the current record to load the latest text beside the draft. Use **Save changes** if you still want to apply your edit.
 
-The edit form lets you opt in to keeping the current text and metadata as one previous version. Use **Show previous version** to read it separately from the live record. An ordinary successful edit or deletion clears the retained version. Selecting another record or switching identity clears the displayed predecessor. Reviewing a newer version after a conflict keeps the draft and requires a fresh opt-in to retain the newer text and metadata.
+The edit form lets you request retention of the current text and metadata as one previous version. Use **Show previous version** to read it separately from the live record. Under the default service policy, an ordinary edit clears the retained version. Deletion clears it under every policy. Selecting another record or switching identity clears the displayed predecessor. Reviewing a newer version after a conflict keeps the draft and clears the previous retention choice.
 
 ## Use previous text in a draft
 

@@ -6,6 +6,10 @@ const migrationFiles = [
   "001_memory.sql", "002_source_reference.sql", "003_edit_revision.sql", "004_previous_version.sql",
   "005_revision_history.sql", "006_history_change_reason.sql", "007_revision_evidence.sql", "008_consolidation_decisions.sql",
   "009_semantic_index.sql", "010_retention_batches.sql", "011_evidence_withdrawals.sql",
+  "012_withdrawal_attribution.sql", "013_withdrawal_audit.sql", "014_create_audit.sql", "015_guarded_patch_audit.sql",
+  "016_delete_audit.sql", "017_index_audit.sql", "018_consolidation_audit.sql", "019_retention_audit.sql",
+  "020_normalized_revisions.sql", "021_point_in_time.sql", "022_history_retention.sql", "023_history_holds.sql",
+  "024_history_pruning.sql", "025_memory_erasure.sql", "026_lexical_recall_receipts.sql",
 ];
 type Migration = Ledger & { sql: string };
 let migrations: Promise<Migration[]> | undefined;
@@ -92,6 +96,10 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.memories', 'SELECT') AND
              has_table_privilege('lucid_memory.memories', 'INSERT') AND
              has_table_privilege('lucid_memory.memories', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'SELECT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'INSERT') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'UPDATE') AND
+             has_table_privilege('lucid_memory.memory_revisions', 'DELETE') AND
              has_table_privilege('lucid_memory.add_receipts', 'SELECT') AND
              has_table_privilege('lucid_memory.add_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.consolidation_decisions', 'SELECT') AND
@@ -99,21 +107,49 @@ export async function databaseStatus(pool: Pool): Promise<DatabaseStatus> {
              has_table_privilege('lucid_memory.retention_batches', 'SELECT') AND
              has_table_privilege('lucid_memory.retention_batches', 'INSERT') AND
              has_table_privilege('lucid_memory.evidence_withdrawals', 'SELECT') AND
-             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AS usable
+             has_table_privilege('lucid_memory.evidence_withdrawals', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_holds', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_holds', 'UPDATE') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_hold_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.memory_erase_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.memory_erase_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.history_prune_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.history_prune_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.lexical_recall_receipts', 'INSERT') AND
+             has_column_privilege('lucid_memory.lexical_recall_receipts', 'request_id', 'INSERT') AND
+             has_column_privilege('lucid_memory.lexical_recall_receipts', 'workspace_id', 'INSERT') AND
+             has_column_privilege('lucid_memory.lexical_recall_receipts', 'user_id', 'INSERT') AND
+             has_column_privilege('lucid_memory.lexical_recall_receipts', 'principal_id', 'INSERT') AND
+             has_column_privilege('lucid_memory.lexical_recall_receipts', 'occurred_at', 'INSERT') AND
+             has_column_privilege('lucid_memory.lexical_recall_receipts', 'revision_ids', 'INSERT') AND
+             has_function_privilege('lucid_memory.valid_history_prune_audit_effects(jsonb)', 'EXECUTE') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'SELECT') AND
+             has_table_privilege('lucid_memory.withdrawal_audit_events', 'INSERT') AND
+             has_function_privilege('lucid_memory.valid_retention_audit_effects(jsonb)', 'EXECUTE') AS usable
     `);
     if (!capability[0]?.usable) return "unavailable";
     await pool.query(`SELECT id, workspace_id, user_id, text, metadata, source_ref, edit_revision, created_at, updated_at, deleted_at, search_vector,
-                             previous_revision, previous_text, previous_metadata, previous_updated_at, older_versions, previous_change_reason,
-                             evidence_refs, previous_evidence_refs, previous_consolidated_id, previous_consolidated_revision,
-                             embedding_revision, embedding_identity, embedding
+                             evidence_refs, embedding_revision, embedding_identity, embedding, history_at, history_tracked, history_cutoff
                       FROM lucid_memory.memories LIMIT 0`);
+    await pool.query(`SELECT workspace_id, user_id, memory_id, position, revision, text, metadata, updated_at,
+                             evidence_refs, change_reason, consolidated_from_id, consolidated_from_revision,
+                             history_from, history_until, history_source_ref, history_expires_at
+                      FROM lucid_memory.memory_revisions LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, idempotency_key, fingerprint, memory_id, created_at
                       FROM lucid_memory.add_receipts LIMIT 0`);
     await pool.query(`SELECT workspace_id, user_id, keep_id, remove_id, reviewed_keep_revision,
                       reviewed_remove_revision, decision, keep_revision FROM lucid_memory.consolidation_decisions LIMIT 0`);
     await pool.query("SELECT workspace_id, user_id, batch FROM lucid_memory.retention_batches LIMIT 0");
-    await pool.query(`SELECT workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids
+    await pool.query(`SELECT workspace_id, user_id, evidence_hash, review_hash, deleted_ids, kept_ids, principal_id, actor, audit_sequence
                       FROM lucid_memory.evidence_withdrawals LIMIT 0`);
+    await pool.query("SELECT workspace_id, user_id, held FROM lucid_memory.history_holds LIMIT 0");
+    await pool.query("SELECT workspace_id, user_id, key_hash, held FROM lucid_memory.history_hold_receipts LIMIT 0");
+    await pool.query("SELECT workspace_id, user_id, key_hash, memory_id, revision FROM lucid_memory.memory_erase_receipts LIMIT 0");
+    await pool.query("SELECT workspace_id, user_id, key_hash, pruned_count FROM lucid_memory.history_prune_receipts LIMIT 0");
+    await pool.query(`SELECT workspace_id, user_id, sequence, format_version, operation, occurred_at, principal_id,
+                             approval_digest, effects, previous_hash, event_hash FROM lucid_memory.withdrawal_audit_events LIMIT 0`);
     return "ready";
   } catch {
     return "unavailable";

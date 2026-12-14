@@ -42,6 +42,90 @@ Supply the ID explicitly when editing or deleting. Keep records after the creati
 
 Successful commands print one JSON line to stdout. A missing record exits with status 1 and prints only the safe error code and request ID to stderr.
 
+## Read a tracked revision
+
+Use a local [enabled test service](../../docs/operations.md#enable-point-in-time-reads). Run the `add` command above with fresh synthetic text, wait for its receipt, and export its ID as `MEMORY_RECORD_ID`. Record the UTC instant in the same terminal before editing.
+
+```sh
+export MEMORY_AS_OF="$(node -p 'new Date().toISOString()')"
+```
+
+Then edit the new record and retain its initial revision. Use the new record's ID as the initial revision guard.
+
+```sh
+curl --fail --silent --show-error --request PATCH \
+  --url-query "user_id=${MEMORY_USER_ID}" \
+  --header "Authorization: Bearer ${MEMORY_API_KEY}" \
+  --header 'Content-Type: application/json' \
+  --data-binary "{\"if_revision\":\"${MEMORY_RECORD_ID}\",\"text\":\"Keep synthetic meeting notes.\",\"retain_history\":true}" \
+  "${MEMORY_BASE_URL}/v1/memories/${MEMORY_RECORD_ID}"
+```
+
+Read the predecessor at the instant recorded above.
+
+```sh
+node --input-type=module <<'JS'
+import { createMemoryClient } from "@lucidllm/memory";
+
+const asOf = process.env.MEMORY_AS_OF;
+if (!asOf) throw new Error("Set MEMORY_AS_OF to the recorded UTC instant.");
+
+const client = createMemoryClient({
+  baseUrl: process.env.MEMORY_BASE_URL,
+  apiKey: process.env.MEMORY_API_KEY,
+});
+const selected = await client.get({
+  userId: process.env.MEMORY_USER_ID,
+  id: process.env.MEMORY_RECORD_ID,
+  asOf,
+});
+console.log(selected.revision);
+JS
+```
+
+The service returns the scoped revision at that instant, or `404 not_found` if coverage is unavailable. [Point-in-time API](../../docs/api.md#read-one-memory-at-a-point-in-time)
+
+## Correlate a lexical recall receipt with a model invocation
+
+Start a direct standalone service against a fresh disposable PostgreSQL 16 database. Apply schema 26, [refresh the runtime grants](../../docs/operations.md#enable-lexical-recall-receipts), and enable `MEMORY_LEXICAL_RECALL_RECEIPTS=true` and `MEMORY_POINT_IN_TIME_READS=true` before starting the service.
+
+Configure two principals in one synthetic workspace using a [credential file](../../docs/operations.md#rotate-bearers-with-a-credential-file). Give the calling principal the `write` role to seed and search the fixture. Give the separate erasure principal the `admin` role to perform the guarded erase. Supply their raw bearers through private environment variables in the example terminal. Set `MEMORY_API_KEY` for the caller, `MEMORY_ERASE_API_KEY` for the erasure principal, and `MEMORY_BASE_URL` for the service.
+
+From the repository root, run:
+
+```sh
+npm run build:examples
+node examples/plain/dist/recall-receipts.js
+```
+
+The example uses a fresh synthetic user and creates two searchable records. It then prints three JSON lines:
+
+| Event | What to check |
+| --- | --- |
+| `service_response` | `revision_ids` contains the two returned revision IDs in response order. The public SDK's per-search fetch wrapper captures the validated response's `X-Request-Id`. |
+| `model_invocation` | The local model stand-in receives the first-created fixture's text in memory. The application joins the same `user_id` and `request_id` to its new `invocation_id` and lists only the revision sent to the stand-in. |
+| `revision_availability` | The example uses the second fixture's creation timestamp to read the selected revision before erasure. After a successful guarded erase of that record, the identical point-in-time request returns `404 not_found` and the example reports `unavailable`. |
+
+The host correlation line stands in for an application record written at the model boundary. In a real host, use authorized application storage for the invocation ID, recall request ID, and the final set and order of revision references after selection and prompt assembly. Apply the app's retention policy to that record. The walkthrough emits identifiers and status and uses a local stand-in. No model provider is required.
+
+Verify the service response independently with an operator's PostgreSQL connection that can read the receipt table. Use a private libpq service profile named `memory_recall_operator`. Set `RECALL_WORKSPACE_ID` to the fixture's credential workspace and set `RECALL_USER_ID` and `RECALL_REQUEST_ID` from the `service_response` line.
+
+```sh
+psql -X 'service=memory_recall_operator' -v ON_ERROR_STOP=1 \
+  -v workspace_id="$RECALL_WORKSPACE_ID" -v user_id="$RECALL_USER_ID" \
+  -v request_id="$RECALL_REQUEST_ID" <<'SQL'
+SELECT request_id, workspace_id, user_id, principal_id, occurred_at, revision_ids
+FROM lucid_memory.lexical_recall_receipts
+WHERE workspace_id = :'workspace_id'
+  AND user_id = :'user_id'
+  AND request_id = :'request_id'::uuid;
+SQL
+```
+
+Expect one row after the erase, with the caller's principal and the same two ordered revision IDs. The model line accounts only for the revision the app supplied. Treat a missing receipt as unverified, even if search succeeded and supplied a request ID. A failed search, including a `503` when the receipt commit is unconfirmed, stops the model step. A failed later check can leave earlier correlation lines in the output. Erasure and retention can make a revision's text unavailable while its identifiers remain in those two records. The successful erase and before-and-after reads establish the reason in this fixture. See [reviewed erasure](../../docs/operations.md#erase-one-reviewed-record-from-active-storage) for retry and recovery in an operator workflow.
+
+The sibling record remains available for inspection in the synthetic scope. Stop the standalone service and dispose of the fixture database and credentials when finished.
+
 ## Preview and verify an evidence withdrawal
 
 Build the examples with `npm run build:examples`. Start a disposable service on schema revision 11 and set `MEMORY_BASE_URL` and `MEMORY_API_KEY` in the example terminal. This walkthrough creates its own fresh synthetic user and needs no embedding provider.
@@ -53,6 +137,86 @@ node examples/plain/dist/withdraw-evidence.js
 The example saves a temporary invoice route with one evidence ID and a customer update policy with two supporting IDs. Before approval, it prints a table showing that withdrawing the ticket deletes the temporary route and keeps the update policy with its independent evidence. It also checks that both records are still searchable at that point.
 
 Type `WITHDRAW` to approve the displayed preview. The example sends its review token with the reviewed IDs and revisions, then searches for both facts. It verifies the invoice route is absent, the kept policy still appears with its remaining evidence, the live profile drops the invoice route and keeps the update policy, and evidence lookup returns no references to the withdrawn ID. Press Enter to cancel. Both paths clean up the example's synthetic records. The approval leaves durable, scope-bound withdrawal markers, which is why the example uses a disposable service. [HTTP behavior](../../docs/api.md#preview-and-apply-an-evidence-withdrawal)
+
+## Review an extracted fact
+
+Start a disposable Memory service from this checkout and apply its migrations. Set `MEMORY_BASE_URL` and `MEMORY_API_KEY` in the example terminal. Use a `write` credential for the save walkthrough and an `admin` credential in the disposable workspace for the withdrawal walkthrough. Each command uses a fresh synthetic user in the credential's workspace.
+
+```sh
+npm run build:examples
+node examples/plain/dist/reviewed-extraction.js
+```
+
+A deterministic fixture extractor produces one proposal in the example process. The terminal shows the synthetic source and evidence ID, exact proposed fact, proposal ID, fixture model version and prompt version and SHA-256 digest. Type `APPROVE` to save that proposal or press Enter to cancel without a service request. On success, the example uses the proposal ID as the create idempotency key, repeats the exact request, and verifies that the returned memory contains the reviewed text, evidence and provenance. It prints a `saved` result with the memory ID.
+
+Run `node examples/plain/dist/reviewed-extraction.js --withdraw-before-approval` for the stale proposal case. In this mode, `APPROVE` first confirms withdrawal of the displayed source, which has an empty reviewed record set in the new scope. The example then tries to save the proposal created before the withdrawal. It expects `409 evidence_revoked`, checks that the scoped list is empty and prints a `blocked` result. [Reviewed withdrawal and future writes](../../docs/api.md#preview-and-apply-an-evidence-withdrawal)
+
+The Memory service records the authenticated principal and created revision in its content-free audit event. The model and prompt provenance stays in memory metadata, and the source ID stays in the revision evidence. Use a disposable service because the walkthrough can commit an audit event, a scoped revocation or a synthetic memory. Dispose of the fixture after verification. [Mutation audit coverage](../../docs/operations.md#mutation-audit-coverage)
+
+### Review a proposal from local Ollama
+
+Use the same disposable Memory service with a separately running Ollama instance bound to `127.0.0.1`. Disable Ollama cloud features before starting it with `OLLAMA_NO_CLOUD=1` or its equivalent server configuration. Use a locally installed model that supports structured outputs and keep its tag fixed during the walkthrough. Set `MEMORY_OLLAMA_MODEL` to the model's explicit name and tag and `MEMORY_OLLAMA_MODEL_DIGEST` to the matching lowercase SHA-256 digest from the model list. The example checks the digest before and after generation. [Ollama local configuration](https://docs.ollama.com/faq) · [List models](https://docs.ollama.com/api/tags)
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:11434/api/tags
+node examples/plain/dist/reviewed-extraction.js --ollama
+```
+
+For a different Ollama port, set `MEMORY_OLLAMA_BASE_URL` to the HTTP origin on `127.0.0.1` and use that port when listing models. The CLI sends its fixed synthetic meeting note and extraction instructions to Ollama. It uses a 30-second deadline for the provider calls and accepts a bounded JSON response. The pilot accepts only the note's full verbatim decision or an abstention. The host supplies the evidence ID, and the preview shows the exact text, tag, manifest digest, and prompt version and digest. The manifest checks detect a visible tag change during the call.
+
+Type `APPROVE` to submit the preview to Memory or press Enter to cancel. A model abstention prints `no_proposal`. A provider failure, invalid output, or changed digest exits with a safe error before issuing a Memory request. Add `--withdraw-before-approval` and use the disposable admin credential to verify that the save is blocked after source withdrawal. To prepare the Ollama proposal for a later review, follow the next section. Stop the disposable Ollama and Memory instances after testing.
+
+### Resume a saved proposal in a new process
+
+On Linux, run the two commands against the same disposable service and database. Keep the exact `MEMORY_BASE_URL`, `MEMORY_API_KEY` and bearer-to-workspace assignment for the life of the proposal. Set `MEMORY_EXTRACTION_SCOPE_KEY` in the private example environment to a separate random 32-byte value encoded as 64 lowercase hex characters. Preserve the key across processes and keep it out of the checkpoint directory.
+
+```sh
+checkpoint_dir=$(mktemp -d)
+node examples/plain/dist/reviewed-extraction.js --prepare "$checkpoint_dir/proposal.json"
+node examples/plain/dist/reviewed-extraction.js --resume "$checkpoint_dir/proposal.json"
+```
+
+Prepare writes a new owner-only file without overwriting a prior proposal or contacting the service. Use a private directory you control on a local filesystem. The file contains the synthetic source, proposed fact and provenance as readable JSON. Its integrity seal binds those fields and the proposal identity to the configured URL and bearer. The service credentials and seal key stay in the environment. This binding checks the exact configuration supplied by the host. Keep the same service, database and workspace mapping, since the example cannot detect a replacement behind the same configuration.
+
+The command above prepares a fixture proposal. To prepare an Ollama proposal, set the Ollama variables from the preceding walkthrough and use a fresh checkpoint path.
+
+```sh
+node examples/plain/dist/reviewed-extraction.js --prepare-ollama "$checkpoint_dir/ollama-proposal.json"
+node examples/plain/dist/reviewed-extraction.js --resume "$checkpoint_dir/ollama-proposal.json"
+```
+
+Ollama preparation prints `prepared` with the proposal ID, or `no_proposal` if the model abstains. An abstention or failed inference leaves no new checkpoint. Once prepared, the Ollama process may be stopped and its variables unset. Resume uses the saved fact, model manifest digest and prompt version and digest. It requires the same Memory configuration and seal key as preparation.
+
+Resume validates the file before displaying the saved proposal and asking for `APPROVE`. Press Enter or close stdin to leave it for another review without issuing a service request. Approval sends the saved payload and its original idempotency key. If the response is lost, run the same resume command and approve the displayed proposal again. The service returns the original receipt after a committed save, even if the memory has since been withdrawn or deleted. A `saved` result identifies the original create and its timestamp. If the evidence was withdrawn before a first save, resume prints `blocked` with `evidence_revoked`. Unrelated service errors keep their normal error code and request ID.
+
+The credential binding intentionally rejects changes to the URL, bearer or seal key. The file holds its pending synthetic source and fact in plaintext until you delete it, including after approval or withdrawal. When finished, delete the checkpoint files and their temporary directory and dispose of the fixture service state.
+
+### Evaluate the fixture extractor offline
+
+From the repository root, build the examples and run the evaluation command.
+
+```sh
+npm run build:examples
+node examples/plain/dist/reviewed-extraction.js --evaluate
+```
+
+The command runs the same versioned fixture extractor used for the reviewed proposal against seven labeled synthetic sources. It needs no running service or credentials. It exits after printing one JSON report with corpus, model and prompt versions, the prompt digest, and aggregate counts.
+
+A match requires the exact labeled text and its source evidence ID. A proposal for a source labeled as having no fact counts as a false positive. An omitted fact counts as a false negative. A proposal that differs from the labeled fact counts as both. Abstaining on a source labeled as having no fact counts as a true negative.
+
+Corpus version 1 yields two true positives, two false positives, two false negatives and two true negatives. Precision is the fraction of proposals that match their label. Recall is the fraction of labeled facts matched by a proposal. Both are 0.5 for this fixture. The corpus exercises scoring and captures the limits of an extractor that recognizes a literal prefix.
+
+### Evaluate a local Ollama model
+
+Build the examples and set up a local Ollama instance, tagged model and pinned manifest digest as in the [Ollama walkthrough](#review-a-proposal-from-local-ollama). The evaluation uses only Ollama configuration.
+
+```sh
+node examples/plain/dist/reviewed-extraction.js --evaluate-ollama
+```
+
+This command sends each of the same seven synthetic notes to the configured model with the review prompt. It applies the offline scoring rules to each valid returned text or abstention. The host associates each prediction with its input evidence ID. A wrong or unsupported prediction counts against precision and a missed labeled fact counts against recall. Precision is `null` when the model always abstains. The aggregate report contains the corpus version, model tag and manifest digest, prompt version and digest, and the scores for this run.
+
+The CLI checks the manifest before and after each inference, with a 30-second deadline per note. An unavailable model, changed digest or invalid reply exits with a safe error. Success prints a single JSON line. The evaluation runs independently of proposal review and the Memory service. Keep the model tag, manifest and corpus fixed when reproducing a run. The seven synthetic cases measure exact matching on this corpus. Stop the disposable Ollama instance after testing.
 
 ## Inspect an opt-in revision history
 
@@ -139,7 +303,7 @@ In an application, present the selected snapshot and current revision for review
 
 ## Verify a correction after a lost response
 
-Use the same Node environment and a disposable local service on schema revision 10. The example discards a successful correction response and uses public history to confirm the result. It checks when later edits remove that evidence, compares an application checkpoint, and tests an equivalent write by another client. Success prints `{"verified":true,"lastConfirmationAfter":4,"evidenceEvictedAfter":5}` after deleting the fixture.
+Use the same Node environment and a disposable local service with the default history policy. The example discards a successful correction response and uses contiguous public history to confirm the result. It checks when later edits remove that evidence, compares an application checkpoint, and tests an equivalent write by another client. Success prints `{"verified":true,"lastConfirmationAfter":4,"evidenceEvictedAfter":5}` after deleting the fixture.
 
 ```sh
 node --input-type=module <<'JS'
@@ -529,7 +693,7 @@ The cursor continues below the first page, so the newer insert appears in fresh 
 
 ## Audit a revoked evidence ID
 
-Use a disposable service on schema revision 10 and a fresh synthetic user. The example compares compact lookup with the equivalent list and history fallback and a separate legacy-source search. A second writer then changes a record before a guarded edit. The example prints the initial read counts and UTF-8 JSON sizes, verifies the reference cleanup and deletes the live fixtures.
+Use a disposable service with the default history policy and a fresh synthetic user. The example compares compact lookup with the equivalent list and history fallback and a separate legacy-source search. A second writer then changes a record before a guarded edit. The example prints the initial read counts and UTF-8 JSON sizes, verifies the reference cleanup and deletes the live fixtures.
 
 ```sh
 node --input-type=module <<'JS'
@@ -675,7 +839,7 @@ The revoked ID appears on one live revision and in one record's retained history
 
 ## Recheck revoked evidence after consolidation
 
-Use the same environment, a disposable service on schema revision 10, and a fresh synthetic user. This example reads one record per lookup page. A second client approves a duplicate consolidation between pages. A new sweep finds the moved reference and a guarded edit clears it from live evidence and history while preserving unrelated live evidence. Success prints three match counts, and the example deletes its fixtures.
+Use the same environment, a disposable service with the default history policy, and a fresh synthetic user. This example reads one record per lookup page. A second client approves a duplicate consolidation between pages. A new sweep finds the moved reference and a guarded edit clears it from live evidence and history while preserving unrelated live evidence. Success prints three match counts, and the example deletes its fixtures.
 
 ```sh
 node --input-type=module <<'JS'

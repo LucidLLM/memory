@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import pg from "pg";
 import { commandFailure, createShutdown } from "../services/memory/dist/cli.js";
+import { readSettings } from "../services/memory/dist/config.js";
 import { closeServer, listen } from "./integration/service-fixture.mjs";
 
 function observeShutdown(database) {
@@ -109,4 +110,49 @@ test("standalone command failure exposes only the fixed expected diagnostics", (
   for (const error of [new Error(detail), { message: "Supply synthetic object detail." }, "Set synthetic string detail."]) {
     assert.ok(commandFailure(error) === "Memory command failed.", "Unexpected failures must use the fixed fallback diagnostic.");
   }
+});
+
+
+test("standalone point-in-time reads require explicit opt-in", () => {
+  const environment = {
+    MEMORY_DATABASE_URL: "postgresql://fixture@127.0.0.1:5432/memory",
+    MEMORY_API_KEY: "a".repeat(32), MEMORY_CURSOR_SECRET: "b".repeat(32), MEMORY_WORKSPACE_ID: "fixture",
+  };
+  assert.equal(readSettings(environment).pointInTimeReads, false);
+  assert.equal(readSettings({ ...environment, MEMORY_POINT_IN_TIME_READS: "false" }).pointInTimeReads, false);
+  assert.equal(readSettings({ ...environment, MEMORY_POINT_IN_TIME_READS: "true" }).pointInTimeReads, true);
+  assert.throws(() => readSettings({ ...environment, MEMORY_POINT_IN_TIME_READS: "TRUE" }),
+    { message: "Set MEMORY_POINT_IN_TIME_READS to true or false." });
+});
+
+test("standalone history retention requires a bounded day count and point-in-time reads", () => {
+  const environment = {
+    MEMORY_DATABASE_URL: "postgresql://fixture@127.0.0.1:5432/memory",
+    MEMORY_API_KEY: "a".repeat(32), MEMORY_CURSOR_SECRET: "b".repeat(32), MEMORY_WORKSPACE_ID: "fixture",
+    MEMORY_POINT_IN_TIME_READS: "true",
+  };
+  assert.equal(readSettings(environment).historyRetentionDays, undefined);
+  assert.equal(readSettings({ ...environment, MEMORY_HISTORY_RETENTION_DAYS: "" }).historyRetentionDays, undefined);
+  for (const duration of [1, 3650]) {
+    assert.equal(readSettings({ ...environment, MEMORY_HISTORY_RETENTION_DAYS: String(duration) }).historyRetentionDays, duration);
+  }
+  const invalid = { message: "Set MEMORY_HISTORY_RETENTION_DAYS from 1 to 3650 and enable MEMORY_POINT_IN_TIME_READS." };
+  for (const duration of ["0", "-1", "01", " 1", "1.5", "1e2", "3651", "10000"]) {
+    assert.throws(() => readSettings({ ...environment, MEMORY_HISTORY_RETENTION_DAYS: duration }), invalid);
+  }
+  assert.throws(() => readSettings({
+    ...environment, MEMORY_HISTORY_RETENTION_DAYS: "1", MEMORY_POINT_IN_TIME_READS: "false",
+  }), invalid);
+});
+
+test("standalone lexical recall receipts require explicit opt-in", () => {
+  const environment = {
+    MEMORY_DATABASE_URL: "postgresql://fixture@127.0.0.1:5432/memory",
+    MEMORY_API_KEY: "a".repeat(32), MEMORY_CURSOR_SECRET: "b".repeat(32), MEMORY_WORKSPACE_ID: "fixture",
+  };
+  assert.equal(readSettings(environment).lexicalRecallReceipts, false);
+  assert.equal(readSettings({ ...environment, MEMORY_LEXICAL_RECALL_RECEIPTS: "false" }).lexicalRecallReceipts, false);
+  assert.equal(readSettings({ ...environment, MEMORY_LEXICAL_RECALL_RECEIPTS: "true" }).lexicalRecallReceipts, true);
+  assert.throws(() => readSettings({ ...environment, MEMORY_LEXICAL_RECALL_RECEIPTS: "TRUE" }),
+    { message: "Set MEMORY_LEXICAL_RECALL_RECEIPTS to true or false." });
 });

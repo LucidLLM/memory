@@ -33,12 +33,14 @@ The generated files are release artifacts checked into source after generation e
 
 | Area | Minimum coverage |
 | --- | --- |
-| Authentication and scope | Unauthenticated health and readiness. Missing and invalid Bearer credentials on v1. Every valid operation binds caller-derived workspace and explicit user. Same memory ID under another user or workspace produces the documented missing-resource result. |
+| Authentication and scope | Unauthenticated health and readiness. Missing and invalid Bearer credentials return `401`. A credential below the operation's required role returns `403 forbidden` before validation and replay. Every valid operation binds caller-derived workspace and explicit user. Same memory ID under another user or workspace produces the documented missing-resource result. |
 | Mapping and optionality | CamelCase TypeScript properties map to snake_case wire keys. Nested user metadata keys preserve exact case. Unicode text, absent versus null versus empty fields, invalid scalars, extra request keys, and unknown additive response keys have specified outcomes. |
 | Requests | All valid route/method combinations, URL encoding for user and path params, content-type validation, malformed JSON, bounds, and unsupported top-level fields. |
 | Responses | Success and pagination envelopes, empty collection, cursor round-trip and wrong-scope rejection, structured error with `code`, `message`, and `request_id`, matching `x-request-id` header, invalid JSON, invalid response field, and empty delete response. |
 | Search metadata equality | The optional `metadata_equals` is a closed string pair. A literal top-level property must have a JSON string equal to the supplied value, including the empty string. The response shape and prior omission behavior stay compatible. |
 | Search cutoff | The optional `created_from` is a UTC instant with three fractional digits, applied inclusively to persisted creation time. It composes with the exact source filter. Omission preserves the existing request and response shapes. |
+| Audit event range | Canonical exclusive and inclusive sequence strings, a bounded complete set for a subject-bound auditor, and strict per-operation effect tuples. SDK decoders check count, sequence order, user and single-workspace consistency. |
+| Withdrawal attribution | Optional bounded actor assertion on apply. The bearer supplies principal and workspace, and the trusted host supplies the authorized user. The first commit fixes attribution and authorized replays preserve it. Earlier receipts retain their outcome. |
 | Add replay | Identical canonical requests preserve the original `201` receipt under repeat and concurrent submission. The receipt contains only `id` and `created_at`. Changed payload with the same key conflicts. A retry after deletion does not create a replacement or change the old receipt. A different scope cannot observe another scope's replay. |
 | Guarded edits | Match the revision of the inspected record, reject a stale guarded write without changing the record, and keep missing and inaccessible records indistinguishable. |
 | Revision history | Scope-bound reads, an ordered array limited to five snapshots, a revision precondition for opt-in history and consistent validation of conflicting flags in both SDKs. |
@@ -47,6 +49,7 @@ The generated files are release artifacts checked into source after generation e
 | Semantic index coverage | Strict scoped query or JSON selector, bounded scan and match counts, and a checked overflow flag. Projection counts use the configured identity and current live revision. |
 | Consolidation discovery | Scoped query, exact live text and JSON metadata, disjoint UUID groups from at most 256 records, and explicit overflow. |
 | Consolidation preview | Distinct case-insensitive UUIDs, server-scoped pair, required typed revisions and optional opaque evidence in the preview response. Decoders reject mismatched IDs. |
+| Expired history pruning | Admin-only scoped request with an explicit replay key. The durable count ranges from 0 to 100. Both SDKs reuse the original count and reject malformed receipts. |
 | Retention apply | One to 100 distinct reviewed IDs with current revision guards, atomic scoped purge, a content-free replay marker, and a receipt belonging to the exact approved set. |
 | Retention preview | Inclusive UTC cutoff and strict filters, stable oldest-first order, scope and deletion boundaries, bounded items with required current revisions and an overflow flag. Opt-in continuation binds to the selector and both scope boundaries. |
 | Consolidation decision | Explicit decision and both reviewed revisions, scoped atomic approval or durable rejection, content-free replay and history lineage. |

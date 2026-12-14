@@ -8,12 +8,27 @@ The Phase 1A service implements this v1 HTTP surface. The [runtime contracts and
 
 Use JSON for JSON requests, reject unknown request fields and validate responses in both SDKs. JSON object output metadata is present even when empty. An ID is a server-assigned UUID. Timestamps use UTC RFC 3339 with three fractional digits and a `Z` suffix. The database stores ordering timestamps at millisecond precision so a cursor can carry the exact value. UUID order breaks ties.
 
+### Credential roles
+
+File-mode credentials can select a role with the [standalone configuration](operations.md#rotate-bearers-with-a-credential-file). The `read`, `write` and `admin` memory roles are cumulative. The single-bearer bootstrap and file entries without a role have `admin` access within their own workspace. The separate `auditor` role grants subject-specific access to audit evidence.
+
+| Role | Operations granted |
+| --- | --- |
+| `read` | Get, list, search, previous version, history, semantic index coverage, consolidation discovery and preview, retention preview, evidence lookup and withdrawal preview, and profile refresh |
+| `write` | All reads plus create, patch, delete and semantic indexing |
+| `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes, expired history pruning and reviewed memory erasure |
+| `auditor` | Read an audit event header or a bounded mutation range for the credential's configured workspace and user |
+
+For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
+
 ## Routes
 
 | Method and path | Query or request body | Success |
 | --- | --- | --- |
 | `GET /health` | None | `200`, liveness status |
 | `GET /ready` | None | `200`, readiness status |
+| `GET /v1/audit/events` | Required query `user_id`, `start_sequence` and `end_sequence` | `200`, complete scoped array of audit events |
+| `GET /v1/audit/events/{sequence}` | Required query `user_id` | `200`, scoped audit event header |
 | `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?,evidence_refs?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
 | `GET /v1/memories` | Query `user_id`, optional `limit` and `cursor` | `200`, `{items,next_cursor}`. Cursor is a string or `null`. |
 | `POST /v1/memories/search` | Body `{user_id,query,limit?,source_ref?,created_from?,metadata_equals?,explain?,mode?}` | `200`, `{items}` with `explanation` when requested |
@@ -24,20 +39,60 @@ Use JSON for JSON requests, reject unknown request fields and validate responses
 | `POST /v1/memories/consolidation/preview` | Body `{user_id,keep_id,remove_id}` | `200`, reviewed records and proposed replacement |
 | `POST /v1/memories/consolidation/decision` | Body `{user_id,keep_id,remove_id,keep_revision,remove_revision,decision}` | `200`, content-free decision receipt |
 | `POST /v1/memories/retention/preview` | Body `{user_id,created_through,limit?,source_ref?,metadata_equals?,cursor?}` | `200`, `{items,has_more,next_cursor?}` with current candidate revisions |
+| `POST /v1/memories/history/prune` | Header `Idempotency-Key`, body `{user_id}` | `200`, `{pruned_count}` for the original operation |
+| `POST /v1/memories/history/hold` | Header `Idempotency-Key`, body `{user_id,held}` | `200`, `{held}` for the original operation |
 | `POST /v1/memories/retention/apply` | Body `{user_id,created_through,items,source_ref?,metadata_equals?}` | `200`, `{deleted_ids}` for the reviewed batch |
 | `POST /v1/memories/evidence/lookup` | Body `{user_id,evidence_ref,limit?,cursor?}` | `200`, `{items,next_cursor}` with current revisions and evidence membership |
 | `POST /v1/memories/evidence/withdrawal/preview` | Body `{user_id,evidence_ref}` | `200`, `{items,review_token}` with the proposed effects and reviewed revisions |
 | `POST /v1/memories/evidence/withdrawal/apply` | Body `{user_id,evidence_ref,items,review_token}` with the complete reviewed `{id,revision}` set | `200`, `{deleted_ids,kept_ids}` |
 | `POST /v1/memories/profile/refresh` | Body `{user_id,keys}` | `200`, `{attributes}` with typed values and current revision evidence |
-| `GET /v1/memories/{id}` | Query `user_id` | `200`, Memory record |
+| `GET /v1/memories/{id}` | Query `user_id`, optional `as_of` on enabled services | `200`, Memory record |
 | `GET /v1/memories/{id}/previous` | Query `user_id` | `200`, `{current_revision,previous}` for a scoped live record |
 | `GET /v1/memories/{id}/history` | Query `user_id` | `200`, `{current_revision,items}` with up to five retained predecessors |
 | `PATCH /v1/memories/{id}` | Query `user_id`, body `{text?,metadata?,if_revision?,retain_previous?,retain_history?,change_reason?,evidence_refs?}` with text, metadata or evidence | `200`, updated Memory record |
+| `POST /v1/memories/{id}/erase` | Header `Idempotency-Key`, body `{user_id,if_revision}` | `204`, empty response |
 | `DELETE /v1/memories/{id}` | Query `user_id` | `204`, empty response |
+
+From schema revision 16, the first successful direct DELETE of a live record commits a [content-free audit event](operations.md#mutation-audit-coverage) together with the tombstone. If the ledger write fails, the record, retained history and semantic projection remain intact. An authorized repeat against a tombstone returns `204` without appending an event.
 
 Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
 
 A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when supplied at creation or inherited through an approved consolidation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
+
+## Read one memory at a point in time
+
+On schema 21 or later with [point-in-time reads enabled](operations.md#enable-point-in-time-reads), send `as_of` alongside `user_id` to `GET /v1/memories/{id}`. The instant must use UTC with exactly three fractional digits, for example `2026-01-02T03:04:05.678Z`. The bearer supplies the workspace and requires the existing read permission. The result uses the ordinary Memory shape with the selected revision's text, metadata, source, evidence and update time. Leave out `as_of` for the ordinary live read.
+
+Tracked history starts with a create, edit or consolidation performed while the feature is enabled. Earlier data still follows the ordinary history contract. The database assigns an effective write time while applying each committed state change. Boundaries for a record never move backwards. Each retained revision covers its start instant up to, but excluding, the next boundary. A later state wins when writes share a millisecond. Until a write commits, a concurrent reader can still see the previous revision even if the effective write time has passed. A failed or rolled-back write establishes no boundary.
+
+A retained snapshot needs both a tracked start and an edit that records its end while retaining it. By default the retention flags and five-predecessor storage bound apply. With an [operator history window](operations.md#configure-a-history-read-window), expired snapshots are unavailable even for an `as_of` before the expiry. Disabled writes, pruned snapshots and requests before the first tracked write can leave uncovered intervals. A successful evidence withdrawal starts fresh coverage for every touched survivor. Deletion and [reviewed erasure](#erase-a-reviewed-memory) clear historical text. A new read of a touched survivor can start at the withdrawal's effective instant while tracking is enabled.
+
+Invalid timestamps or supplied `as_of` on a disabled service return `400 validation_error`. Future or uncovered times, instants before the new withdrawal boundary of a touched record, deleted or erased records and unknown or out-of-scope IDs return `404 not_found`. List, search, previous and history routes keep their existing query parameters. The bundled demo accepts live reads only.
+
+## Read one audit event header
+
+Use `GET /v1/audit/events/{sequence}?user_id=...` with an `auditor` bearer. `sequence` is a positive canonical decimal string from `1` through `9223372036854775807` without leading zeros. The explicit `user_id` must exactly match the configured subject, including case and Unicode spelling. The bearer determines the workspace. A role or valid subject mismatch returns `403 forbidden` before readiness or database access. Invalid input returns `400 validation_error`. A valid sequence missing in the authorized scope returns `404 not_found`.
+
+The response contains `workspace_id`, `user_id`, `sequence`, `format_version`, `operation`, `occurred_at`, `principal_id`, `previous_hash`, and `event_hash`. The principal is the stable authenticated identity that authorized the original mutation. The header omits memory and query text, metadata, evidence references, actor assertions, approval digests, and revision effects. A header reports the service's ledger view. Use an [independently held checkpoint and full event records](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) to verify integrity and anchoring.
+
+## Read a bounded audit event range
+
+Use `GET /v1/audit/events?user_id=...&start_sequence=0&end_sequence=3` with the subject-bound `auditor` bearer. The bearer supplies the workspace and the explicit `user_id` must equal its configured subject. The start is exclusive and can be `0` at genesis. The end is inclusive. Both sequences are canonical decimal strings without leading zeros, up to `9223372036854775807`. The end must be 1 to 1,000 sequence positions after the start.
+
+The response is a raw JSON array in ascending numeric sequence order from one database snapshot. The service returns the complete requested range or `404 not_found` if any sequence is absent from the authorized scope. It sends no partial rows on failure. Missing or invalid credentials return `401 unauthenticated`, an incorrect role or valid subject mismatch returns `403 forbidden`, and invalid range fields, duplicate fields or other query parameters return `400 validation_error`. Database unavailability returns `503 unavailable`. An invalid stored event returns a generic `500 internal_error`.
+
+Each event has exactly the nine [header fields](#read-one-audit-event-header) plus `approval_digest` and `effects`. For format 1, a withdrawal includes its approval digest and up to 100 tuples ordered by memory ID. Each tuple has the memory ID, reviewed revision, resulting revision or null, and two retained revision counts for removed and updated. For format 2, the approval digest is null and the tuple contents depend on the operation.
+
+| Operation | Effects |
+| --- | --- |
+| `memory.created` | One pair containing the memory ID and initial revision, equal to the ID. |
+| `memory.patched` | One tuple containing the memory ID, prior revision and resulting revision. |
+| `memory.deleted`, `memory.erased`, `memory.indexed` | One pair containing the memory ID and affected revision. |
+| `consolidation.applied`, `consolidation.rejected` | Two tuples, kept record first, each with its ID, reviewed revision and resulting revision or null. |
+| `retention.applied`, `history.pruned` | One to 100 pairs containing the memory ID and removed revision, ordered by ID for retention and by ID then revision for pruning. |
+| `history.hold_set`, `history.hold_released` | An empty array. |
+
+Memory and query text, evidence references, metadata, and actor assertions are excluded. Use the raw response with [independently held boundary checkpoints](operations.md#share-an-anchored-mutation-range-with-an-auditor) to verify chaining and anchor coverage offline. An HTTP success supplies the service's event records. Verification against the archive establishes what those records prove. The range is additive in HTTP v1 and uses the existing ledger, including stored format-1 withdrawals. Deploy the new service before calling this operation. The event header endpoint retains its existing behavior.
 
 ## Validation and ordering
 
@@ -65,19 +120,19 @@ Use optional `evidence_refs` on create to associate one to eight application-own
 
 Get, list and search include `evidence_refs` on live results that have evidence. Evidence IDs have no effect on lexical matches, ranking or the exact `source_ref` filter. Each edit creates a new revision. Send the complete evidence array with the current `if_revision` to attach it to that new revision. An omitted array or `[]` gives the new revision no evidence. A guarded patch can supply only the evidence array to attach, replace or clear it without rewriting text or metadata.
 
-With `retain_previous: true` or `retain_history: true`, references on the replaced revision remain available through the retained snapshot. To clear evidence from both live and retained revisions of a record, submit a guarded `{"evidence_refs":[],"if_revision":"…"}` with both retention flags omitted. Delete clears current and retained evidence atomically. Each projection uses the record's workspace and user scope. Use opaque IDs and apply the referenced system's own lookup and deletion rules there.
+With `retain_previous: true`, `retain_history: true` or the operator history window enabled, references on the replaced revision follow the snapshot's availability. Under the default history policy, a guarded `{"evidence_refs":[],"if_revision":"…"}` with both retention flags omitted clears evidence from both live and retained revisions. With a history window enabled, use reviewed evidence withdrawal to clear a specific reference across revisions. Delete clears current and retained evidence atomically. Each projection uses the record's workspace and user scope. Use opaque IDs and apply the referenced system's own lookup and deletion rules there.
 
 Responses omit `evidence_refs` when a revision has no evidence, including those migrated from schema 6. A client can omit the field when calling an older service. Starting with schema 7, create, patch, previous and history support the field.
 
 ### Find records that reference a revoked evidence ID
 
-Call `POST /v1/memories/evidence/lookup` with the explicit `user_id` and one exact, case-sensitive `evidence_ref`. The bearer supplies workspace authority. Each match includes only `id`, `current_revision`, `live` and `retained`. The two flags indicate where the reference appears and can both be true. Retained matches include the immediate predecessor and older retained snapshots. Tombstones and references in the legacy `source_ref` field are excluded. This read uses schema 10 and requires no provider.
+Call `POST /v1/memories/evidence/lookup` with the explicit `user_id` and one exact, case-sensitive `evidence_ref`. The bearer supplies workspace authority. Each match includes only `id`, `current_revision`, `live` and `retained`. The two flags indicate where the reference appears and can both be true. Retained matches include all stored snapshots, including expired ones. Tombstones and references in the legacy `source_ref` field are excluded. This read uses schema 10 and requires no provider.
 
 Omit `cursor` for the first page. `limit` sets the number of live records inspected per page, from 1 to 100 with a default of 20, and the service checks for one additional live row. Pages scan in descending creation-time and UUID order. Continue with every non-null `next_cursor`, including after an empty `items` page. A null response cursor ends the scan. Use the same workspace, user and exact evidence ID on each request. Page size may change. A malformed or mismatched signed token returns `400 invalid_cursor`. Invalid request fields, including a null request cursor, return `400 validation_error`. You can retry a read with its original cursor. Each request observes current committed data.
 
 For services that predate lookup, traverse the scoped list and read history for each listed ID. Match the exact ID in live and retained evidence arrays. Compare the listed revision to history's `current_revision` and reread on a mismatch. Treat a scoped 404 as a missing record and keep interrupted scans partial. The exact legacy-source filter takes a lexical query and covers the legacy field separately.
 
-Use [reviewed evidence withdrawal](#preview-and-apply-an-evidence-withdrawal) on schema 11 to preview and apply the change as one scoped operation. To remediate manually, review the affected record and decide whether to correct its content, keep it with other evidence, or delete it. To preserve unaffected live evidence, send the full remaining evidence array with the reviewed live revision as the guard. Omit both retention flags to clear all retained snapshots on that record, including unrelated snapshots. Deleting a record also clears its snapshots. A stale guard leaves all revisions intact. Fetch the current record and history before reviewing another edit. An ordinary PATCH invalidates the current semantic index entry.
+Use [reviewed evidence withdrawal](#preview-and-apply-an-evidence-withdrawal) on schema 11 or later to preview and apply the change as one scoped operation. It covers references in expired snapshots that are still stored. To remediate manually, review the affected record and decide whether to correct its content, keep it with other evidence, or delete it. To preserve unaffected live evidence, send the full remaining evidence array with the reviewed live revision as the guard. Under the default history policy, omit both retention flags to clear all retained snapshots on that record, including unrelated snapshots. Deleting a record also clears its snapshots. A stale guard leaves all revisions intact. Fetch the current record and history before reviewing another edit. An ordinary PATCH invalidates the current semantic index entry.
 
 Each lookup page reads a single database snapshot. A traversal can miss a record created ahead of its cursor or a reference attached to a record already inspected. An approved consolidation can move the only matching reference from an unscanned duplicate to a survivor already passed by the cursor. The duplicate becomes a tombstone, so the continuation can reach the end with zero matches even though the survivor carries the ID.
 
@@ -87,19 +142,23 @@ Before the final sweep, stop and drain application writes that could attach or t
 
 Send `POST /v1/memories/evidence/withdrawal/preview` with `{user_id,evidence_ref}`. The bearer selects the workspace, and the service uses the exact, case-sensitive evidence ID in that user's live and retained revisions. The response contains the complete matching set for the scope, up to 100 live records ordered by ID. Preview leaves records and evidence unchanged. If more than 100 records match, the service returns `409 evidence_withdrawal_scope_too_large` without a partial preview.
 
-Each item includes `id`, the current `revision`, an `action` of `delete` or `keep`, `remaining_evidence_refs` for the live revision, and the counts `retained_removed` and `retained_updated`. The opaque `review_token` is 64 lowercase hexadecimal characters. It binds the workspace, user, exact evidence ID and reviewed set under the configured cursor-signing secret. Keep it with the preview in the review state. Read details in the same authorized scope if the operator needs to inspect the fact, and confirm the returned revision matches the preview.
+Each item includes `id`, the current `revision`, an `action` of `delete` or `keep`, `remaining_evidence_refs` for the live revision, and the counts `retained_removed` and `retained_updated`. With the operator history window or a history hold, the total can exceed five. The opaque `review_token` is 64 lowercase hexadecimal characters. It binds the workspace, user, exact evidence ID and reviewed set under the configured cursor-signing secret. Keep it with the preview in the review state. Read details in the same authorized scope if the operator needs to inspect the fact, and confirm the returned revision matches the preview.
 
 - Delete a live record whose only evidence is the withdrawn ID. Deletion clears the record's text, metadata, history and semantic vector and keeps its normal tombstone.
 - Keep a live record that has another evidence ID or matches only in retained history. Its new live revision preserves the fact, metadata, timestamps and any existing vector for the unchanged text. The vector's revision advances with the record.
 - On kept records, drop a retained snapshot supported only by the withdrawn ID. If an affected snapshot has other evidence, keep the snapshot and remove the withdrawn ID from its evidence. Other snapshots remain available.
 
-After review, send `POST /v1/memories/evidence/withdrawal/apply` with the preview's `review_token`, the same `user_id` and `evidence_ref` and the complete set of reviewed `{id,revision}` pairs in `items`. An empty preview can authorize withdrawal of an unused evidence ID. Order does not affect the approval. If the token does not match the approval, or if the matching set or any reviewed revision changes, the service returns `409 evidence_withdrawal_conflict` and changes nothing. Preview again after conflict or after rotating the cursor-signing secret for a pending approval. A scope above the limit returns `409 evidence_withdrawal_scope_too_large`.
+After review, send `POST /v1/memories/evidence/withdrawal/apply` with the preview's `review_token`, the same `user_id` and `evidence_ref` and the complete set of reviewed `{id,revision}` pairs in `items`. An empty preview can authorize withdrawal of an unused evidence ID. Order does not affect the approval. A scope above the limit returns `409 evidence_withdrawal_scope_too_large`. Within that limit, a mismatched token, a changed matching set, or a changed reviewed revision returns `409 evidence_withdrawal_conflict` without a mutation. For records that have participated in point-in-time history, the token also binds the affected retained revisions and their proposed actions. An approval becomes stale if those effects change, even when the live revision and displayed counts are the same. Preview again after a conflict or after rotating the cursor-signing secret for a pending approval.
 
-On success, `deleted_ids` and `kept_ids` account for the approved records. The service commits the withdrawal and its receipt in the same transaction. If the response is lost, repeat the original review token, evidence ID and reviewed revisions in the original workspace and user to retrieve the same receipt. An exact approval replays the committed receipt even after the cursor-signing secret rotates. Preserve the original approval because a fresh preview after withdrawal has no affected items. A subsequent create or guarded edit that would attach the withdrawn ID returns `409 evidence_revoked` in that scope. The original create receipt can still replay.
+On schema revision 12, an apply body may include `actor`, an opaque, case-sensitive identifier such as `operator:reviewer-17`. Use 1 to 128 ASCII letters, digits, or `._~:-`. Invalid values, including null, return `400 validation_error`. The trusted host chooses the authorized `user_id` and may assert the actor. The bearer supplies the authenticated principal and workspace. The caller cannot set either credential-derived identity in the body. The first committed receipt stores the principal and supplied actor alongside the withdrawal. Actor assertions and principal IDs stay out of HTTP receipts and operational logs. Omit `actor` for compatibility with schema-11 services.
+
+On success, `deleted_ids` and `kept_ids` account for the approved records. The service commits the withdrawal and its receipt in the same transaction. If the response is lost, repeat the original review token, evidence ID and reviewed revisions in the original workspace and user to retrieve the same receipt. An authorized replay preserves the original principal and actor, even after the caller changes its assertion or the credentials or cursor-signing secret rotate. Earlier receipts preserve their original outcome with attribution unavailable. Preserve the original approval because a fresh preview after withdrawal has no affected items. A subsequent create or guarded edit that would attach the withdrawn ID returns `409 evidence_revoked` in that scope. The original create receipt can still replay.
+
+Schema revision 13 adds a [withdrawal audit ledger](operations.md#withdrawal-audit-ledger). Each first successful approval, including an empty reviewed set, commits a content-free event in the same transaction. Replays return the original receipt and preserve the ledger. An audit write failure rolls back the withdrawal and returns a service error.
 
 Verify using fresh reads after approval. Follow [evidence lookup](#find-records-that-reference-a-revoked-evidence-id) through every cursor and check that the evidence ID yields no matches. Run scoped [keyword or semantic recall](#optional-semantic-search) queries for the withdrawn and independently supported facts and refresh any affected [profile keys](#refresh-a-derived-profile). Replace cached results in the host application with the fresh response. [Runnable review and verification](../examples/plain/README.md#preview-and-verify-an-evidence-withdrawal).
 
-Distinct evidence IDs are app-supplied support for that revision. The service does not inspect what those sources say. The operation matches `evidence_refs` only. It does not scan legacy `source_ref`, text, metadata, backups or external stores. Review separately if those can contain copies. Both withdrawal routes require schema revision 11.
+Distinct evidence IDs are app-supplied support for that revision. The service does not inspect what those sources say. The operation matches `evidence_refs` only. It does not scan legacy `source_ref`, text, metadata, backups or external stores. Review separately if those can contain copies. Both withdrawal routes are available from schema revision 11.
 
 ## Creation-time cutoff
 
@@ -125,9 +184,17 @@ Lexical results matched current text. Semantic results used the current indexed 
 
 Explained calls require E06 or later. Earlier services reject the unknown request field. The SDKs omit the flag for ordinary and explicit-false calls and surface errors on requests with it enabled.
 
+## Optional lexical recall receipts
+
+On a service with [lexical recall receipts enabled](operations.md#enable-lexical-recall-receipts), a successful implicit or explicit lexical search commits a receipt before the service sends its response. The receipt records the server's `X-Request-Id`, the authenticated principal and workspace, the trusted host's explicit `user_id`, receipt time and the exact ordered revision IDs in `items`. An empty result records an empty revision array. The search request and response shapes stay the same. Semantic search and other read routes use their existing behavior.
+
+If the receipt cannot be confirmed, the service returns `503 unavailable` without search results. A retry is a fresh search with a new request ID. A committed receipt can exist after connection loss, so treat it as evidence of the response the service prepared. The consuming application correlates the response with any later model input.
+
 ## Optional semantic search
 
 Enable the [loopback embedding provider](../services/memory/README.md#optional-semantic-search) on the migrated service. First get the scoped memory and send its current `revision` as `if_revision` to `POST /v1/memories/{id}/semantic-index` with the explicit `user_id`. The service embeds the current text and stores the vector only if that revision is still live in the authorized workspace and user. A successful write returns `{id,revision}` without text, provider data or scores. It preserves the memory's edit token and timestamps. A stale live record returns `409 revision_conflict`. A missing, deleted or inaccessible record returns `404 not_found`.
+
+From schema revision 17, a changed projection and its [content-free audit event](operations.md#mutation-audit-coverage) commit together. An identical normalized projection returns the usual success without updating the row or adding an event. A repeat still calls the configured provider. A different model identity or normalized vector updates the projection and records a new event for the same revision.
 
 Choose `mode: "semantic"` in a search body to embed the query and rank matching records by exact cosine similarity. It searches current live revisions indexed with the configured model identity. The source, creation cutoff and metadata filters narrow the candidate set before ranking. Score ties use `created_at DESC, id DESC`. More than 256 eligible candidates returns `409 semantic_scope_too_large` even when the requested limit is smaller. Apply a filter to narrow the set. A successful search with no eligible records returns an empty list. Results have no score floor. A disabled, unreachable, malformed, timed-out or incompatible provider returns `503 semantic_unavailable`.
 
@@ -149,23 +216,29 @@ Use the `revision` from the live record you are editing as `if_revision` in PATC
 
 A scoped live record with a different revision returns `409 revision_conflict` without writing data. Get the record again and let the user review the latest values before submitting another edit. The error does not return either revision or record content. Missing, deleted and out-of-scope records share the existing `404 not_found` behavior. Add receipts stay unchanged. Treat the revision token as an opaque precondition for the inspected record. The bearer credential and user scope continue to govern authorization.
 
+In the current service build, each successful PATCH commits its [content-free revision transition](operations.md#mutation-audit-coverage) in the same transaction as the edit. If the ledger write fails, the edit and its effects on history and semantic indexing roll back together.
+
+Unguarded PATCH applies the edit to the live revision when the write takes its lock. After an ambiguous outcome, read the current record before deciding whether to send another edit. Repeating an unguarded request after it committed creates another revision and audit event, even when the values match.
+
 New SDKs accept older record responses with no revision. Older services reject a PATCH body containing the newer precondition. The dashboard requires a returned revision before saving an edit.
 
 ## One previous version
 
-PATCH can retain the immediate predecessor with `retain_previous: true` or `retain_history: true`. Supply `if_revision` and at least one mutable field. A patch that sets only `retain_previous: true` replaces the previous version with the prior live text, metadata, revision and last-update time, and clears any older retained versions. An accepted edit without an enabled retention flag clears every predecessor. A rejected edit leaves the live record and its history intact.
+Under the default history policy, PATCH can retain the immediate predecessor with `retain_previous: true` or `retain_history: true`. Supply `if_revision` and at least one mutable field. A patch that sets only `retain_previous: true` replaces the previous version with the prior live text, metadata, revision and last-update time, and clears any older retained versions. An accepted edit without an enabled retention flag clears every predecessor. A rejected edit leaves the live record and its history intact.
 
 If PostgreSQL reaches its lock timeout during a guarded edit, the service returns `503 unavailable` and leaves the edit unapplied. After the lock clears, retry with the original `if_revision`. If another caller edited the record, the precondition still returns `409 revision_conflict`.
 
-Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or a previous object with `revision`, `text`, `metadata`, `updated_at` and optional `evidence_refs`. Missing, deleted and out-of-scope records return the existing 404 response. The retained snapshot is available only from the history routes. Search indexes live text.
+Request `GET /v1/memories/{id}/previous?user_id=...` explicitly. The response includes the same scoped live row's `current_revision` and either `previous: null` or the newest available snapshot as a previous object with `revision`, `text`, `metadata`, `updated_at` and optional `evidence_refs`. Missing, deleted and out-of-scope records return the existing 404 response. Enabled deployments can also query tracked snapshots with a [point-in-time read](#read-one-memory-at-a-point-in-time). Search indexes live text.
 
 A pre-E03 service rejects `retain_previous` and does not serve the `/previous` route.
 
 ## Bounded revision history
 
-Set `retain_history: true` in a guarded PATCH with text or metadata. Use `retain_previous: true` alongside it or omit `retain_previous`. The explicit combination `retain_history: true` and `retain_previous: false` returns `400 validation_error`. Each successful extended edit retains the prior live record and preserves up to four existing predecessors. The service drops the oldest predecessor at the cap. The history records successful opted-in edits in commit order even when timestamps tie.
+Set `retain_history: true` in a guarded PATCH with text or metadata. Use `retain_previous: true` alongside it or omit `retain_previous`. The explicit combination `retain_history: true` and `retain_previous: false` returns `400 validation_error`. Under the default history policy, each successful extended edit retains the prior live record and preserves up to four existing predecessors. The service drops the oldest predecessor at the cap. The history records successful opted-in edits in commit order even when timestamps tie.
 
 Read the scoped live record's history with `GET /v1/memories/{id}/history?user_id=...`. The response includes `current_revision` and an `items` array of up to five snapshots, newest first. Each snapshot contains `revision`, `text`, `metadata` and `updated_at`. An empty history has `items: []`. This endpoint reads the live revision and its retained snapshots together. Compare the returned revision with the displayed record before using a snapshot as the basis of an edit.
+
+With an [operator history window](operations.md#configure-a-history-read-window) or an active [history hold](#set-or-release-a-history-hold), successful edits retain their predecessors independently of the flags. Existing PATCH validation still applies. A record can have more than five stored predecessors. The history route returns up to five available snapshots, skipping those whose read deadline has passed.
 
 Supply an optional `change_reason` with `retain_history: true`, a current `if_revision` and at least one mutable field. It is nonblank UTF-8 text of up to 512 bytes. The service preserves the supplied text and returns `change_reason` on the history item for the version the accepted edit replaced, including after later edits. Reasons are caller-supplied context and follow each snapshot's retention, access and deletion rules. Ordinary memory results and `/previous` omit change context. An [approved consolidation](#approve-or-reject-a-consolidation) adds the optional `consolidated_from` IDs to its predecessor in `/history`. A stale edit leaves the stored reason and snapshots intact.
 
@@ -183,9 +256,9 @@ An outdated live guard returns `409 revision_conflict` without changing history.
 
 Keep the original `if_revision` and patch when the connection fails before you receive a response. An exact retry with the original guard can apply only while that revision is still live. On `409 revision_conflict`, a different revision is live. The first request may have committed, or another writer may have won the guard. A matching live value can also come from an equivalent edit by another writer.
 
-An app that controls its write path can include a unique, non-sensitive correlation value in the `change_reason` of an opted-in history edit. Save the value with the original guard and reuse it only for an exact retry. Read history in the original authorized scope. Look for the snapshot with both the original guarded revision and the matching reason. That snapshot describes the state before the correlated correction. If it is the first item, `current_revision` identifies the resulting revision at the time of the read. Otherwise, the immediately newer snapshot identifies the resulting revision. Compare the latest live revision and content separately before proposing another edit.
+An app that controls its write path can include a unique, non-sensitive correlation value in the `change_reason` of an opted-in history edit. Save the value with the original guard and reuse it only for an exact retry. Read history in the original authorized scope. A snapshot with both the original guarded revision and the matching reason confirms the edit. In a contiguous history, `current_revision` identifies the result if the matching snapshot is first. Otherwise, the immediately newer snapshot identifies it. Read expiry or an intervening withdrawal can leave gaps. If continuity is unknown, use the match to confirm the edit and treat the exact resulting revision as unknown. Compare the latest live revision and content separately before proposing another edit.
 
-The reason is caller-supplied, so correlation assumes trusted writers reserve each value for one reviewed operation. With consecutive history-retaining edits, the correlation remains through four later edits. The fifth later edit evicts the predecessor with the reason, even though the resulting revision remains as the oldest snapshot. A history-clearing edit can remove the correlation earlier. After deletion the history route returns `404 not_found`, which also covers missing and out-of-scope records.
+The reason is caller-supplied, so correlation assumes trusted writers reserve each value for one reviewed operation. Under the default policy, with consecutive history-retaining edits, the correlation remains visible through four later edits. The fifth later edit evicts the predecessor with the reason. A history-clearing edit can remove the correlation earlier. With a history window, read expiry and the five-item response limit govern which snapshots are visible. After deletion the history route returns `404 not_found`, which also covers missing and out-of-scope records.
 
 If the app first checks after the correlation is gone, keep the outcome unresolved, preserve the draft for review and refresh the live state before presenting any new guarded edit. If the app previously confirmed the outcome and needs it later, it can keep the workspace and user scope, memory ID, opaque operation ID and resulting revision in authorized app storage. Apply the app's expiry and deletion rules to that record. [Runnable Node example](../examples/plain/README.md#verify-a-correction-after-a-lost-response).
 
@@ -225,11 +298,13 @@ A preview returns the revisions observed during that call. A later preview refle
 
 After review, send `POST /v1/memories/consolidation/decision` with the preview’s two IDs, both reviewed revisions, the same `user_id`, and `decision` set to `"approve"` or `"reject"`. For a new decision, the service locks both records in ID order, checks they are live and scoped, matches both revisions, and repeats the preview comparison in the same transaction.
 
-Approval keeps `keep_id` and writes a new survivor revision with the previewed replacement. Text and metadata match the reviewed records. The survivor inherits the sole legacy source and the ordered evidence union. The removal candidate becomes a content-free tombstone. Its previous revisions, source and evidence are cleared along with its live content. Its original create receipt still replays without restoring it. The survivor’s history records the transition on its replaced revision as `consolidated_from: {id,revision}`, using the removed ID and reviewed revision. It retains up to five snapshots under the existing history rules. A normal history reset clears this lineage, as does deleting the survivor. Evidence copied onto the survivor belongs to that revision and follows the survivor’s retention rules.
+Approval keeps `keep_id` and writes a new survivor revision with the previewed replacement. Text and metadata match the reviewed records. The survivor inherits the sole legacy source and the ordered evidence union. The removal candidate becomes a content-free tombstone. Its previous revisions, source and evidence are cleared along with its live content. Its original create receipt still replays without restoring it. The survivor’s history records the transition on its replaced revision as `consolidated_from: {id,revision}`, using the removed ID and reviewed revision. The survivor's history follows the configured retention policy. Deleting the survivor clears this lineage. Evidence copied onto the survivor belongs to that revision and follows the survivor’s retention rules.
 
 Rejection leaves both memories and their history intact. A decision is terminal for this ordered pair of IDs and reviewed revisions, within the bearer’s workspace and explicit user. Reversing which record survives defines a separate proposal. A decision receipt contains only `{decision,keep_id,remove_id,keep_revision}`. The `keep_revision` is the new revision on approval and the reviewed revision on rejection.
 
 Retry an ambiguous decision with the identical pair, revisions, scope and decision. Its durable receipt replays after an intervening edit, delete or restart. The service uses the reviewed tuple as the replay key. Sending the opposite decision for that tuple returns `409 consolidation_conflict`. A new decision returns `404 not_found` if either candidate is missing, deleted or outside scope, `409 revision_conflict` if either live revision changed, and `409 consolidation_conflict` if the exact-duplicate comparison fails. Re-review the pair before attempting a decision against newer revisions.
+
+From schema revision 18, the first committed approval or rejection stores a [content-free audit event](operations.md#mutation-audit-coverage) with the decision receipt and any record changes. The event identifies the authenticated principal and both reviewed revisions. A failed ledger write rolls back the decision and record changes. Authorized replay returns the original receipt. Earlier receipts replay without backfilled events.
 
 Decisions and lineage require HTTP v1 with schema revision 8. Older builds omit lineage and return `404 not_found` for the decision route.
 
@@ -277,9 +352,39 @@ The service locks the supplied IDs in a stable order within the bearer workspace
 
 Success returns `200` and `{deleted_ids: [...]}` in ascending UUID order. The same transaction clears live content, retained versions, source evidence and semantic embeddings and keeps the ordinary minimal tombstones and create receipts. Existing backups follow the operator's backup lifecycle. The service stores a digest of the sorted, case-normalized reviewed ID and revision pairs within the caller's scope. Repeating the same reviewed set returns the same receipt after deletion or restart and performs no further writes. Order, UUID letter case and selector changes cannot alter the result after a successful apply. After an ambiguous outcome, send the same reviewed batch with the same selector. A different reviewed set requires all its records to be live and eligible.
 
+From schema revision 19, the first successful apply also commits one [content-free audit event](operations.md#mutation-audit-coverage) with the batch receipt and tombstones. The event records the authenticated principal and the entire set of reviewed IDs and revisions. A failed ledger write rolls back the batch. Authorized replay leaves the ledger unchanged, including for receipts that predate the audit event.
+
 Start each sweep with the oldest currently eligible live record. Follow [preview continuation](#continue-a-retention-review) to review later candidates during that sweep. See the [recurring review procedure](operations.md#resume-recurring-retention-reviews) for handling deferred records and checkpointing ambiguous approvals.
 
 Apply is additive in HTTP v1 and requires schema revision 10. Older service builds return `404 not_found` for the route.
+
+## Set or release a history hold
+
+On schema revision 23 or later, send `POST /v1/memories/history/hold` with an admin bearer, an explicit `Idempotency-Key`, and `{"user_id":"example-user","held":true}`. Use `false` to release. The bearer supplies the workspace and authenticated principal. The trusted host supplies the authorized user ID. The key uses the same syntax as a create key and is scoped to this operation, workspace and user.
+
+A new key sets the desired state in transaction order. Success returns `200` and `{"held":true}` or `{"held":false}`. The first accepted request fixes the receipt for that key, including when the requested state was already in effect. If the response is lost, resend the original body and key. This returns the original receipt even after a later change. Sending the opposite state with that key returns `409 idempotency_conflict`. Use a new key for a new instruction. The response describes the accepted operation.
+
+An active hold protects the live records and retained history for the workspace and user. New direct deletes, consolidation approvals, retention applies, evidence withdrawal applies, expired history pruning and reviewed erasure requests return `409 history_hold` when they would otherwise succeed. Already committed approvals can replay and a repeated delete of an existing tombstone still returns `204`. Consolidation rejection remains available. A successful edit during the hold preserves its predecessor and skips legacy trimming. Normal read deadlines and history response limits still apply. Release re-enables the ordinary write rules, and a later write can trim or delete retained snapshots under the configured policy.
+
+See the [operator hold procedure](operations.md#set-or-release-a-scoped-history-hold) for upgrade sequencing, audit coverage and restore.
+
+## Prune expired history
+
+On schema revision 24 or later, send `POST /v1/memories/history/prune` with an admin bearer, an explicit `Idempotency-Key` and `{"user_id":"example-user"}`. The trusted host supplies the authorized user ID. The bearer supplies the workspace and authenticated principal.
+
+Each new key selects up to 100 retained revisions whose recorded deadline has passed at the start of the batch's database statement, including a deadline equal to that instant. Selection orders by deadline, memory ID and revision ID. Predecessors with a future or unset deadline stay available under their existing policy. The operation leaves the live record and its revision unchanged. Pending withdrawal approval can become stale when affected snapshots are pruned. Refresh the preview after a conflict.
+
+A successful response is `200` with `{"pruned_count":0}` through `{"pruned_count":100}`. One receipt records the original count for the key in this operation, workspace and user. A nonempty batch also commits one content-free audit event. Reuse the key and scope after an uncertain outcome, including if a hold started since the original request. A new key during an active hold returns `409 history_hold` and can be used after release. See the [operator pruning procedure](operations.md#prune-expired-retained-revisions) for batching and restore.
+
+## Erase a reviewed memory
+
+On schema revision 25 or later, call `POST /v1/memories/{id}/erase` with an admin bearer, an explicit `Idempotency-Key` and body `{"user_id":"example-user","if_revision":"755afbd0-56d9-4524-894d-9947e685f47d"}`. Use the revision from the reviewed live record. The trusted host supplies the authorized user ID. The bearer supplies workspace and principal.
+
+A committed erase returns `204` with an empty body. The transaction removes the target record's live content, retained predecessors, source and evidence references, lexical search projection and embedding. It keeps the content-free tombstone, a replay receipt and one `memory.erased` audit event identifying the target and former live revision. Profile refresh derives its result from the remaining live records.
+
+A new request for a missing, deleted, erased or out-of-scope record returns `404 not_found`. A stale live guard returns `409 revision_conflict`. A matching live record under hold returns `409 history_hold`. Failed requests leave the record and its history intact and store no receipt. After erasure, live, previous and history reads return `404 not_found`. Where point-in-time reads are enabled, a valid `as_of` request returns the same `404` for every requested instant. List and search omit the record, and replaying the original create receipt leaves it erased.
+
+After a lost response, repeat the original key, target, guard and scope with an authorized admin bearer. Matching UUIDs compare case-insensitively. An exact replay returns `204` even after a hold starts or credentials rotate, and keeps the original audit attribution. Reusing the key in the same scope for a different ID or revision returns `409 idempotency_conflict`. Keys for erasure are independent of other operations. [Operator erasure procedure](operations.md#erase-one-reviewed-record-from-active-storage)
 
 ## Refresh a derived profile
 
@@ -307,7 +412,7 @@ The key is a case-sensitive opaque string, limited to 128 characters from `[A-Za
 
 - Same key and canonical input return the original `201` and `{id,created_at}`, including after the memory was updated or deleted.
 - Same key and changed canonical input return `409 idempotency_conflict`.
-- Concurrent matching submissions write one memory.
+- Concurrent matching submissions write one memory. From schema revision 14, the memory, original receipt and one [create audit event](operations.md#mutation-audit-coverage) commit together. If the audit write fails, the entire create rolls back and the service returns an error. Replay preserves the original audit event, including when the memory no longer exists. Receipts from earlier schema revisions replay without an audit event.
 - A timed-out caller may replay the original request using the same key. SDK defaults send one request. A new SDK invocation without a caller key is a new submission.
 - A scoped delete returns `204` and clears active content, source and evidence references, retained predecessors and the semantic embedding. Repeating delete on its existing scoped tombstone returns `204`. Get and patch on a tombstone return `404`. A replay of the original add receipt leaves the tombstone intact.
 
@@ -323,9 +428,11 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | --- | --- | --- |
 | `400` | `validation_error`, `invalid_cursor` | Malformed JSON, malformed inputs or invalid pagination state |
 | `401` | `unauthenticated` | Missing or invalid Memory bearer |
+| `403` | `forbidden` | Authenticated credential lacks the required role or audit subject authority |
 | `404` | `not_found` | Unknown route or inaccessible record |
 | `409` | `idempotency_conflict` | Previously accepted key with changed input |
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |
+| `409` | `history_hold` | An active scoped history hold prevents a new destructive write |
 | `409` | `retention_conflict` | A reviewed live record falls outside the submitted retention selector |
 | `409` | `consolidation_conflict` | Two scoped records fail the comparison, or the reviewed pair already has the opposite decision |
 | `409` | `evidence_withdrawal_conflict` | The token or reviewed items do not match the current scope, evidence ID and revisions or the completed approval |

@@ -22,8 +22,12 @@ function publicArgs(call, args) {
   const {
     user_id: userId, idempotency_key: idempotencyKey, source_ref: sourceRef, evidence_refs: evidenceRefs,
     evidence_ref: evidenceRef, review_token: reviewToken, created_from: createdFrom, created_through: createdThrough,
-    metadata_equals: metadataEquals, ...rest
+    metadata_equals: metadataEquals, as_of: asOf, ...rest
   } = args;
+  if (call === "get_audit_event_range") return [{ userId, startSequence: rest.start_sequence, endSequence: rest.end_sequence }];
+  if (call === "erase_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision, idempotencyKey }];
+  if (call === "prune_history") return [{ userId, idempotencyKey }];
+  if (call === "set_history_hold") return [{ userId, held: rest.held, idempotencyKey }];
   if (call === "index_memory") return [{ userId, id: rest.id, ifRevision: rest.if_revision }];
   if (call === "preview_consolidation") return [{ userId, keepId: rest.keep_id, removeId: rest.remove_id }];
   if (call === "decide_consolidation") return [{
@@ -43,6 +47,7 @@ function publicArgs(call, args) {
   return [{ userId, ...rest, ...(sourceRef === undefined ? {} : { sourceRef }),
     ...(createdFrom === undefined ? {} : { createdFrom }),
     ...(createdThrough === undefined ? {} : { createdThrough }),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(evidenceRef === undefined ? {} : { evidenceRef }),
     ...(reviewToken === undefined ? {} : { reviewToken }),
     ...(evidenceRefs === undefined ? {} : { evidenceRefs }),
@@ -202,6 +207,80 @@ test("browser semantic coverage binds the scoped query and validates counts", as
   }
 });
 
+test("TypeScript erasure preserves the reviewed target and explicit key after a lost response", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "erase_memory");
+  const [target] = publicArgs(vector.call, vector.args);
+  const attempts = [];
+  let outcome;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (url, init) => {
+    attempts.push([url, init.headers.get("idempotency-key"), JSON.parse(init.body)]);
+    if (!outcome) throw new TypeError("synthetic response lost");
+    return outcome();
+  } });
+  for (const invalid of [
+    { ...target, idempotencyKey: undefined }, { ...target, id: "bad-id" }, { ...target, ifRevision: undefined },
+    { ...target, userId: "" }, { ...target, workspaceId: "other" },
+  ]) await assert.rejects(sdk.eraseMemory(invalid), { kind: "validation" });
+  assert.equal(attempts.length, 0);
+  await assert.rejects(sdk.eraseMemory(target), { kind: "network", retryable: false });
+  outcome = () => response(204, null);
+  assert.equal(await sdk.eraseMemory(target), undefined);
+  assert.deepEqual(attempts, Array(2).fill([address + vector.request.path, target.idempotencyKey, vector.request.body]));
+  outcome = () => response(200, {});
+  await assert.rejects(sdk.eraseMemory(target), { kind: "response" });
+  const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "fixture-csrf" });
+  assert.equal(browser.eraseMemory, undefined);
+});
+
+test("TypeScript history pruning validates counts and reuses an explicit key after an ambiguous response", async () => {
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/phase-1a.json", "utf8"));
+  const input = { userId: user, idempotencyKey: "prune-fixture" };
+  const sent = [];
+  let payload;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (url, init) => {
+    assert.equal(new URL(url).pathname, "/memory-host/v1/memories/history/prune");
+    sent.push(init.headers.get("idempotency-key"));
+    if (payload === undefined) throw new TypeError("response lost");
+    return response(200, payload);
+  } });
+  for (const invalid of [{ ...input, idempotencyKey: undefined }, { ...input, userId: "" }, { ...input, workspaceId: "other" }]) {
+    await assert.rejects(sdk.pruneHistory(invalid), { kind: "validation" });
+  }
+  assert.equal(sent.length, 0);
+  await assert.rejects(sdk.pruneHistory(input), { kind: "network" });
+  assert.deepEqual(sent, [input.idempotencyKey]);
+  for (const { input: wire, valid } of schemas.filter(({ schema }) => schema === "HistoryPruneReceipt")) {
+    payload = wire;
+    const pending = sdk.pruneHistory(input);
+    if (valid) assert.deepEqual(await pending, { prunedCount: wire.pruned_count });
+    else await assert.rejects(pending, { kind: "response" });
+  }
+  assert.ok(sent.every((replay) => replay === input.idempotencyKey));
+  const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "fixture-csrf" });
+  assert.equal(browser.pruneHistory, undefined);
+});
+
+test("TypeScript hold requires a replay key and rejects malformed or mismatched receipts", async () => {
+  let sent = 0;
+  let payload;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => {
+    sent += 1;
+    return response(200, payload);
+  } });
+  const hold = { userId: user, held: false, idempotencyKey: "hold-release" };
+  for (const input of [{ ...hold, idempotencyKey: undefined }, { ...hold, held: "false" }, { ...hold, workspaceId: "other" }]) {
+    await assert.rejects(sdk.setHistoryHold(input), { kind: "validation" });
+  }
+  assert.equal(sent, 0);
+  for (const invalid of [{ held: true }, { held: "false" }, {}]) {
+    payload = invalid;
+    await assert.rejects(sdk.setHistoryHold(hold), { kind: "response" });
+  }
+  assert.equal(sent, 3);
+  const browser = createHostMemoryClient({ basePath: "/memory-host", csrfToken: () => "fixture-csrf" });
+  assert.equal(browser.setHistoryHold, undefined);
+});
+
 test("TypeScript executes shared routes, status and cross-language mapping vectors", async () => {
   for (const vector of fixture.vectors) {
     const incoming = vector.response;
@@ -222,6 +301,8 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       return response(incoming.status, incoming.body);
     } });
     const methods = {
+      get_audit_event_header: "getAuditEventHeader", get_audit_event_range: "getAuditEventRange",
+      set_history_hold: "setHistoryHold", prune_history: "pruneHistory", erase_memory: "eraseMemory",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
       apply_evidence_withdrawal: "applyEvidenceWithdrawal", refresh_profile: "refreshProfile",
       apply_retention: "applyRetention", preview_retention: "previewRetention", index_memory: "indexMemory",
@@ -232,6 +313,16 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     const method = methods[vector.call] ?? vector.call;
     const result = await sdk[method](...publicArgs(vector.call, vector.args));
     assert.equal(sent, 1);
+    if (vector.call === "get_audit_event_header") assert.deepEqual(result, {
+      workspaceId: incoming.body.workspace_id, userId: incoming.body.user_id, sequence: incoming.body.sequence,
+      formatVersion: incoming.body.format_version, operation: incoming.body.operation, occurredAt: incoming.body.occurred_at,
+      principalId: incoming.body.principal_id, previousHash: incoming.body.previous_hash, eventHash: incoming.body.event_hash,
+    });
+    if (vector.call === "get_audit_event_range") assert.deepEqual(result, incoming.body.map((event) => ({
+      workspaceId: event.workspace_id, userId: event.user_id, sequence: event.sequence, formatVersion: event.format_version,
+      operation: event.operation, occurredAt: event.occurred_at, principalId: event.principal_id,
+      previousHash: event.previous_hash, eventHash: event.event_hash, approvalDigest: event.approval_digest, effects: event.effects,
+    })));
     if (vector.call === "refresh_profile") assert.deepEqual(result, {
       attributes: incoming.body.attributes.map(({ key, value, evidence: { id, revision, source_ref, evidence_refs } }) => ({
         key, value, evidence: { id, revision, ...(source_ref === undefined ? {} : { sourceRef: source_ref }),
@@ -252,6 +343,8 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     if (vector.call === "apply_evidence_withdrawal") assert.deepEqual(result,
       { deletedIds: incoming.body.deleted_ids, keptIds: incoming.body.kept_ids });
     if (vector.call === "apply_retention") assert.deepEqual(result, { deletedIds: incoming.body.deleted_ids });
+    if (vector.call === "prune_history") assert.deepEqual(result, { prunedCount: incoming.body.pruned_count });
+    if (vector.call === "set_history_hold") assert.deepEqual(result, { held: incoming.body.held });
     if (vector.call === "preview_retention") assert.deepEqual(result, {
       items: incoming.body.items.map(({ id, revision, created_at }) => ({ id, revision, createdAt: created_at })),
       hasMore: incoming.body.has_more,
@@ -265,7 +358,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       indexedCount: incoming.body.indexed_count, truncated: incoming.body.truncated,
     });
     if (vector.call === "index_memory") assert.deepEqual(result, incoming.body);
-    if (vector.call === "delete") assert.equal(result, undefined);
+    if (["delete", "erase_memory"].includes(vector.call)) assert.equal(result, undefined);
     if (vector.call === "previous") {
       assert.equal(result.currentRevision, incoming.body.current_revision);
       const previous = incoming.body.previous;
@@ -320,6 +413,50 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       assert.equal(record.revision, expected.revision);
       assert.equal(Object.hasOwn(record, "revision"), expected.revision !== undefined);
     }
+  }
+});
+
+test("audit event header SDK rejects invalid requests, mismatched evidence, and insufficient authority", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "get_audit_event_header");
+  const input = publicArgs(vector.call, vector.args)[0];
+  let calls = 0;
+  let incoming;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => { calls++; return incoming; } });
+  assert.equal(createHostMemoryClient({ basePath: "/memory-host" }).getAuditEventHeader, undefined);
+  for (const sequence of ["0", "01", 1, "9223372036854775808"]) {
+    await assert.rejects(sdk.getAuditEventHeader({ ...input, sequence }), { kind: "validation" });
+  }
+  assert.equal(calls, 0);
+  for (const override of [{ user_id: "another subject" }, { sequence: "1" }, { previous_hash: "a" }, { format_version: 1 }]) {
+    incoming = response(200, { ...vector.response.body, ...override });
+    await assert.rejects(sdk.getAuditEventHeader(input), { kind: "response", requestId: sampleId });
+  }
+  incoming = response(403, { error: { code: "forbidden", message: "Denied.", request_id: sampleId } });
+  await assert.rejects(sdk.getAuditEventHeader(input), { kind: "http", status: 403, code: "forbidden", retryable: false });
+});
+
+test("TypeScript decodes only complete audit ranges in a single matching subject and workspace", async () => {
+  const vector = fixture.vectors.find(({ call }) => call === "get_audit_event_range");
+  const [input] = publicArgs(vector.call, vector.args);
+  const { body } = vector.response;
+  let payload;
+  let accesses = 0;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => {
+    accesses++;
+    return response(200, payload);
+  } });
+  assert.equal(createHostMemoryClient({ basePath: "/memory-host" }).getAuditEventRange, undefined);
+  for (const override of [{ startSequence: "00" }, { endSequence: "0" }, { endSequence: "1001" },
+    { endSequence: "9223372036854775808" }, { startSequence: 0 }, { workspaceId: "untrusted" }]) {
+    await assert.rejects(sdk.getAuditEventRange({ ...input, ...override }), { kind: "validation" });
+  }
+  assert.equal(accesses, 0);
+  for (const invalid of [body.slice(1), [body[1], body[0], ...body.slice(2)],
+    [body[0], { ...body[1], user_id: "other" }, ...body.slice(2)],
+    [body[0], { ...body[1], workspace_id: "other" }, ...body.slice(2)],
+    [{ ...body[0], effects: [["synthetic invalid effect"]] }, ...body.slice(1)]]) {
+    payload = invalid;
+    await assert.rejects(sdk.getAuditEventRange(input), { kind: "response", requestId: sampleId });
   }
 });
 
@@ -538,6 +675,20 @@ test("public SDK error constructors preserve kind, fixed messages and correlatio
   }
 });
 
+test("point-in-time get rejects malformed instants and preserves scoped missing errors", async () => {
+  let sent = 0;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async () => {
+    sent++;
+    return response(404, { error: { code: "not_found", message: "The resource was not found.", request_id: sampleId } });
+  } });
+  await assert.rejects(sdk.get({ userId: user, id: sampleId, asOf: "0000-01-01T00:00:00.000Z" }), { kind: "validation" });
+  assert.equal(sent, 0);
+  await assert.rejects(sdk.get({ userId: user, id: sampleId, asOf: receipt.created_at }), {
+    kind: "http", status: 404, code: "not_found", requestId: sampleId,
+  });
+  assert.equal(sent, 1);
+});
+
 test("safe error categories preserve bounded correlation without messages or injected faults", async () => {
   for (const vector of fixture.errors) {
     let attempts = 0;
@@ -545,7 +696,8 @@ test("safe error categories preserve bounded correlation without messages or inj
       attempts += 1;
       return response(vector.status, vector.body, vector.request_id, vector.content_type, vector.raw);
     } });
-    await assert.rejects(sdk.health(), (error) =>
+    const call = vector.code === "forbidden" ? sdk.add({ userId: user, text: "Synthetic denied add" }) : sdk.health();
+    await assert.rejects(call, (error) =>
       error instanceof MemoryApiError && error.kind === vector.kind && error.code === vector.code &&
       error.status === vector.status && error.requestId === (vector.request_id ?? fixture.request_id) &&
       error.retryable === Boolean(vector.retryable) && !String(error).includes("Synthetic"));

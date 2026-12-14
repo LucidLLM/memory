@@ -9,8 +9,8 @@ import httpx
 
 from . import wire
 from .models import (
-    ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
-    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
+    AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
+    EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
 from .wire import UNSET, RequestSpec, Unset
@@ -144,6 +144,16 @@ class AsyncMemoryClient:
         return await self._request(wire.apply_retention, user_id, created_through, items, source_ref,
                                    metadata_equals, timeout=timeout)
 
+    async def prune_history(
+        self, *, user_id: str, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryPruneReceipt:
+        return await self._request(wire.prune_history, user_id, idempotency_key, timeout=timeout)
+
+    async def set_history_hold(
+        self, *, user_id: str, held: bool, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryHoldReceipt:
+        return await self._request(wire.set_history_hold, user_id, held, idempotency_key, timeout=timeout)
+
     async def refresh_profile(
         self, *, user_id: str, keys: builtins.list[str], timeout: float | None = None,
     ) -> DerivedProfile:
@@ -162,9 +172,9 @@ class AsyncMemoryClient:
 
     async def apply_evidence_withdrawal(
         self, *, user_id: str, evidence_ref: str, review_token: str, items: builtins.list[EvidenceWithdrawalTarget],
-        timeout: float | None = None,
+        actor: str | Unset = UNSET, timeout: float | None = None,
     ) -> EvidenceWithdrawalReceipt:
-        return await self._request(wire.apply_evidence_withdrawal, user_id, evidence_ref, review_token, items,
+        return await self._request(wire.apply_evidence_withdrawal, user_id, evidence_ref, review_token, items, actor,
                                    timeout=timeout)
 
     async def preview_retention(
@@ -189,8 +199,18 @@ class AsyncMemoryClient:
         return await self._request(wire.decide_consolidation, user_id, keep_id, remove_id,
                                    keep_revision, remove_revision, decision, timeout=timeout)
 
-    async def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
-        return await self._request(wire.get, user_id, id, timeout=timeout)
+    async def get(
+        self, *, user_id: str, id: str, as_of: str | wire.Unset = wire.UNSET, timeout: float | None = None,
+    ) -> Memory:
+        return await self._request(wire.get, user_id, id, as_of, timeout=timeout)
+
+    async def get_audit_event_range(
+        self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,
+    ) -> builtins.list[AuditEvent]:
+        return await self._request(wire.get_audit_event_range, user_id, start_sequence, end_sequence, timeout=timeout)
+
+    async def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
+        return await self._request(wire.get_audit_event_header, user_id, sequence, timeout=timeout)
 
     async def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
         return await self._request(wire.previous, user_id, id, timeout=timeout)
@@ -200,6 +220,11 @@ class AsyncMemoryClient:
 
     async def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return await self._request(wire.update, user_id, id, patch, timeout=timeout)
+
+    async def erase_memory(
+        self, *, user_id: str, id: str, if_revision: str, idempotency_key: str, timeout: float | None = None,
+    ) -> None:
+        await self._request(wire.erase_memory, user_id, id, if_revision, idempotency_key, timeout=timeout)
 
     async def delete(self, *, user_id: str, id: str, timeout: float | None = None) -> None:
         return await self._request(wire.delete, user_id, id, timeout=timeout)
@@ -295,6 +320,17 @@ class MemoryClient:
         return self._run(self._async.apply_retention, user_id=user_id, created_through=created_through, items=items,
                          source_ref=source_ref, metadata_equals=metadata_equals, timeout=timeout)
 
+    def prune_history(
+        self, *, user_id: str, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryPruneReceipt:
+        return self._run(self._async.prune_history, user_id=user_id, idempotency_key=idempotency_key, timeout=timeout)
+
+    def set_history_hold(
+        self, *, user_id: str, held: bool, idempotency_key: str, timeout: float | None = None,
+    ) -> HistoryHoldReceipt:
+        return self._run(self._async.set_history_hold, user_id=user_id, held=held,
+                         idempotency_key=idempotency_key, timeout=timeout)
+
     def refresh_profile(
         self, *, user_id: str, keys: builtins.list[str], timeout: float | None = None,
     ) -> DerivedProfile:
@@ -315,10 +351,10 @@ class MemoryClient:
 
     def apply_evidence_withdrawal(
         self, *, user_id: str, evidence_ref: str, review_token: str, items: builtins.list[EvidenceWithdrawalTarget],
-        timeout: float | None = None,
+        actor: str | Unset = UNSET, timeout: float | None = None,
     ) -> EvidenceWithdrawalReceipt:
         return self._run(self._async.apply_evidence_withdrawal, user_id=user_id, evidence_ref=evidence_ref,
-                         review_token=review_token, items=items, timeout=timeout)
+                         review_token=review_token, items=items, actor=actor, timeout=timeout)
 
     def preview_retention(
         self, *, user_id: str, created_through: str, limit: int | Unset = UNSET, cursor: str | None | Unset = UNSET,
@@ -342,8 +378,19 @@ class MemoryClient:
         return self._run(self._async.decide_consolidation, user_id=user_id, keep_id=keep_id, remove_id=remove_id,
                          keep_revision=keep_revision, remove_revision=remove_revision, decision=decision, timeout=timeout)
 
-    def get(self, *, user_id: str, id: str, timeout: float | None = None) -> Memory:
-        return self._run(self._async.get, user_id=user_id, id=id, timeout=timeout)
+    def get(
+        self, *, user_id: str, id: str, as_of: str | wire.Unset = wire.UNSET, timeout: float | None = None,
+    ) -> Memory:
+        return self._run(self._async.get, user_id=user_id, id=id, as_of=as_of, timeout=timeout)
+
+    def get_audit_event_range(
+        self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,
+    ) -> builtins.list[AuditEvent]:
+        return self._run(self._async.get_audit_event_range, user_id=user_id, start_sequence=start_sequence,
+                         end_sequence=end_sequence, timeout=timeout)
+
+    def get_audit_event_header(self, *, user_id: str, sequence: str, timeout: float | None = None) -> AuditEventHeader:
+        return self._run(self._async.get_audit_event_header, user_id=user_id, sequence=sequence, timeout=timeout)
 
     def previous(self, *, user_id: str, id: str, timeout: float | None = None) -> PreviousResult:
         return self._run(self._async.previous, user_id=user_id, id=id, timeout=timeout)
@@ -353,6 +400,12 @@ class MemoryClient:
 
     def update(self, *, user_id: str, id: str, patch: Patch, timeout: float | None = None) -> Memory:
         return self._run(self._async.update, user_id=user_id, id=id, patch=patch, timeout=timeout)
+
+    def erase_memory(
+        self, *, user_id: str, id: str, if_revision: str, idempotency_key: str, timeout: float | None = None,
+    ) -> None:
+        self._run(self._async.erase_memory, user_id=user_id, id=id, if_revision=if_revision,
+                  idempotency_key=idempotency_key, timeout=timeout)
 
     def delete(self, *, user_id: str, id: str, timeout: float | None = None) -> None:
         return self._run(self._async.delete, user_id=user_id, id=id, timeout=timeout)

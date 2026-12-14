@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AsyncMemoryClient, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, MemoryApiError, MemoryClient,
+    AsyncMemoryClient, AuditEvent, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -43,6 +43,22 @@ def check_request(request, vector):
 
 
 def check_result(which, result, wire):
+    if which == "prune_history":
+        assert result == HistoryPruneReceipt(pruned_count=wire["pruned_count"])
+    if which == "set_history_hold":
+        assert result == HistoryHoldReceipt(held=wire["held"])
+    if which == "get_audit_event_header":
+        assert isinstance(result, AuditEventHeader)
+        expected = {key: value for key, value in wire.items() if key != "future"}
+        expected["occurred_at"] = datetime.fromisoformat(wire["occurred_at"])
+        assert asdict(result) == expected
+    if which == "get_audit_event_range":
+        assert len(result) == len(wire)
+        for event, received in zip(result, wire, strict=True):
+            assert isinstance(event, AuditEvent)
+            expected = {**received, "occurred_at": datetime.fromisoformat(received["occurred_at"]),
+                        "effects": [tuple(effect) for effect in received["effects"]]}
+            assert asdict(event) == expected
     if which == "refresh_profile":
         assert asdict(result) == {"attributes": [
             {"key": item["key"], "value": item["value"], "evidence": {
@@ -118,7 +134,7 @@ def check_result(which, result, wire):
                 {key: lineage[key] for key in ("id", "revision")} if lineage else None
             )
             assert not hasattr(version, "future")
-    if which == "delete":
+    if which in ("delete", "erase_memory"):
         assert result is None
     if which in ("health", "ready"):
         assert result.status == "ok"
@@ -160,6 +176,206 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_erase_validates_review_and_replays_with_the_original_key():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "erase_memory")
+    target = vector["args"]
+    statuses = iter((None, 204, 200))
+    attempts = []
+
+    async def handler(request):
+        check_request(request, vector)
+        attempts.append(request.method)
+        status = next(statuses)
+        if status is None:
+            raise httpx.ReadError("response lost", request=request)
+        return reply(status)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for field, invalid in (("id", "bad-id"), ("if_revision", None), ("user_id", ""), ("idempotency_key", "")):
+            with pytest.raises(MemoryApiError) as failure:
+                client.erase_memory(**{**target, field: invalid})
+            assert failure.value.kind == "validation"
+        assert not attempts
+        with pytest.raises(MemoryApiError) as failure:
+            client.erase_memory(**target)
+        assert failure.value.kind == "network"
+        assert not failure.value.retryable
+        assert client.erase_memory(**target) is None
+        with pytest.raises(MemoryApiError) as failure:
+            client.erase_memory(**target)
+        assert failure.value.kind == "response"
+    assert attempts == ["POST"] * 3
+
+
+def test_history_pruning_validates_counts_and_replays_the_explicit_key():
+    contracts = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/phase-1a.json").read_text())
+    keys = []
+    payload = None
+
+    async def handler(request):
+        keys.append(request.headers["idempotency-key"])
+        if payload is None:
+            raise httpx.ReadError("response lost", request=request)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for user, key in ((_USER, ""), (_USER, None), ("", "fixture-prune")):
+            with pytest.raises(MemoryApiError) as failure:
+                client.prune_history(user_id=user, idempotency_key=key)
+            assert failure.value.kind == "validation"
+        assert keys == []
+        with pytest.raises(MemoryApiError) as failure:
+            client.prune_history(user_id=_USER, idempotency_key="fixture-prune")
+        assert failure.value.kind == "network"
+        assert keys == ["fixture-prune"]
+        for case in contracts["schemas"]:
+            if case["schema"] != "HistoryPruneReceipt":
+                continue
+            payload = case["input"]
+            if case["valid"]:
+                actual = client.prune_history(user_id=_USER, idempotency_key="fixture-prune")
+                assert actual == HistoryPruneReceipt(payload["pruned_count"])
+            else:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.prune_history(user_id=_USER, idempotency_key="fixture-prune")
+                assert failure.value.kind == "response"
+        assert set(keys) == {"fixture-prune"}
+
+
+def test_hold_rejects_bad_keys_and_malformed_or_mismatched_receipts():
+    calls = []
+    payload = {"held": True}
+
+    async def handler(request):
+        calls.append(request.method)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for held, key in ((False, ""), (False, None), ("false", "hold-key")):
+            with pytest.raises(MemoryApiError) as failure:
+                client.set_history_hold(user_id=_USER, held=held, idempotency_key=key)
+            assert failure.value.kind == "validation"
+        assert calls == []
+        for payload in ({"held": True}, {"held": 0}, {"held": "false"}, {}):
+            with pytest.raises(MemoryApiError) as failure:
+                client.set_history_hold(user_id=_USER, held=False, idempotency_key="hold-key")
+            assert failure.value.kind == "response"
+        assert calls == ["POST"] * 4
+
+
+def test_point_in_time_get_rejects_malformed_instants_and_preserves_scoped_missing_errors():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get" and "as_of" in vector["args"])
+    sent = 0
+
+    def handler(request):
+        nonlocal sent
+        check_request(request, vector)
+        sent += 1
+        return reply(404, {"error": {"code": "not_found", "message": "The resource was not found.", "request_id": _ID}})
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for as_of in ("0000-01-01T00:00:00.000Z", "2026-01-02T03:04:05Z", None):
+            with pytest.raises(MemoryApiError) as invalid:
+                client.get(user_id=_USER, id=_ID, as_of=as_of)
+            assert invalid.value.kind == "validation"
+        assert sent == 0
+        with pytest.raises(MemoryApiError) as missing:
+            client.get(**vector["args"])
+        assert (missing.value.kind, missing.value.status, missing.value.code, missing.value.request_id) == (
+            "http", 404, "not_found", _ID,
+        )
+    assert sent == 1
+
+
+def test_audit_event_header_denies_invalid_sequences_mismatched_evidence_and_missing_permissions():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get_audit_event_header")
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        check_request(request, vector)
+        return incoming
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for sequence in ("0", "01", 1, "9223372036854775808"):
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_header(user_id=_USER, sequence=sequence)
+            assert violation.value.kind == "validation"
+        assert calls == 0
+        for override in ({"user_id": "other"}, {"sequence": "1"}, {"previous_hash": "a"}, {"format_version": 1}):
+            incoming = reply(200, {**vector["response"]["body"], **override})
+            with pytest.raises(MemoryApiError) as mismatch:
+                client.get_audit_event_header(**vector["args"])
+            assert (mismatch.value.kind, mismatch.value.request_id) == ("response", _ID)
+        incoming = reply(403, {"error": {"code": "forbidden", "message": "Denied.", "request_id": _ID}})
+        with pytest.raises(MemoryApiError) as denial:
+            client.get_audit_event_header(**vector["args"])
+        assert (denial.value.kind, denial.value.status, denial.value.code, denial.value.retryable) == (
+            "http", 403, "forbidden", False,
+        )
+
+
+def test_audit_event_range_rejects_bad_bounds_incomplete_cross_scope_or_malformed_events():
+    vector = next(vector for vector in _FIXTURE["vectors"] if vector["call"] == "get_audit_event_range")
+    args, events = vector["args"], vector["response"]["body"]
+    calls = 0
+    payload = None
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        check_request(request, vector)
+        return reply(200, payload)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for field, invalid in (("start_sequence", "00"), ("start_sequence", 0), ("end_sequence", "0"),
+                               ("end_sequence", "1001"), ("end_sequence", "9223372036854775808")):
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_range(**{**args, field: invalid})
+            assert violation.value.kind == "validation"
+        assert calls == 0
+        for payload in (events[1:], [events[1], events[0], *events[2:]], {},
+                        [events[0], {**events[1], "user_id": "other"}, *events[2:]],
+                        [events[0], {**events[1], "workspace_id": "other"}, *events[2:]]):
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_range(**args)
+            assert (violation.value.kind, violation.value.request_id) == ("response", _ID)
+
+        first_id = events[1]["effects"][0][0]
+        second_id = events[6]["effects"][1][0]
+        for index, override in (
+            (0, {"effects": [[first_id, first_id, "private-text", 0, 0]]}),
+            (0, {"effects": [[first_id, first_id, None, 1, 1]]}),
+            (0, {"effects": [[first_id, first_id, None, True, 0]]}),
+            (0, {"effects": [[first_id, first_id, None, 2**31, 0]]}),
+            (0, {"effects": [[first_id, first_id, None, 1]]}),
+            (0, {"effects": [events[0]["effects"][0]] * 101}),
+            (0, {"effects": list(reversed(events[0]["effects"]))}),
+            (0, {"approval_digest": None}),
+            (1, {"effects": [[first_id, second_id]]}),
+            (1, {"approval_digest": "a" * 64}),
+            (1, {"extra": "private-text"}),
+            (2, {"effects": [[first_id, first_id, first_id]]}),
+            (2, {"effects": [[first_id, first_id, None]]}),
+            (6, {"effects": [[first_id, first_id, second_id], [first_id, second_id, None]]}),
+            (6, {"effects": [[first_id, first_id, None], [second_id, second_id, None]]}),
+            (6, {"effects": [[first_id, first_id, first_id], [second_id, second_id, None]]}),
+            (6, {"effects": [[first_id, first_id, second_id], [second_id, second_id, first_id]]}),
+            (7, {"effects": [[first_id, first_id, second_id], [second_id, second_id, second_id]]}),
+            (7, {"effects": [[first_id, first_id, first_id], [second_id, second_id, None]]}),
+            (8, {"effects": []}),
+            (8, {"effects": list(reversed(events[8]["effects"]))}),
+            (9, {"effects": [[first_id, first_id]]}),
+            (11, {"effects": []}),
+            (11, {"effects": list(reversed(events[11]["effects"]))}),
+        ):
+            payload = [*events[:index], {**events[index], **override}, *events[index + 1:]]
+            with pytest.raises(MemoryApiError) as violation:
+                client.get_audit_event_range(**args)
+            assert (violation.value.kind, violation.value.request_id) == ("response", _ID)
 
 
 def test_invalid_revision_history_contract():
@@ -290,7 +506,7 @@ def test_evidence_withdrawal_rejects_invalid_fields_before_transport():
             missing_approval = (
                 vector["schema"] == "EvidenceWithdrawalApplyInput" and not {"review_token", "items"} <= fields.keys()
             )
-            if "workspace_id" in fields or missing_approval:
+            if "workspace_id" in fields or "principal_id" in fields or missing_approval:
                 with pytest.raises(TypeError):
                     operation(**fields)
             else:
@@ -313,7 +529,7 @@ def test_evidence_withdrawal_rejects_invalid_fields_before_transport():
     {"remaining_evidence_refs": ["Fixture.Revoked"]},
     {"remaining_evidence_refs": ["Fixture.Independent", "Fixture.Independent"]},
     {"action": "delete"},
-    {"retained_updated": 5},
+    {"retained_updated": 2_147_483_647},
     {"retained_removed": True},
 ])
 def test_evidence_withdrawal_rejects_malformed_preview(changes):
@@ -415,7 +631,10 @@ def test_safe_error_envelopes(vector):
                      media=vector.get("content_type", "application/json"), raw=vector.get("raw"))
     with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(MemoryApiError) as caught:
-            client.health()
+            if vector.get("code") == "forbidden":
+                client.add(user_id=_USER, text="Synthetic denied add")
+            else:
+                client.health()
     fault = caught.value
     assert fault.kind == vector["kind"]
     assert fault.status == vector["status"]

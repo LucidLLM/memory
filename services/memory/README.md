@@ -13,15 +13,19 @@ This workspace runs LucidLLM Memory as an independently deployable Node.js 24 ES
 | Setting | Purpose |
 | --- | --- |
 | `MEMORY_DATABASE_URL` | PostgreSQL connection for the Memory database. Use credentials with the minimum permissions needed for the operation. |
-| `MEMORY_API_KEY` | High-entropy service credential used only by trusted callers. |
-| `MEMORY_WORKSPACE_ID` | Trusted workspace mapped to the bootstrap service credential. Keep it stable across restarts. |
+| `MEMORY_API_KEY` | High-entropy service credential used by trusted callers in the default single-bearer mode. |
+| `MEMORY_API_KEYS_FILE` | Absolute path to a digest-only credential file for direct standalone Linux installs. Unset `MEMORY_API_KEY` to use this mode. [File format and rotation](../../docs/operations.md#rotate-bearers-with-a-credential-file) |
+| `MEMORY_WORKSPACE_ID` | Trusted workspace in single-bearer mode. File mode takes the workspace from each configured credential. |
 | `MEMORY_CURSOR_SECRET` | Stable high-entropy signing key for list cursors. |
 | `MEMORY_PORT` | HTTP port, default `8787` for the local service. |
+| `MEMORY_POINT_IN_TIME_READS` | Defaults to `false`. Set `true` after schema 21 migration to enable [point-in-time reads and capture](../../docs/operations.md#enable-point-in-time-reads). |
+| `MEMORY_HISTORY_RETENTION_DAYS` | Optional whole-day predecessor read window from 1 through 3650. Requires schema 22 and `MEMORY_POINT_IN_TIME_READS=true`. [History retention settings](../../docs/operations.md#configure-a-history-read-window) |
+| `MEMORY_LEXICAL_RECALL_RECEIPTS` | Defaults to `false`. Set `true` after schema 26 migration to require a committed receipt before lexical search success. [Lexical recall receipts](../../docs/operations.md#enable-lexical-recall-receipts) |
 | `MEMORY_HOST` | Bind address, default `127.0.0.1`. |
 
 The local default binds to loopback. Wider deployment uses TLS at the ingress and an explicit network binding. The environment table gives the configuration names for source installs. Inject secrets through the operator's process environment.
 
-Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. Readiness and memory operations require PostgreSQL 16, the expected migration checksum, the required database grants, and writable sessions. Migrations run through an explicit command. On shutdown, readiness drops first, HTTP work drains within a bounded timeout, then the pool closes. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
+Startup validates configuration and constructs the database adapter. Liveness answers while the process is running. The host checks PostgreSQL 16, the expected migration checksum, runtime grants and writable sessions before admitting memory operations, and refreshes readiness in the background. Migrations run through an explicit command. On shutdown, readiness drops first, the refresh timer stops, then the host drains HTTP work and the active probe before closing the pool. See [getting started](../../docs/getting-started.md) and [operations](../../docs/operations.md).
 
 The standalone service owns Memory data. The [full demo](../../docs/demo.md) uses it over HTTP and keeps application identity and presentation state in its own boundary.
 

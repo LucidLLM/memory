@@ -19,6 +19,7 @@ const json = (name) => ({ "application/json": { schema: reference(name) } });
 const statuses = {
   200: "OK", 201: "Issued receipt", 204: "Content removed",
   400: "Invalid request or pagination cursor", 401: "Bearer authentication required",
+  403: "The credential lacks permission for this operation",
   404: "Resource missing", 409: "Idempotency conflict", 413: "Body too large",
   415: "Media type unsupported", 500: "Internal error", 503: "Service unavailable",
 };
@@ -32,6 +33,12 @@ function parameters(name, location) {
 }
 
 const conflictDescriptions = {
+  applyEvidenceWithdrawal: "Withdrawal review conflict, scope too large or active history hold",
+  applyRetention: "Retention review conflict or active history hold",
+  decideConsolidation: "Consolidation review conflict or active history hold",
+  deleteMemory: "Active history hold",
+  eraseMemory: "Memory revision conflict, idempotency key conflict or active history hold",
+  pruneHistory: "Active history hold",
   patchMemory: "Memory revision conflict",
   indexMemory: "Memory revision conflict",
   searchMemories: "Semantic candidate scope exceeds the limit",
@@ -54,6 +61,11 @@ for (const operation of operations) {
   }
   (paths[operation.path] ??= {})[operation.method] = {
     operationId: operation.id, security: operation.protected ? [{ bearer: [] }] : [],
+    ...(operation.protected ? {
+      description: operation.permission === "auditor"
+        ? "Requires the auditor credential role for the requested user scope."
+        : `Minimum Memory credential role: ${operation.permission}.`,
+    } : {}),
     ...(params.length ? { parameters: params } : {}),
     ...(operation.body ? { requestBody: { required: true, content: json(operation.body) } } : {}),
     responses,

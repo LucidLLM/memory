@@ -1,15 +1,19 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import type { Pool } from "pg";
-import { limits, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
+import { limits, memoryRoles, operations, schemas, type ErrorCode } from "@lucidllm/memory-contracts";
 import { normalizeEmbedding } from "@lucidllm/memory-core";
+import { staticCredentials, type AuthenticatedPrincipal, type CredentialRegistry, type Principal } from "./credentials.js";
 import { evidenceCursors, listCursors, retentionCursors } from "./cursor.js";
 import { databaseStatus } from "./database.js";
+import { databaseOperationAvailability, type ReadinessGate } from "./readiness.js";
 import { MemoryStore } from "./storage.js";
+import { readAuditEventHeader, readAuditEventRange } from "./withdrawal-audit.js";
 
 const messages: Record<ErrorCode, string> = {
   validation_error: "Check the request fields.",
   retention_conflict: "A reviewed memory no longer matches the retention selector.",
+  history_hold: "An active history hold protects this scope from destructive changes.",
   consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
   evidence_withdrawal_conflict: "The reviewed evidence withdrawal no longer matches the scope.",
   evidence_withdrawal_scope_too_large: "This evidence ID affects more records than can be reviewed in one withdrawal.",
@@ -17,6 +21,7 @@ const messages: Record<ErrorCode, string> = {
   revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",
+  forbidden: "This credential cannot perform the requested operation.",
   not_found: "The resource was not found.",
   idempotency_conflict: "The idempotency key already identifies a different request.",
   payload_too_large: "The request exceeds the size limit.",
@@ -39,6 +44,7 @@ const unavailable = () => new HttpError(503, "unavailable");
 const semanticUnavailable = () => new HttpError(503, "semantic_unavailable");
 const unsupported = () => new HttpError(415, "unsupported_media_type");
 const authFailure = () => new HttpError(401, "unauthenticated");
+const forbidden = () => new HttpError(403, "forbidden");
 
 function parse<T>(schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false } }, value: unknown): T {
   const result = schema.safeParse(value);
@@ -48,6 +54,12 @@ function parse<T>(schema: { safeParse: (value: unknown) => { success: true; data
 
 function headers(request: Request, name: string): string[] {
   return request.headersDistinct[name] ?? [];
+}
+
+function idempotencyKey(request: Request): string {
+  const values = headers(request, "idempotency-key");
+  if (values.length !== 1) throw badRequest();
+  return parse(schemas.IdempotencyKey, values[0]);
 }
 
 function queryValues(request: Request): Record<string, string | number> {
@@ -92,7 +104,6 @@ function readJson(request: Request, response: Response): Promise<unknown> {
   });
 }
 
-export type Principal = { key: string; workspace: string };
 export type RequestEvent = { request_id: string; route: string; status: number; duration_ms: number; error_code?: ErrorCode };
 export type MemoryEmbeddingProvider = {
   identity: string;
@@ -105,7 +116,14 @@ export type MemoryAppOptions = {
   cursorSecret: string;
   embedding?: MemoryEmbeddingProvider | undefined;
   accepting?: () => boolean;
+  readiness?: ReadinessGate;
+  pointInTimeReads?: boolean;
+  historyRetentionDays?: number | undefined;
+  lexicalRecallReceipts?: boolean;
   log?: (event: RequestEvent) => void;
+};
+export type MemoryAppCredentialOptions = Omit<MemoryAppOptions, "principals"> & {
+  credentialRegistry: Pick<CredentialRegistry, "authenticate">;
 };
 
 async function embeddingFor(provider: MemoryEmbeddingProvider, text: string): Promise<number[]> {
@@ -118,16 +136,19 @@ async function embeddingFor(provider: MemoryEmbeddingProvider, text: string): Pr
   throw semanticUnavailable();
 }
 
-const hash = (key: string) => createHash("sha256").update(key, "utf8").digest();
-
 export function requireAuthority(value: unknown): string {
   if (typeof value !== "string" || !value) throw authFailure();
   return value;
 }
 
-export function createMemoryApp(options: MemoryAppOptions) {
+export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialOptions) {
   const app = express();
   const embedding = options.embedding;
+  const { historyRetentionDays, pointInTimeReads } = options;
+  if (historyRetentionDays !== undefined &&
+      (pointInTimeReads !== true || !Number.isInteger(historyRetentionDays) || historyRetentionDays < 1 || historyRetentionDays > 3650)) {
+    throw new Error("History retention requires point-in-time reads and a duration of 1 to 3650 days.");
+  }
   if (embedding && (!/^[a-f0-9]{64}$/.test(embedding.identity) || !Number.isInteger(embedding.dimensions) ||
       embedding.dimensions < 2 || embedding.dimensions > 4096)) {
     throw new Error("Invalid embedding configuration.");
@@ -139,37 +160,21 @@ export function createMemoryApp(options: MemoryAppOptions) {
     return embedding;
   }
 
-  const store = new MemoryStore(options.pool, options.cursorSecret);
+  const store = new MemoryStore(options.pool, options.cursorSecret, pointInTimeReads, historyRetentionDays);
   const cursors = listCursors(options.cursorSecret);
   const evidencePages = evidenceCursors(options.cursorSecret);
   const retentionPages = retentionCursors(options.cursorSecret);
-  const principals = new Map<string, string>();
-  for (const principal of options.principals) {
-    const fingerprint = hash(principal.key).toString("hex");
-    if (!principal.key || !principal.workspace || principals.has(fingerprint)) {
-      throw new Error("Invalid principal configuration.");
-    }
-    principals.set(fingerprint, principal.workspace);
-  }
-  const credentials = [...principals].map(([fingerprint, workspace]) => ({
-    digest: Buffer.from(fingerprint, "hex"), workspace,
-  }));
+  const authenticate = "credentialRegistry" in options
+    ? (key: string) => options.credentialRegistry.authenticate(key)
+    : staticCredentials(options.principals);
 
-  function workspace(request: Request): string {
+  function principal(request: Request): AuthenticatedPrincipal {
     const [authorization, ...extras] = headers(request, "authorization");
     const key = authorization?.match(/^Bearer ([A-Za-z0-9._~-]{1,512})$/i)?.[1];
     if (!key || extras.length) throw authFailure();
-    const digest = hash(key);
-    let match: string | undefined;
-    for (const entry of credentials) {
-      if (timingSafeEqual(digest, entry.digest)) match = entry.workspace;
-    }
+    const match = authenticate(key);
     if (!match) throw authFailure();
     return match;
-  }
-
-  async function requireReady() {
-    if (options.accepting?.() === false || await databaseStatus(options.pool) !== "ready") throw unavailable();
   }
 
   app.disable("x-powered-by");
@@ -180,6 +185,7 @@ export function createMemoryApp(options: MemoryAppOptions) {
   app.use((_request: Request, response: Response, next: NextFunction) => {
     const requestId = randomUUID();
     const started = performance.now();
+    response.locals.requestId = requestId;
     response.setHeader("X-Request-Id", requestId);
     response.setHeader("Cache-Control", "no-store");
     response.once("finish", () => {
@@ -193,26 +199,53 @@ export function createMemoryApp(options: MemoryAppOptions) {
     next();
   });
 
-  app.use("/v1/memories", (request: Request, response: Response, next: NextFunction) => {
-    response.locals.route = "/v1/memories";
-    try {
-      response.locals.workspace = workspace(request);
-      next();
-    } catch (error) {
-      next(error);
-    }
-  });
+  for (const prefix of ["/v1/memories", "/v1/audit"]) {
+    app.use(prefix, (request: Request, response: Response, next: NextFunction) => {
+      response.locals.route = prefix;
+      try {
+        response.locals.principal = principal(request);
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
 
   for (const operation of operations) {
-    const path = operation.path.replace("{id}", ":id");
+    const path = operation.path.replace(/\{([a-z]+)\}/g, ":$1");
     app[operation.method](path, (request: Request, response: Response, next: NextFunction) => {
       if (request.method !== operation.method.toUpperCase()) {
         next();
         return;
       }
       response.locals.route = operation.path;
+      let admitted = false;
+
+      async function requireReady() {
+        if (options.accepting?.() === false) throw unavailable();
+        let ready: boolean;
+        if (options.readiness) {
+          ready = options.readiness.isReady();
+        } else {
+          ready = await databaseStatus(options.pool) === "ready";
+        }
+        if (!ready) throw unavailable();
+        admitted = operation.id !== "ready";
+      }
+
       async function respond() {
-        const workspaceValue: unknown = response.locals.workspace;
+        const authenticated = response.locals.principal as AuthenticatedPrincipal | undefined;
+        const workspaceValue = authenticated?.workspace;
+        const principalId = authenticated?.id;
+        if (operation.protected) {
+          const role = authenticated?.role === undefined ? "admin" : authenticated.role;
+          const required = operation.permission;
+          if (role === "auditor" || required === "auditor") {
+            if (role !== required) throw forbidden();
+          } else if (memoryRoles.indexOf(role) < memoryRoles.indexOf(required)) {
+            throw forbidden();
+          }
+        }
         const query = queryValues(request);
         if (!("query" in operation) && Object.keys(query).length) throw badRequest();
 
@@ -223,13 +256,33 @@ export function createMemoryApp(options: MemoryAppOptions) {
         }
         const authority = requireAuthority(workspaceValue);
         switch (operation.id) {
+          case "getAuditEventRange": {
+            const { user_id } = parse(schemas.UserQuery, { user_id: query.user_id });
+            if (user_id !== authenticated?.user) throw forbidden();
+            const range = parse(schemas.AuditEventRangeQuery, query);
+            await requireReady();
+            const events = await readAuditEventRange(options.pool, { workspace: authority, user: user_id }, range);
+            if (!events) throw missing();
+            response.status(200).json(events);
+            return;
+          }
+          case "getAuditEventHeader": {
+            const { user_id } = parse(schemas.UserQuery, query);
+            if (user_id !== authenticated?.user) throw forbidden();
+            const { sequence } = parse(schemas.AuditSequencePath, request.params);
+            await requireReady();
+            const event = await readAuditEventHeader(options.pool, { workspace: authority, user: user_id }, sequence);
+            if (!event) throw missing();
+            response.status(200).json(event);
+            return;
+          }
           case "addMemory": {
-            const keyValues = headers(request, "idempotency-key");
-            if (keyValues.length !== 1) throw badRequest();
-            const key = parse(schemas.IdempotencyKey, keyValues[0]);
+            const key = idempotencyKey(request);
             const body = parse(schemas.Add, await readJson(request, response));
             await requireReady();
-            const result = await store.add({ workspace: authority, user: body.user_id }, key, body);
+            const result = await store.add(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), key, body,
+            );
             if (!result) throw new HttpError(409, "idempotency_conflict");
             if (result === "evidence_revoked") throw new HttpError(409, result);
             response.status(201).json(result);
@@ -259,6 +312,17 @@ export function createMemoryApp(options: MemoryAppOptions) {
               items = await store.semanticSearch(scope, provider.identity, await embeddingFor(provider, body.query), limit, body);
               if (items === "capacity") throw new HttpError(409, "semantic_scope_too_large");
               if (items === "dimensions") throw semanticUnavailable();
+            } else if (options.lexicalRecallReceipts === true) {
+              const requestId = response.locals.requestId as string;
+              const authenticatedId = requireAuthority(principalId);
+              try {
+                items = await store.searchWithRecallReceipt(scope, body.query, limit, body, authenticatedId, requestId);
+              } catch (error) {
+                if (options.readiness && databaseOperationAvailability(error) === "invalidate") {
+                  options.readiness.invalidate();
+                }
+                throw unavailable();
+              }
             } else {
               items = await store.search(scope, body.query, limit, body);
             }
@@ -281,7 +345,9 @@ export function createMemoryApp(options: MemoryAppOptions) {
             if (!current) throw missing();
             if (current.revision !== body.if_revision.toLowerCase()) throw new HttpError(409, "revision_conflict");
             const vector = await embeddingFor(provider, current.text);
-            const indexed = await store.indexMemory(scope, id, body.if_revision, provider.identity, vector);
+            const indexed = await store.indexMemory(
+              scope, requireAuthority(principalId), id, body.if_revision, provider.identity, vector,
+            );
             if (!indexed) throw missing();
             if (indexed === "conflict") throw new HttpError(409, "revision_conflict");
             response.status(200).json(indexed);
@@ -321,7 +387,9 @@ export function createMemoryApp(options: MemoryAppOptions) {
           case "decideConsolidation": {
             const body = parse(schemas.ConsolidationDecisionInput, await readJson(request, response));
             await requireReady();
-            const result = await store.decideConsolidation({ workspace: authority, user: body.user_id }, body);
+            const result = await store.decideConsolidation(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), body,
+            );
             if (!result) throw missing();
             if (typeof result === "string") throw new HttpError(409, result);
             response.status(200).json(result);
@@ -330,8 +398,32 @@ export function createMemoryApp(options: MemoryAppOptions) {
           case "applyRetention": {
             const body = parse(schemas.RetentionApplyInput, await readJson(request, response));
             await requireReady();
-            const result = await store.applyRetention({ workspace: authority, user: body.user_id }, body);
+            const result = await store.applyRetention(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), body,
+            );
             if (!result) throw missing();
+            if (typeof result === "string") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
+          case "pruneHistory": {
+            const key = idempotencyKey(request);
+            const { user_id } = parse(schemas.HistoryPruneInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.pruneHistory(
+              { workspace: authority, user: user_id }, requireAuthority(principalId), key,
+            );
+            if (result === "history_hold") throw new HttpError(409, result);
+            response.status(200).json(result);
+            return;
+          }
+          case "setHistoryHold": {
+            const key = idempotencyKey(request);
+            const { user_id, held } = parse(schemas.HistoryHoldInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.setHistoryHold(
+              { workspace: authority, user: user_id }, requireAuthority(principalId), key, held,
+            );
             if (typeof result === "string") throw new HttpError(409, result);
             response.status(200).json(result);
             return;
@@ -360,7 +452,9 @@ export function createMemoryApp(options: MemoryAppOptions) {
           case "applyEvidenceWithdrawal": {
             const body = parse(schemas.EvidenceWithdrawalApplyInput, await readJson(request, response));
             await requireReady();
-            const result = await store.applyEvidenceWithdrawal({ workspace: authority, user: body.user_id }, body);
+            const result = await store.applyEvidenceWithdrawal(
+              { workspace: authority, user: body.user_id }, requireAuthority(principalId), body,
+            );
             if (typeof result === "string") throw new HttpError(409, result);
             response.status(200).json(result);
             return;
@@ -403,20 +497,45 @@ export function createMemoryApp(options: MemoryAppOptions) {
             response.status(200).json(result);
             return;
           }
-          case "getMemory":
-          case "patchMemory":
+          case "getMemory": {
+            const { user_id: user, as_of: at } = parse(schemas.GetMemoryQuery, query);
+            const { id } = parse(schemas.IdPath, request.params);
+            if (at !== undefined && !options.pointInTimeReads) throw badRequest();
+            await requireReady();
+            const scope = { workspace: authority, user };
+            const result = at === undefined ? await store.get(scope, id) : await store.getAsOf(scope, id, at);
+            if (!result) throw missing();
+            response.status(200).json(result);
+            return;
+          }
+          case "eraseMemory": {
+            const { id } = parse(schemas.IdPath, request.params);
+            const key = idempotencyKey(request);
+            const { user_id, if_revision } = parse(schemas.MemoryEraseInput, await readJson(request, response));
+            await requireReady();
+            const result = await store.erase({ workspace: authority, user: user_id }, requireAuthority(principalId),
+              id, if_revision, key);
+            if (typeof result === "string") throw new HttpError(409, result);
+            if (!result) throw missing();
+            response.status(204).end();
+            return;
+          }
           case "deleteMemory": {
             const { user_id: user } = parse(schemas.UserQuery, query);
             const { id } = parse(schemas.IdPath, request.params);
-            const scope = { workspace: authority, user };
-            const patch = operation.id === "patchMemory" ? parse(schemas.Patch, await readJson(request, response)) : undefined;
             await requireReady();
-            if (operation.id === "deleteMemory") {
-              if (!await store.delete(scope, id)) throw missing();
-              response.status(204).end();
-              return;
-            }
-            const result = patch ? await store.patch(scope, id, patch) : await store.get(scope, id);
+            const result = await store.delete({ workspace: authority, user }, requireAuthority(principalId), id);
+            if (typeof result === "string") throw new HttpError(409, result);
+            if (!result) throw missing();
+            response.status(204).end();
+            return;
+          }
+          case "patchMemory": {
+            const { user_id: user } = parse(schemas.UserQuery, query);
+            const { id } = parse(schemas.IdPath, request.params);
+            const patch = parse(schemas.Patch, await readJson(request, response));
+            await requireReady();
+            const result = await store.patch({ workspace: authority, user }, requireAuthority(principalId), id, patch);
             if (result === "conflict") throw new HttpError(409, "revision_conflict");
             if (result === "evidence_revoked") throw new HttpError(409, result);
             if (!result) throw missing();
@@ -424,7 +543,17 @@ export function createMemoryApp(options: MemoryAppOptions) {
           }
         }
       }
-      void respond().catch(next);
+      void respond().catch((error: unknown) => {
+        if (admitted && options.readiness) {
+          const availability = databaseOperationAvailability(error);
+          if (availability === "invalidate") options.readiness.invalidate();
+          if (availability) {
+            next(unavailable());
+            return;
+          }
+        }
+        next(error);
+      });
     });
   }
   app.use((_request: Request, _response: Response, next: NextFunction) => next(missing()));

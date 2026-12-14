@@ -1,7 +1,7 @@
 """Run bounded guarded-write, wire and focus mutations in an isolated source copy."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -17,8 +17,10 @@ import time
 from xml.etree import ElementTree
 
 
-TYPESCRIPT = Path("packages/server/src/app.ts")
-EMITTED = Path("packages/server/dist/app.js")
+TS_AVAILABILITY = Path("packages/server/src/readiness.ts")
+TS_AVAILABILITY_EMITTED = Path("packages/server/dist/readiness.js")
+TS_APP = Path("packages/server/src/app.ts")
+TS_APP_EMITTED = Path("packages/server/dist/app.js")
 PYTHON = Path("packages/python/src/lucidllm_memory/wire.py")
 TS_CURSOR = Path("packages/contracts/src/schema.ts")
 FOCUS = Path("demo/frontend/src/focus.ts")
@@ -26,7 +28,8 @@ TRANSACTION = Path("packages/server/src/database.ts")
 PYTHON_EXECUTABLE = Path("packages/python/.venv/bin/python").absolute()
 CASE = "test_response_correlation_and_read_retryability"
 PY_CASES = {
-    "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable",
+    "get-503-unavailable", "search-503-unavailable", "evidence-503-unavailable", "preview-withdrawal-503",
+    "apply-withdrawal-503", "apply-withdrawal-stale",
     "filtered-coverage-503-unavailable", "add-503-unavailable", "update-503-unavailable",
     "read-500-unavailable", "read-503-other-code", "mismatched-error-id", "invalid-error-id", "invalid-success-id",
 }
@@ -79,8 +82,11 @@ class Variant:
     status_pair: tuple = ()
 
 
+TS_REVERT_LOCK_TIMEOUT = Variant(
+    "revert-lock-timeout", '    if (error.code === "55P03") return "unavailable";\n', "", ("55P03",), (500, 503),
+)
 TS_MUTANTS = (
-    Variant("revert-lock-timeout", 'error.code === "55P03" || ', "", ("55P03",), (500, 503)),
+    TS_REVERT_LOCK_TIMEOUT,
     Variant("broaden-lock-class", 'error.code === "55P03"', 'error.code.startsWith("55P")', ("55P02",), (503, 500)),
 )
 READINESS_MUTANTS = (
@@ -103,6 +109,7 @@ TRANSACTION_MUTANTS = (
 )
 PY_READ_PATHS = ('self.path in (\n'
                  '            _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",\n'
+                 '            _WITHDRAWAL_PATH + "/preview",\n'
                  '        )')
 PY_MUTANTS = (
     Variant("trust-uncorrelated-header", "request_id if _UUID.fullmatch(request_id) else None", "request_id",
@@ -114,7 +121,8 @@ PY_MUTANTS = (
             ("evidence-503-unavailable",)),
     Variant("omit-filtered-coverage-retry", PY_READ_PATHS, PY_READ_PATHS.replace('_ROOT + "/semantic-index/coverage",', ""),
             ("filtered-coverage-503-unavailable",)),
-    Variant("retry-writes", "retryable=read and status", "retryable=status", ("add-503-unavailable", "update-503-unavailable")),
+    Variant("retry-writes", "retryable=read and status", "retryable=status",
+            ("add-503-unavailable", "update-503-unavailable", "apply-withdrawal-503")),
     Variant("ignore-retry-status", 'read and status == 503 and code == "unavailable"',
             'read and code == "unavailable"', ("read-500-unavailable",)),
     Variant("ignore-retry-error-code", 'read and status == 503 and code == "unavailable"',
@@ -437,7 +445,9 @@ def run_service(socket, arguments):
     removed_after_test = False
     try:
         result = execute(
-            ["node", *arguments, "tests/integration/service.test.mjs"], 300,
+            ["node", *arguments,
+             "--test-name-pattern=^compiled service and migration commands use a real isolated PostgreSQL 16 database$",
+             "tests/integration/service.test.mjs"], 300,
             extra={"LUCID_TEST_DOCKER_SOCKET": socket, "LUCID_MUTATION_DATABASE_OWNER": owner},
         )
     finally:
@@ -539,7 +549,45 @@ def preserve_emitted(emitted):
             raise FixtureCleanupError("The pristine TypeScript output could not be restored.") from failure
 
 
-def measure_live_typescript(artifacts, socket, scope, source, emitted, variants, witness, branch_proof=None):
+@contextmanager
+def mutate_lock_timeout_fallback(variant):
+    if variant != TS_REVERT_LOCK_TIMEOUT:
+        yield None
+        return
+    # A timeout unclassified by the standalone gate reaches the compatibility fallback.
+    original_bytes = TS_APP.read_bytes()
+    original = original_bytes.decode("utf-8")
+    anchor = 'error.code === "55P03" || '
+    if original.count(anchor) != 1:
+        raise MutationError("The exact fallback mutation anchor is absent or ambiguous.")
+    with preserve_emitted(TS_APP_EMITTED) as pristine_bytes:
+        try:
+            TS_APP.write_text(original.replace(anchor, ""), encoding="utf-8")
+            yield TS_APP_EMITTED, pristine_bytes
+        finally:
+            try:
+                TS_APP.write_bytes(original_bytes)
+            except OSError as failure:
+                raise FixtureCleanupError("The pristine TypeScript fallback source could not be restored.") from failure
+
+
+def guarded_write_branch_hits(source, branches):
+    original = source.read_text(encoding="utf-8")
+    anchor = original[:original.index(TS_REVERT_LOCK_TIMEOUT.original)].count("\n") + 1
+    matching = [(block, branch, count) for (line, block, branch), count in branches.items() if line == anchor]
+    if len(matching) != 1:
+        raise MutationError("The pristine service report does not identify the selected lock-timeout branch.")
+    block, branch, taken = matching[0]
+    # Node maps the untaken branch range to the closing brace on the next source
+    # line. Select its adjacent native block, since other ranges can start there.
+    fallthrough = branches.get((anchor + 1, block + 1, branch), 0)
+    if not taken or not fallthrough:
+        raise MutationError("The pristine service report does not exercise both selected branch ranges.")
+    return [taken, fallthrough]
+
+
+def measure_live_typescript(artifacts, socket, scope, source, emitted, variants, witness, *,
+                            branch_proof=None, companion_mutation=None):
     project = source.parents[1]
     compile_typescript(project)
     report = artifacts / f"{scope}.lcov"
@@ -554,18 +602,18 @@ def measure_live_typescript(artifacts, socket, scope, source, emitted, variants,
     _, lines, branches = parser(report, source_mapped=True)[source.as_posix()]
     pristine = {"elapsed_ms": baseline.elapsed_ms, "tests": 1}
     if branch_proof is not None:
-        original = source.read_text(encoding="utf-8")
-        anchor = original[:original.index(branch_proof.original)].count("\n") + 1
-        branch_hits = [count for (line, _, _), count in branches.items() if line == anchor]
-        if len(branch_hits) != 2 or not all(branch_hits):
-            raise MutationError("The pristine service report does not exercise both selected branch ranges.")
-        pristine["branch_hits"] = branch_hits
+        pristine["branch_hits"] = branch_proof(source, branches)
 
     def run(variant):
-        with preserve_emitted(emitted) as pristine_bytes:
+        companion_context = companion_mutation(variant) if companion_mutation else nullcontext()
+        with preserve_emitted(emitted) as pristine_bytes, companion_context as companion:
             compile_typescript(project)
             if hashlib.sha256(emitted.read_bytes()).digest() == pristine_bytes:
                 raise MutationError("The mutant did not change the compiled service.")
+            if companion:
+                companion_emitted, companion_digest = companion
+                if hashlib.sha256(companion_emitted.read_bytes()).digest() == companion_digest:
+                    raise MutationError("The mutant did not change the compiled service fallback.")
             attempt = run_service(socket, ["--test", "--test-reporter=tap"])
             return attempt, witness(attempt, variant)
 
@@ -574,7 +622,9 @@ def measure_live_typescript(artifacts, socket, scope, source, emitted, variants,
 
 def measure_guarded_write(artifacts, socket):
     return measure_live_typescript(artifacts, socket, "typescript-guarded-write",
-                                   TYPESCRIPT, EMITTED, TS_MUTANTS, node_outcome, TS_MUTANTS[1])
+                                   TS_AVAILABILITY, TS_AVAILABILITY_EMITTED, TS_MUTANTS, node_outcome,
+                                   branch_proof=guarded_write_branch_hits,
+                                   companion_mutation=mutate_lock_timeout_fallback)
 
 
 def measure_focused_typescript(artifacts, scope, source, test_file, variants, names, witness):
