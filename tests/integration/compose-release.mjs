@@ -373,16 +373,22 @@ function erasureEvidence(project, userId) {
   `, true));
 }
 
+const retainedErasureRef = "Fixture.ErasureRetained";
+const sharedErasureRef = "Fixture.ErasureShared";
+
 async function prepareErasure(client, userId) {
-  const { id } = await client.add({ userId, text: "archived erasure original fixture" },
-    { idempotencyKey: `${userId}-create` });
-  const sibling = await client.add({ userId, text: "archived erasure surviving fixture" },
-    { idempotencyKey: `${userId}-sibling` });
+  const { id } = await client.add({
+    userId, text: "archived erasure original fixture", evidenceRefs: [retainedErasureRef],
+  }, { idempotencyKey: `${userId}-create` });
+  const sibling = await client.add({
+    userId, text: "archived erasure surviving fixture", evidenceRefs: [sharedErasureRef],
+  }, { idempotencyKey: `${userId}-sibling` });
   const siblingBefore = await client.get({ userId, id: sibling.id });
   const target = { userId, id };
   const initial = await client.get(target);
   const reviewed = await client.update({ ...target, patch: {
     ifRevision: initial.revision, text: "archived erasure reviewed fixture", retainHistory: true,
+    evidenceRefs: [sharedErasureRef],
   } });
   const history = await client.history(target);
   assert.deepEqual(history.items.map(({ revision }) => revision), [initial.revision]);
@@ -390,7 +396,9 @@ async function prepareErasure(client, userId) {
   const before = erasureEvidence(baseName, userId);
   assert.deepEqual(before.receipts, []);
   assert.deepEqual(before.events.map(({ operation }) => operation), ["memory.created", "memory.created", "memory.patched"]);
-  return { target, siblingBefore, originalRevision: initial.revision, reviewed, history, erasure, before };
+  const fixture = { target, siblingBefore, originalRevision: initial.revision, reviewed, history, erasure, before };
+  await verifyErasureReads(client, fixture, false);
+  return fixture;
 }
 
 function verifyErasureTransition(before, evidence, operation, effects) {
@@ -442,6 +450,19 @@ async function verifyErasureReads(client, { target, siblingBefore, reviewed, his
   const expected = erased ? [sibling.id] : memoryIds([target, sibling]);
   assert.deepEqual(memoryIds((await client.list({ userId })).items), expected);
   assert.deepEqual(memoryIds((await client.search({ userId, query: "erasure" })).items), expected);
+
+  const retained = await client.lookupEvidence({ userId, evidenceRef: retainedErasureRef });
+  assert.deepEqual(retained, {
+    items: erased ? [] : [{ id: target.id, currentRevision: reviewed.revision, live: false, retained: true }],
+    nextCursor: null,
+  });
+  const shared = await client.lookupEvidence({ userId, evidenceRef: sharedErasureRef });
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  const live = erased ? [siblingBefore] : [siblingBefore, reviewed];
+  assert.equal(shared.nextCursor, null);
+  assert.deepEqual(shared.items.toSorted(byId), live.sort(byId).map(({ id, revision }) => ({
+    id, currentRevision: revision, live: true, retained: false,
+  })));
 }
 
 async function verifyRestoredErasures(clientFor, restoreUrl, archived, pending) {
@@ -489,6 +510,7 @@ async function verifyRestoredErasures(clientFor, restoreUrl, archived, pending) 
   report("the archived erasure receipt replayed concurrently and after service restart with its original audit chain and surviving sibling");
   await restartedClient.eraseMemory(pending.erasure);
   await verifyState(restartedClient, pending, reconciled);
+  report("both restored erasures removed retained-only evidence and preserved the shared reference on each scoped sibling after restart");
   return restartedUrl;
 }
 
@@ -1022,6 +1044,7 @@ async function verifyRelease() {
   const archived = await prepareErasure(sourceClient, "fixture-archived-erasure");
   await sourceClient.eraseMemory(archived.erasure);
   archived.evidence = committedErasureEvidence(baseName, archived);
+  await verifyErasureReads(sourceClient, archived, true);
   const pending = await prepareErasure(sourceClient, "fixture-post-backup-erasure");
   pending.hold = { userId: pending.target.userId, held: true, idempotencyKey: random() };
   pending.before = await applyErasureHold(baseName, sourceClient, pending.before, pending.hold);
