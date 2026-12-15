@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Documented how to replay and verify confirmed single-record erasures on an isolated logical restore before reopening traffic. [Reviewed erasure recovery](docs/operations.md#reconcile-reviewed-erasures-after-a-logical-restore)
+
 ## 1.2.0
 
 The service and SDKs use version 1.2.0 with HTTP v1 and PostgreSQL 16. Before upgrading from schema 11, stop writes, retain the previous service image, and take a verified backup. Apply the explicit migrations to schema 26 and refresh runtime grants before reopening traffic. [Upgrade and rollback](docs/operations.md#upgrade-and-rollback)
