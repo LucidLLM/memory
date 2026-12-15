@@ -8,6 +8,9 @@ import { createMemoryClient } from "@lucidllm/memory";
 import { verifyRecallReceipts } from "../../examples/plain/dist/recall-receipts.js";
 import { createServiceFixture, error, request, sandboxDocker, status } from "./service-fixture.mjs";
 
+const otherWorkspace = "other-conformance-workspace";
+const otherUser = "different-conformance-subject";
+
 function signingKey() {
   return generateKeyPairSync("ed25519", {
     publicKeyEncoding: { format: "pem", type: "spki" },
@@ -106,8 +109,8 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
   assert.deepEqual(continued.read("observation.json"), observation(start, suffix.length));
   assert.deepEqual(continued.read("candidate.json"), checkpoint);
   assert.deepEqual(continued.read("range.json"), suffix);
-  for (const rejected of [resume({ ...start, workspace_id: "other-conformance-workspace" }),
-    resume({ ...start, user_id: "different-conformance-subject" })]) {
+  for (const rejected of [resume({ ...start, workspace_id: otherWorkspace }),
+    resume({ ...start, user_id: otherUser })]) {
     assert.deepEqual(rejected.files, ["observation.json"]);
     assert.equal(rejected.read("observation.json").status, "start_mismatch");
   }
@@ -124,7 +127,7 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
     assert.deepEqual(candidate, checkpointFor(event));
     assert.deepEqual(events, [event]);
 
-    const next = await anchor(`batch-${event.sequence}`, events, trusted, candidate);
+    const next = await anchor(`batch-${event.sequence}`, events, { fromArgs: trusted, candidate });
     const rangeArgs = [...trusted, "--public-key", next.publicKey, next.signed, next.eventFile];
     const proof = JSON.parse(offline("verify-withdrawal-audit", rangeArgs));
     archivedRanges.push(rangeArgs);
@@ -143,6 +146,22 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
   assert.deepEqual(caughtUp.files, ["observation.json"]);
   assert.deepEqual(caughtUp.read("observation.json"), observation(previous, 0, "unchanged"));
   return archivedRanges;
+}
+
+function verifyScopedExports(exports, publicKey) {
+  for (const current of exports) {
+    const { workspace, userId, boundary, file } = current;
+    const args = (signed) => ["--public-key", publicKey, signed, file];
+    const proof = JSON.parse(offline("verify-withdrawal-audit", args(boundary.signed)));
+    assert.equal(proof.workspace_id, workspace);
+    assert.equal(proof.user_id, userId);
+    assert.equal(proof.anchored_through, "2");
+    assert.equal(proof.supplied_through, "2");
+    assert.equal(proof.pending_count, 0);
+    for (const other of exports) {
+      if (other !== current) offline("verify-withdrawal-audit", args(other.boundary.signed), 1);
+    }
+  }
 }
 
 async function proveConsumer(database, base, workspace, writer, administrator) {
@@ -240,7 +259,9 @@ export async function proveAuditConformance(t) {
   const administrator = credential("admin", "conformance-admin");
   const writer = credential("write", "conformance-writer");
   const auditor = credential("auditor", "conformance-auditor", workspace, userId);
-  const otherAuditor = credential("auditor", "conformance-other-auditor", "other-conformance-workspace", userId);
+  const otherWriter = credential("write", "conformance-other-writer", otherWorkspace);
+  const otherAuditor = credential("auditor", "conformance-other-auditor", otherWorkspace, userId);
+  const subjectAuditor = credential("auditor", "conformance-subject-auditor", workspace, otherUser);
   const keysFile = await json("credentials.json", credentials);
   const { MEMORY_API_KEY: _key, MEMORY_WORKSPACE_ID: _workspace, ...serviceEnv } = adminEnv;
   await fixture.runCommand("migrate", 0, '"status":"ready"');
@@ -256,8 +277,9 @@ export async function proveAuditConformance(t) {
   const kept = await add(`${canary} auditconformance`, [evidenceRef, stableRef]);
 
   // Capture and sign each independent boundary before retrieving the HTTP export.
-  async function anchor(label, events, fromArgs = [], candidate = checkpointFor(events.at(-1))) {
-    const key = signingKey();
+  async function anchor(label, events, {
+    fromArgs = [], candidate = checkpointFor(events.at(-1)), key = signingKey(),
+  } = {}) {
     const checkpoint = await json(`${label}.json`, candidate);
     const eventFile = await json(`${label}-capture.json`, events);
     const privateKey = await save(`${label}.pkcs8.pem`, key.privateKey);
@@ -266,8 +288,35 @@ export async function proveAuditConformance(t) {
       offline("sign-withdrawal-checkpoint", [...fromArgs, checkpoint, eventFile, privateKey]));
     return { signed, publicKey, eventFile };
   }
-  const prefix = await captureRange(database, workspace, userId);
-  const start = await anchor("start", prefix);
+
+  // Match sequence numbers and the deployment signing key across three independently populated scopes.
+  const remote = createMemoryClient({ baseUrl: service, apiKey: otherWriter });
+  for (const text of ["Synthetic first control", "Synthetic second control"]) {
+    await client.add({ userId: otherUser, text });
+    await remote.add({ userId, text });
+  }
+  const sharedKey = signingKey();
+  const scopes = [
+    { label: "start", workspace, userId, auditor },
+    { label: "other-user", workspace, userId: otherUser, auditor: subjectAuditor },
+    { label: "other-workspace", workspace: otherWorkspace, userId, auditor: otherAuditor },
+  ];
+  const captures = await Promise.all(scopes.map(async (scope) => {
+    const events = await captureRange(database, scope.workspace, scope.userId);
+    assert.deepEqual(events.map(({ sequence }) => sequence), ["1", "2"]);
+    const boundary = await anchor(scope.label, events, { key: sharedKey });
+    return { ...scope, events, boundary };
+  }));
+  const range = (key, user = userId, after = "2", through = "4") => request(service, "/v1/audit/events?" +
+    new URLSearchParams({ user_id: user, start_sequence: after, end_sequence: through }), { key });
+  const scopedExports = await Promise.all(captures.map(async ({ label, workspace, userId, auditor, events, boundary }) => {
+    const response = await range(auditor, userId, "0", "2");
+    assert.deepEqual(status(response, 200, "AuditEventRange"), events);
+    const file = await save(`${label}-export.json`, response.raw);
+    return { workspace, userId, boundary, file };
+  }));
+  error(await range(auditor, otherUser, "0", "2"), 403, "forbidden");
+  const [{ events: prefix, boundary: start }] = captures;
   const fromArgs = ["--from", start.signed, "--from-public-key", start.publicKey];
 
   const target = { userId, evidenceRef };
@@ -293,9 +342,7 @@ export async function proveAuditConformance(t) {
   assert.deepEqual(captured.map(({ sequence, operation, principal_id }) => [sequence, operation, principal_id]),
     [["3", "evidence.withdrawn", "conformance-admin"], ["4", "memory.created", "conformance-admin"]]);
   const [withdrawalRange, followingRange] = await proveGuideCaptures(container, prefix, captured, anchor, fromArgs);
-  const end = await anchor("end", captured, fromArgs);
-  const range = (key, user = userId, after = "2") => request(service, "/v1/audit/events?" +
-    new URLSearchParams({ user_id: user, start_sequence: after, end_sequence: "4" }), { key });
+  const end = await anchor("end", captured, { fromArgs });
   const full = await range(auditor, userId, "0");
   assert.deepEqual(status(full, 200, "AuditEventRange"), [...prefix, ...captured]);
   const exported = await range(auditor);
@@ -305,7 +352,7 @@ export async function proveAuditConformance(t) {
   }
   assert.deepEqual(status(exported, 200, "AuditEventRange"), captured);
   error(await range(administrator), 403, "forbidden");
-  error(await range(auditor, "different-conformance-subject"), 403, "forbidden");
+  error(await range(auditor, otherUser), 403, "forbidden");
   error(await range(otherAuditor), 404, "not_found");
   error(await request(service, `/v1/memories/${kept.id}?${new URLSearchParams({ user_id: userId })}`,
     { key: auditor }), 403, "forbidden");
@@ -313,6 +360,7 @@ export async function proveAuditConformance(t) {
   await proveConsumer(database, service, workspace, writer, administrator);
   await fixture.close();
 
+  verifyScopedExports(scopedExports, start.publicKey);
   const proof = JSON.parse(offline("verify-withdrawal-audit", [...withdrawalRange, receiptFile]));
   assert.deepEqual(proof.receipt, { sequence: "3", principal_id: "conformance-admin" });
   offline("verify-withdrawal-audit", [...followingRange, receiptFile], 1);
