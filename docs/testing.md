@@ -518,6 +518,18 @@ The service must return the exact ordered labels at a limit of three in every ro
 
 Latency is a local observation from one warm-up round and five measured rounds over the full stable case sequence, with one request in flight at a time. A monotonic timer measures loopback HTTP through response decoding, including the service and PostgreSQL. The report gives nearest-rank p50 and p95, measured sample count, Node and PostgreSQL versions and coarse hardware context. No time threshold determines acceptance. Interpret the result for this synthetic corpus and runtime configuration. There are no model calls or provider costs in the exercise. The stricter gate requires the report and the actual fixture assertions before packaging. The JavaScript harness and SQL fixtures stay outside product coverage totals.
 
+### Bounded English lexical evaluation
+
+After the [workspace build](development.md#install-and-build), configure the [local Docker socket](#service-and-postgresql-tests) and run this separate PostgreSQL 16 experiment from the repository root.
+
+```sh
+node --test --test-name-pattern='bounded English lexical evaluation' tests/integration/service.test.mjs
+```
+
+The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) compares default HTTP search with [test-only English ranking](../tests/integration/bounded-lexical.mjs) on 30 synthetic records. Both require all remaining terms. Across eight natural-language and inflection cases, macro Recall@5 and MRR@5 are both 0.125 for the default and 0.625 for English. Both return zero off-target records. The other 15 cases check exact and empty results, user and workspace isolation, edits, deletion, source and time filters, and a paraphrase both miss. The E08 fixture and its scores remain separate.
+
+The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
+
 ## E09 inclusive creation-time cutoff acceptance
 
 Search uses the persisted creation timestamp and combines the optional inclusive cutoff with scope, exact source and live text before ranking and limiting. A PostgreSQL fixture sets adjacent creation times around the cutoff. It verifies the exact boundary, a higher ranked older record edited after the cutoff, separate user and workspace positives, and excluded predecessors and tombstones.
