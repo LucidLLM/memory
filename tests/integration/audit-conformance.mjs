@@ -22,7 +22,11 @@ function offline(script, args, expected = 0) {
   assert.ifError(result.error);
   assert.equal(result.status, expected, `${script} exit status`);
   if (expected === 0) assert.equal(result.stderr, "");
-  else {
+  else if (script === "verify-withdrawal-audit") {
+    assert.ok(result.stdout === "", "Rejected receipt must produce no output");
+    assert.ok(result.stderr === "Withdrawal audit verification failed. Check the trusted checkpoint, event range and optional receipt.\n",
+      "Rejected receipt must produce only the fixed verification error");
+  } else {
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /^Audit bundle check failed\.[^\n]*\n$/);
   }
@@ -91,6 +95,7 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
     assert.equal(rejected.read("observation.json").status, "start_mismatch");
   }
 
+  const archivedRanges = [];
   let previous = start;
   let trusted = fromArgs;
   for (const [index, event] of suffix.entries()) {
@@ -103,9 +108,9 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
     assert.deepEqual(events, [event]);
 
     const next = await anchor(`batch-${event.sequence}`, events, trusted, candidate);
-    const proof = JSON.parse(offline("verify-withdrawal-audit", [
-      ...trusted, "--public-key", next.publicKey, next.signed, next.eventFile,
-    ]));
+    const rangeArgs = [...trusted, "--public-key", next.publicKey, next.signed, next.eventFile];
+    const proof = JSON.parse(offline("verify-withdrawal-audit", rangeArgs));
+    archivedRanges.push(rangeArgs);
     assert.equal(proof.workspace_id, workspace);
     assert.equal(proof.user_id, subject);
     assert.equal(proof.from_exclusive, previous.sequence);
@@ -120,6 +125,7 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
   const caughtUp = resume(previous, 1);
   assert.deepEqual(caughtUp.files, ["observation.json"]);
   assert.deepEqual(caughtUp.read("observation.json"), observation(previous, 0, "unchanged"));
+  return archivedRanges;
 }
 
 async function proveConsumer(database, base, workspace, writer, administrator) {
@@ -212,8 +218,13 @@ export async function proveAuditConformance(t) {
   const approval = { ...target, reviewToken: preview.reviewToken, actor: "operator:conformance",
     items: preview.items.map(({ id, revision }) => ({ id, revision })) };
   const expected = { deletedIds: [removed.id], keptIds: [kept.id] };
-  assert.deepEqual(await Promise.all([client.applyEvidenceWithdrawal(approval), client.applyEvidenceWithdrawal(approval)]),
-    [expected, expected]);
+  const reviewedPairs = approval.items.map(({ id, revision }) => [id, revision]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const approvalDigest = createHash("sha256").update(JSON.stringify([approval.reviewToken, reviewedPairs])).digest("hex");
+  const receipts = await Promise.all([client.applyEvidenceWithdrawal(approval), client.applyEvidenceWithdrawal(approval)]);
+  assert.deepEqual(receipts, [expected, expected]);
+  const receiptFile = await json("receipt.json", {
+    approval_digest: approvalDigest, deleted_ids: receipts[0].deletedIds, kept_ids: receipts[0].keptIds,
+  });
   await assert.rejects(client.get({ userId, id: removed.id }), { status: 404, code: "not_found" });
   const recall = await client.search({ userId, query: "auditconformance", mode: "lexical" });
   assert.deepEqual(recall.items.map(({ id, evidenceRefs }) => ({ id, evidenceRefs })), [{ id: kept.id, evidenceRefs: [stableRef] }]);
@@ -224,7 +235,7 @@ export async function proveAuditConformance(t) {
   const captured = await captureRange(database, workspace, userId, "2");
   assert.deepEqual(captured.map(({ sequence, operation, principal_id }) => [sequence, operation, principal_id]),
     [["3", "evidence.withdrawn", "conformance-admin"], ["4", "memory.created", "conformance-admin"]]);
-  await proveGuideCaptures(container, prefix, captured, anchor, fromArgs);
+  const [withdrawalRange, followingRange] = await proveGuideCaptures(container, prefix, captured, anchor, fromArgs);
   const end = await anchor("end", captured, fromArgs);
   const range = (key, user = userId) => request(service, "/v1/audit/events?" +
     new URLSearchParams({ user_id: user, start_sequence: "2", end_sequence: "4" }), { key });
@@ -242,6 +253,10 @@ export async function proveAuditConformance(t) {
 
   await proveConsumer(database, service, workspace, writer, administrator);
   await fixture.close();
+
+  const proof = JSON.parse(offline("verify-withdrawal-audit", [...withdrawalRange, receiptFile]));
+  assert.deepEqual(proof.receipt, { sequence: "3", principal_id: "conformance-admin" });
+  offline("verify-withdrawal-audit", [...followingRange, receiptFile], 1);
 
   const exportFile = await save("export.json", exported.raw);
   const bundleArgs = [...fromArgs, "--public-key", end.publicKey, end.signed];
