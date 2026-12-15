@@ -4,27 +4,31 @@ import { readFile } from "node:fs/promises";
 import { add, byId, createServiceFixture, historyOf, search, status } from "./service-fixture.mjs";
 
 // One snapshot covers both the capacity decision and ranking. Never rank a truncated scope.
-export function boundedEnglishSql({ skipEmpty = false } = {}) {
+export function boundedEnglishSql({ skipEmpty = false, filteredRevisions = false } = {}) {
   const guard = skipEmpty ? " AND numnode(plainto_tsquery('english', $5)) > 0" : "";
+  const metadata = filteredRevisions ? `
+      AND ($7::text IS NULL OR (
+        jsonb_typeof(metadata -> $7::text) = 'string' AND (metadata ->> $7::text) COLLATE "C" = $8::text
+      ))` : "";
   return `
   WITH probe AS MATERIALIZED (
-    SELECT id, created_at, text FROM lucid_memory.memories
+    SELECT id, created_at, text${filteredRevisions ? ", coalesce(edit_revision, id) AS revision" : ""} FROM lucid_memory.memories
     WHERE workspace_id = $1 AND user_id = $2 AND deleted_at IS NULL
       AND ($3::text IS NULL OR source_ref COLLATE "C" = $3)
-      AND ($4::timestamptz IS NULL OR created_at >= $4)
+      AND ($4::timestamptz IS NULL OR created_at >= $4)${metadata}
     LIMIT 65
   ), documents AS MATERIALIZED (
-    SELECT id, created_at, to_tsvector('english', text) AS vector FROM probe
+    SELECT id, created_at, ${filteredRevisions ? "revision, " : ""}to_tsvector('english', text) AS vector FROM probe
     WHERE (SELECT count(*) FROM probe) <= 64${guard}
   )
   SELECT (SELECT count(*)::int FROM probe) AS inspected,
          (SELECT count(*)::int FROM documents) AS vectorized,
          ARRAY(
-           SELECT id FROM documents
+           SELECT ${filteredRevisions ? "revision" : "id"} FROM documents
            WHERE vector @@ plainto_tsquery('english', $5)
            ORDER BY ts_rank_cd(vector, plainto_tsquery('english', $5)) DESC, created_at DESC, id DESC
            LIMIT $6
-         ) AS ids`;
+         ) AS ${filteredRevisions ? "revisions" : "ids"}`;
 }
 
 const englishSql = boundedEnglishSql();

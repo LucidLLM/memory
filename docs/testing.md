@@ -530,6 +530,18 @@ The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) 
 
 The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
 
+### Filtered English ranking and default recall receipts
+
+Run this [separate comparison](../tests/integration/filtered-lexical.mjs) with the same build and Docker setup.
+
+```sh
+node --test --test-name-pattern='filtered English ranking' tests/integration/service.test.mjs
+```
+
+The test seeds 64 eligible records with 32,768 ASCII bytes and over 3,000 distinct tokens each. It compares the first five current revisions from test-only English SQL with an independently expected order, the default HTTP response and its stored lexical receipt. The query term matches both configurations. A retained edit, an inclusive creation boundary, case-sensitive source, literal metadata key and string value, a boolean lookalike and neighboring scopes exercise filtering before the 65-row probe limit. A separate control counts live rows without source or metadata filters to detect a deleted row entering the probe.
+
+Adding a 65th eligible record that does not match the term leaves the default response and receipt order unchanged. The English experiment reports capacity and skips document vectorization even for stop words. Only the default HTTP search writes receipts here. This fixture makes no general claim that the two ranking methods agree.
+
 ### Bounded English concurrency benchmark
 
 Use the same build and local Docker setup on an idle host. Repeat the [benchmark](../tests/integration/bounded-lexical-benchmark.mjs) with a separate output file for each run. Keep the source revision, PostgreSQL image, host and query hashes with the results.

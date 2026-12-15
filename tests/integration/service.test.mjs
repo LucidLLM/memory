@@ -17,6 +17,7 @@ import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
 import { exerciseExamples } from "./example-clis.mjs";
 import { exerciseExportUnavailable, exerciseScopedExport } from "./export-example.mjs";
+import { proveFilteredLexical } from "./filtered-lexical.mjs";
 import { proveBoundedLexical } from "./bounded-lexical.mjs";
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
 import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
@@ -1282,6 +1283,7 @@ test("history pruning rolls back incomplete deletes, audit or receipt writes", {
 test("audit conformance joins reviewed withdrawal, durable recall and independently verified export", { timeout }, proveAuditConformance);
 test("audit conformance verifies lexical recall through interrupted commit, outage and response loss", { timeout }, proveAuditRecallFaults);
 test("bounded English lexical evaluation compares a scoped challenge with default search", { timeout }, proveBoundedLexical);
+test("filtered English ranking matches ordered default recall receipts on equivalent terms", { timeout }, proveFilteredLexical);
 test("opt-in lexical recall receipts record exactly the scoped response before success", { timeout }, proveLexicalRecallReceipts);
 
 test("scoped history hold protects destructive writes and survives restart", { timeout }, proveHistoryHold);
