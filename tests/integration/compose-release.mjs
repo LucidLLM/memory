@@ -362,6 +362,9 @@ function erasureEvidence(project, userId) {
   const scope = `workspace_id = 'fixture-workspace' AND user_id = '${userId}'`;
   return JSON.parse(sql(project, `
     SELECT jsonb_build_object(
+      'held', (SELECT held FROM lucid_memory.history_holds WHERE ${scope}),
+      'holdReceipts', coalesce((SELECT jsonb_object_agg(key_hash, held)
+        FROM lucid_memory.history_hold_receipts WHERE ${scope}), '{}'::jsonb),
       'receipts', coalesce((SELECT jsonb_agg(to_jsonb(receipt) ORDER BY key_hash)
         FROM lucid_memory.memory_erase_receipts AS receipt WHERE ${scope}), '[]'::jsonb),
       'events', coalesce((SELECT jsonb_agg(to_jsonb(event) ORDER BY sequence)
@@ -390,17 +393,35 @@ async function prepareErasure(client, userId) {
   return { target, siblingBefore, originalRevision: initial.revision, reviewed, history, erasure, before };
 }
 
-function committedErasureEvidence(project, { target: { userId, id }, reviewed, erasure, before }) {
-  const evidence = erasureEvidence(project, userId);
-  assert.deepEqual(evidence.receipts, [{ workspace_id: "fixture-workspace", user_id: userId, memory_id: id,
-    revision: reviewed.revision, key_hash: createHash("sha256").update(erasure.idempotencyKey).digest("hex") }]);
+function verifyErasureTransition(before, evidence, operation, effects) {
   assert.deepEqual(evidence.events.slice(0, -1), before.events);
   const event = evidence.events.at(-1);
-  assert.equal(event.operation, "memory.erased");
+  assert.equal(event.operation, operation);
   assert.equal(event.sequence, before.events.at(-1).sequence + 1);
   assert.equal(event.previous_hash, before.events.at(-1).event_hash);
-  assert.deepEqual(event.effects, [[id, reviewed.revision]]);
+  assert.deepEqual(event.effects, effects);
   assert.equal(event.principal_id, "legacy");
+}
+
+async function applyErasureHold(project, client, before, instruction) {
+  const { userId, held, idempotencyKey } = instruction;
+  assert.deepEqual(await client.setHistoryHold(instruction), { held });
+  const evidence = erasureEvidence(project, userId);
+  assert.equal(evidence.held, held);
+  const hash = createHash("sha256").update(idempotencyKey).digest("hex");
+  assert.deepEqual(evidence.holdReceipts, { ...before.holdReceipts, [hash]: held });
+  assert.deepEqual(evidence.receipts, []);
+  verifyErasureTransition(before, evidence, held ? "history.hold_set" : "history.hold_released", []);
+  return evidence;
+}
+
+function committedErasureEvidence(project, { target: { userId, id }, reviewed, erasure, before }) {
+  const evidence = erasureEvidence(project, userId);
+  assert.equal(evidence.held, before.held);
+  assert.deepEqual(evidence.holdReceipts, before.holdReceipts);
+  assert.deepEqual(evidence.receipts, [{ workspace_id: "fixture-workspace", user_id: userId, memory_id: id,
+    revision: reviewed.revision, key_hash: createHash("sha256").update(erasure.idempotencyKey).digest("hex") }]);
+  verifyErasureTransition(before, evidence, "memory.erased", [[id, reviewed.revision]]);
   return evidence;
 }
 
@@ -439,17 +460,24 @@ async function verifyRestoredErasures(clientFor, restoreUrl, archived, pending) 
   await Promise.all([client.eraseMemory(erasure), client.eraseMemory(erasure)]);
   await verifyState(client, archived, evidence);
 
-  const verifyUnreconciled = async () => {
+  const verifyUnreconciled = async (expected) => {
     await verifyErasureReads(client, pending, false);
-    assert.deepEqual(erasureEvidence(restored, pending.target.userId), pending.before);
+    assert.deepEqual(erasureEvidence(restored, pending.target.userId), expected);
   };
   await request(restoreUrl, "/ready", 200);
-  await verifyUnreconciled();
+  await verifyUnreconciled(pending.before);
+  await assert.rejects(client.eraseMemory(pending.erasure), { status: 409, code: "history_hold" });
+  await verifyUnreconciled(pending.before);
+  const released = await applyErasureHold(restored, client, pending.before, pending.release);
+  // The archived receipt still describes the original hold instruction after release.
+  assert.deepEqual(await client.setHistoryHold(pending.hold), { held: true });
+  await verifyUnreconciled(released);
+  report("the restored hold blocked erasure until the confirmed release replayed and the earlier receipt left it released");
   await assert.rejects(client.eraseMemory({ ...pending.erasure, ifRevision: pending.originalRevision }),
     { status: 409, code: "revision_conflict" });
-  await verifyUnreconciled();
+  await verifyUnreconciled(released);
   await Promise.all([client.eraseMemory(pending.erasure), client.eraseMemory(pending.erasure)]);
-  const reconciled = committedErasureEvidence(restored, pending);
+  const reconciled = committedErasureEvidence(restored, { ...pending, before: released });
   await verifyState(client, pending, reconciled);
 
   compose(restored, ["restart", "service"], { show: true });
@@ -995,6 +1023,8 @@ async function verifyRelease() {
   await sourceClient.eraseMemory(archived.erasure);
   archived.evidence = committedErasureEvidence(baseName, archived);
   const pending = await prepareErasure(sourceClient, "fixture-post-backup-erasure");
+  pending.hold = { userId: pending.target.userId, held: true, idempotencyKey: random() };
+  pending.before = await applyErasureHold(baseName, sourceClient, pending.before, pending.hold);
   const backup = join(scratch, "memory.dump");
   const dump = compose(baseName, dumpArgs, { binary: true, show: true });
   assert.equal(dump.subarray(0, 5).toString(), "PGDMP");
@@ -1002,8 +1032,10 @@ async function verifyRelease() {
   const digest = createHash("sha256").update(dump).digest("hex");
   await request(url, deletionPath, 204, { method: "DELETE" });
   await request(url, deletionPath, 404);
+  pending.release = { userId: pending.target.userId, held: false, idempotencyKey: random() };
+  const released = await applyErasureHold(baseName, sourceClient, pending.before, pending.release);
   await sourceClient.eraseMemory(pending.erasure);
-  const sourceEvidence = committedErasureEvidence(baseName, pending);
+  const sourceEvidence = committedErasureEvidence(baseName, { ...pending, before: released });
   await verifyErasureReads(sourceClient, pending, true);
   const confirmedRetention = await confirmRetentionAfterBackup(retention);
   await sourceClient.delete(profile.winner.target);
