@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemoryClient } from "@lucidllm/memory";
 import { verifyRecallReceipts } from "../../examples/plain/dist/recall-receipts.js";
-import { createServiceFixture, error, request, status } from "./service-fixture.mjs";
+import { createServiceFixture, error, request, sandboxDocker, status } from "./service-fixture.mjs";
 
 function signingKey() {
   return generateKeyPairSync("ed25519", {
@@ -39,6 +39,50 @@ async function captureRange(database, workspace, userId, after = "0") {
     ORDER BY withdrawal_audit_events.sequence
   `, [workspace, userId, after]);
   return rows;
+}
+
+async function proveGuideCaptures(container, prefix, suffix) {
+  const guide = await readFile("docs/operations.md", "utf8");
+  const genesis = [...guide.matchAll(/```sql\n(\\o (?:candidate-checkpoint|events)\.json\n[\s\S]*?)```/g)];
+  assert.equal(genesis.length, 2, "Expected both genesis capture queries");
+  const bounded = guide.split("#### Continue from a trusted checkpoint\n")[1]?.match(/<<'SQL'\n([\s\S]*?)\nSQL\n/);
+  assert.ok(bounded, "Expected the bounded capture query");
+
+  // Pass only psql input to the disposable database container. Each attempt gets fresh output files.
+  function capture(sql, workspace, subject, ...options) {
+    const directory = sandboxDocker("exec", "--user", "postgres", container, "mktemp", "-d");
+    const files = sandboxDocker("exec", "--user", "postgres", "--workdir", directory, container, "sh", "-ec", `
+      sql=$1
+      shift
+      printf '%s\\n' "$sql" | psql -XqAt -U "$POSTGRES_USER" -d "$POSTGRES_DB" --set=ON_ERROR_STOP=1 "$@"
+      ls -1
+    `, "capture", sql, `--set=workspace=${workspace}`, `--set=subject=${subject}`, ...options);
+    const read = (file) => JSON.parse(sandboxDocker("exec", container, "cat", `${directory}/${file}`));
+    return { files: files.split("\n"), read };
+  }
+
+  const { workspace_id: workspace, user_id: subject, sequence, event_hash } = prefix.at(-1);
+  assert.equal(sequence, "2");
+  const head = suffix.at(-1);
+  const checkpoint = { workspace_id: workspace, user_id: subject, sequence: head.sequence, event_hash: head.event_hash };
+  const queries = genesis.map((match) => match[1]).join("\n");
+  const full = capture(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n${queries}\nCOMMIT;`, workspace, subject);
+  assert.deepEqual(full.read("candidate-checkpoint.json"), checkpoint);
+  assert.deepEqual(full.read("events.json"), [...prefix, ...suffix]);
+
+  const resume = (scope, user) => capture(bounded[1], scope, user,
+    `--set=start_sequence=${sequence}`, `--set=start_hash=${event_hash}`, "--set=batch_limit=1000");
+  const continued = resume(workspace, subject);
+  assert.deepEqual(continued.read("observation.json"), {
+    status: "ready", workspace_id: workspace, user_id: subject, from_exclusive: sequence,
+    observed_through: head.sequence, observed_event_hash: head.event_hash, pending_at_capture: String(suffix.length),
+  });
+  assert.deepEqual(continued.read("candidate.json"), checkpoint);
+  assert.deepEqual(continued.read("range.json"), suffix);
+  for (const rejected of [resume("other-conformance-workspace", subject), resume(workspace, "different-conformance-subject")]) {
+    assert.deepEqual(rejected.files, ["observation.json"]);
+    assert.equal(rejected.read("observation.json").status, "start_mismatch");
+  }
 }
 
 async function proveConsumer(database, base, workspace, writer, administrator) {
@@ -83,7 +127,7 @@ export async function proveAuditConformance(t) {
   };
   const json = (name, data) => save(name, JSON.stringify(data));
   const userId = "audit-conformance-subject";
-  const { database, service, workspace, adminEnv } = await fixture.initialize();
+  const { container, database, service, workspace, adminEnv } = await fixture.initialize();
   const credentials = [];
   function credential(role, principal, scope = workspace, subject) {
     const token = randomBytes(32).toString("hex");
@@ -123,7 +167,8 @@ export async function proveAuditConformance(t) {
       offline("sign-withdrawal-checkpoint", [...fromArgs, checkpoint, eventFile, privateKey]));
     return { signed, publicKey };
   }
-  const start = await anchor("start", await captureRange(database, workspace, userId));
+  const prefix = await captureRange(database, workspace, userId);
+  const start = await anchor("start", prefix);
   const fromArgs = ["--from", start.signed, "--from-public-key", start.publicKey];
 
   const target = { userId, evidenceRef };
@@ -143,6 +188,7 @@ export async function proveAuditConformance(t) {
   const captured = await captureRange(database, workspace, userId, "2");
   assert.deepEqual(captured.map(({ sequence, operation, principal_id }) => [sequence, operation, principal_id]),
     [["3", "evidence.withdrawn", "conformance-admin"], ["4", "memory.created", "conformance-admin"]]);
+  await proveGuideCaptures(container, prefix, captured);
   const end = await anchor("end", captured, fromArgs);
   const range = (key, user = userId) => request(service, "/v1/audit/events?" +
     new URLSearchParams({ user_id: user, start_sequence: "2", end_sequence: "4" }), { key });
