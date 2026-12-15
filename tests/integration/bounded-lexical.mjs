@@ -108,10 +108,8 @@ export async function proveBoundedLexical(t) {
     return { status: capacity ? "capacity" : "ok", vectorized: row.vectorized, labels: identify(row.ids) };
   }
 
-  async function admittedEnglish(entry, sql) {
-    const result = await english(entry, sql);
-    assert.equal(result.status, "ok", entry.label);
-    return result.labels;
+  function shouldFallback(result) {
+    return result.status === "ok" && result.labels.length === 0;
   }
   // Partial matches change some control results, never the fixture's relevance judgments.
   const anyOrders = new Map([
@@ -120,33 +118,52 @@ export async function proveBoundedLexical(t) {
     ["empty-off-topic-overlap", ["empty-precision", "coffee-machine"]],
     ["no-overlap-paraphrase", ["pedal-repair", "work-hours"]],
   ]);
-  const modes = { simple, english: admittedEnglish, any: (entry) => admittedEnglish(entry, anySql) };
-  const anyRanks = [2, 4, 3, 1, 3, 2, 2, 1];
-  const scores = {};
-  for (const [name, evaluate] of Object.entries(modes)) {
-    const ranked = [];
-    for (const entry of cases) {
-      const found = await evaluate(entry);
-      if (entry.cohort === "natural" || entry.cohort === "inflection") {
-        ranked.push({ gold: entry.gold, labels: found });
-      } else {
-        const allTerms = entry.cohort === "paraphrase" ? [] : entry.expected_order ?? entry.gold;
-        const expected = name === "any" ? anyOrders.get(entry.label) ?? allTerms : allTerms;
-        assert.deepEqual(found, expected, `${name} ${entry.label}`);
-      }
+  const ranked = { simple: [], english: [], any: [], fallback: [] };
+  const switches = { ranked: 0, controls: 0 };
+  for (const entry of cases) {
+    const all = await english(entry);
+    const any = await english(entry, anySql);
+    assert.equal(all.status, "ok", entry.label);
+    assert.equal(any.status, "ok", entry.label);
+    // Reuse the two measured lists. Never fill a short all-term list with partial matches.
+    const fallback = shouldFallback(all);
+    const results = {
+      simple: await simple(entry), english: all.labels, any: any.labels,
+      fallback: fallback ? any.labels : all.labels,
+    };
+    if (entry.cohort === "natural" || entry.cohort === "inflection") {
+      if (fallback) switches.ranked++;
+      for (const [name, labels] of Object.entries(results)) ranked[name].push({ gold: entry.gold, labels });
+    } else {
+      if (fallback) switches.controls++;
+      const strict = entry.cohort === "paraphrase" ? [] : entry.expected_order ?? entry.gold;
+      const partial = anyOrders.get(entry.label) ?? strict;
+      assert.deepEqual(results, {
+        simple: strict, english: strict, any: partial, fallback: strict.length ? strict : partial,
+      }, entry.label);
     }
-    assert.equal(ranked.length, 8);
-    if (name === "any") {
-      assert.deepEqual(ranked.map(({ gold, labels }) => labels.indexOf(gold[0]) + 1), anyRanks);
-    }
-    scores[name] = metrics(ranked);
   }
-  assert.deepEqual(scores.simple, { recallAt5: 0.125, mrrAt5: 0.125, offTarget: 0 });
-  assert.deepEqual(scores.english, { recallAt5: 0.625, mrrAt5: 0.625, offTarget: 0 });
-  assert.equal(scores.any.recallAt5, 1);
-  assert.equal(scores.any.mrrAt5, anyRanks.reduce((sum, rank) => sum + 1 / rank, 0) / anyRanks.length);
-  assert.equal(scores.any.offTarget, 19);
-  assert.deepEqual(await modes.any({ query: "glacierledger bearings" }), ["pedal-repair"]);
+  assert.deepEqual(switches, { ranked: 3, controls: 7 });
+  const scores = {};
+  const expectedRanks = {
+    simple: [0, 0, 0, 0, 1, 0, 0, 0],
+    english: [0, 0, 0, 1, 1, 1, 1, 1],
+    any: [2, 4, 3, 1, 3, 2, 2, 1],
+    fallback: [2, 4, 3, 1, 1, 1, 1, 1],
+  };
+  for (const [name, rows] of Object.entries(ranked)) {
+    const ranks = expectedRanks[name];
+    assert.deepEqual(rows.map(({ gold, labels }) => labels.indexOf(gold[0]) + 1), ranks, name);
+    scores[name] = metrics(rows);
+    assert.deepEqual(scores[name], {
+      recallAt5: ranks.filter(Boolean).length / ranks.length,
+      mrrAt5: ranks.reduce((sum, rank) => rank ? sum + 1 / rank : sum, 0) / ranks.length,
+      offTarget: { simple: 0, english: 0, any: 19, fallback: 10 }[name],
+    }, name);
+  }
+  const scoped = await english({ query: "glacierledger bearings" }, anySql);
+  assert.equal(scoped.status, "ok");
+  assert.deepEqual(scoped.labels, ["pedal-repair"]);
 
   const live = records.filter((record) => !record.scope && !record.deleted).length;
   const pad = async (index) => status(await add(base, apiKey, scopes.owner.user,
@@ -156,15 +173,20 @@ export async function proveBoundedLexical(t) {
   const stopWords = { query: "the and of" };
   for (const sql of [englishSql, anySql]) {
     assert.deepEqual(await english(match, sql), { status: "ok", vectorized: 64, labels: ["pedal-repair"] });
-    assert.deepEqual(await english(stopWords, sql), { status: "ok", vectorized: 64, labels: [] });
+    const empty = await english(stopWords, sql);
+    assert.deepEqual(empty, { status: "ok", vectorized: 64, labels: [] });
+    assert.equal(shouldFallback(empty), true);
   }
   await pad(64);
   assert.deepEqual(await simple(match), ["pedal-repair"]);
   const filtered = cases.find(({ label }) => label === "inclusive-creation-cutoff");
   for (const sql of [englishSql, anySql]) {
-    assert.deepEqual(await english(match, sql), { status: "capacity", vectorized: 0, labels: [] });
-    assert.deepEqual(await english(stopWords, sql), { status: "capacity", vectorized: 0, labels: [] });
+    for (const entry of [match, stopWords]) {
+      const full = await english(entry, sql);
+      assert.deepEqual(full, { status: "capacity", vectorized: 0, labels: [] });
+      assert.equal(shouldFallback(full), false);
+    }
     assert.deepEqual(await english(filtered, sql), { status: "ok", vectorized: 1, labels: filtered.gold });
   }
-  console.log(`Bounded lexical evaluation: ${JSON.stringify({ digest, k, rankedCases: 8, controls: cases.length - 8, scores })}`);
+  console.log(`Bounded lexical evaluation: ${JSON.stringify({ digest, k, rankedCases: 8, controls: cases.length - 8, switches, scores })}`);
 }

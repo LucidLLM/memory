@@ -533,8 +533,13 @@ The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) 
 | Default HTTP, all terms | 0.125 | 0.125 | 0 |
 | English, all terms | 0.625 | 0.625 | 0 |
 | English, any term | 1.000 | 0.552 | 19 |
+| English, any term only after an all-term miss | 1.000 | 0.760 | 10 |
 
-Any-term search found every target but ranked six below first place. The 15 separate controls cover exact and empty results, user and workspace isolation, edits, deletion, source and time filters, and a paraphrase all three miss. Any-term matching added four unrelated results across two exact queries, two on an expected-empty query and two on the paraphrase. The E08 fixture and its scores remain separate. These results give no evidence for hybrid weighting, which would require a combined lexical and semantic evaluation.
+The fallback simulation uses the any-term list only when an admitted all-term search returns no results. It never fills a short list or treats a capacity refusal as a miss. It reuses the two measured lists on a fixed corpus and does not measure latency or consistency under concurrent writes.
+
+Any-term search found every target but ranked six below first place. Fallback preserved five first-place hits and recovered the other three targets at ranks 2, 4 and 3. It returned nine fewer unrelated results than always using any-term search.
+
+Of the 15 separate controls, seven triggered fallback. Five stayed empty. An expected-empty query returned two unrelated records, and a paraphrase returned two unrelated records while still missing its target. Fallback avoided the four extra results that any-term search added across two exact queries. User and workspace isolation, edits, deletion, source and time filters retained the expected results. The E08 fixture and its scores remain separate. Hybrid weighting would require a combined lexical and semantic evaluation.
 
 The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
 
