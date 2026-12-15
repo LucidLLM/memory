@@ -4,7 +4,14 @@ import { readFile } from "node:fs/promises";
 import { add, byId, createServiceFixture, historyOf, search, status } from "./service-fixture.mjs";
 
 // One snapshot covers both the capacity decision and ranking. Never rank a truncated scope.
-export function boundedEnglishSql({ skipEmpty = false, filteredRevisions = false } = {}) {
+export function boundedEnglishSql({ skipEmpty = false, filteredRevisions = false, anyTerm = false } = {}) {
+  // Serialize each normalized lexeme as a quoted operand. Never parse the raw input as tsquery syntax.
+  const terms = anyTerm ? `
+           CROSS JOIN (
+             SELECT coalesce(string_agg(array_to_tsvector(ARRAY[term])::text, ' | '), '')::tsquery AS disjunction
+             FROM unnest(tsvector_to_array(to_tsvector('english', $5))) AS terms(term)
+           ) AS match_query` : "";
+  const match = anyTerm ? "disjunction" : "plainto_tsquery('english', $5)";
   const guard = skipEmpty ? " AND numnode(plainto_tsquery('english', $5)) > 0" : "";
   const metadata = filteredRevisions ? `
       AND ($7::text IS NULL OR (
@@ -24,14 +31,15 @@ export function boundedEnglishSql({ skipEmpty = false, filteredRevisions = false
   SELECT (SELECT count(*)::int FROM probe) AS inspected,
          (SELECT count(*)::int FROM documents) AS vectorized,
          ARRAY(
-           SELECT ${filteredRevisions ? "revision" : "id"} FROM documents
-           WHERE vector @@ plainto_tsquery('english', $5)
-           ORDER BY ts_rank_cd(vector, plainto_tsquery('english', $5)) DESC, created_at DESC, id DESC
+           SELECT ${filteredRevisions ? "revision" : "id"} FROM documents${terms}
+           WHERE vector @@ ${match}
+           ORDER BY ts_rank_cd(vector, ${match}) DESC, created_at DESC, id DESC
            LIMIT $6
          ) AS ${filteredRevisions ? "revisions" : "ids"}`;
 }
 
 const englishSql = boundedEnglishSql();
+const anySql = boundedEnglishSql({ anyTerm: true });
 
 function metrics(results) {
   let recall = 0;
@@ -92,48 +100,71 @@ export async function proveBoundedLexical(t) {
     const result = await search(base, key, user, query, k, source_ref, undefined, created_from);
     return identify(status(result, 200, "SearchResult").items.map(({ id }) => id));
   }
-  async function english({ scope = "owner", query, source_ref, created_from }) {
+  async function english({ scope = "owner", query, source_ref, created_from }, sql = englishSql) {
     const { workspace, user } = scopes[scope];
-    const { rows: [row] } = await database.query(englishSql, [workspace, user, source_ref, created_from, query, k]);
+    const { rows: [row] } = await database.query(sql, [workspace, user, source_ref, created_from, query, k]);
     const capacity = row.inspected > 64;
     assert.equal(row.vectorized, capacity ? 0 : row.inspected);
     return { status: capacity ? "capacity" : "ok", vectorized: row.vectorized, labels: identify(row.ids) };
   }
 
-  async function admittedEnglish(entry) {
-    const result = await english(entry);
+  async function admittedEnglish(entry, sql) {
+    const result = await english(entry, sql);
     assert.equal(result.status, "ok", entry.label);
     return result.labels;
   }
+  // Partial matches change some control results, never the fixture's relevance judgments.
+  const anyOrders = new Map([
+    ["exact-coffee-machine", ["coffee-machine", "empty-precision", "coffee-expenses", "travel-coffee"]],
+    ["exact-non-english", ["french-preference", "cafe-location"]],
+    ["empty-off-topic-overlap", ["empty-precision", "coffee-machine"]],
+    ["no-overlap-paraphrase", ["pedal-repair", "work-hours"]],
+  ]);
+  const modes = { simple, english: admittedEnglish, any: (entry) => admittedEnglish(entry, anySql) };
+  const anyRanks = [2, 4, 3, 1, 3, 2, 2, 1];
   const scores = {};
-  for (const [name, evaluate] of Object.entries({ simple, english: admittedEnglish })) {
+  for (const [name, evaluate] of Object.entries(modes)) {
     const ranked = [];
     for (const entry of cases) {
       const found = await evaluate(entry);
       if (entry.cohort === "natural" || entry.cohort === "inflection") {
         ranked.push({ gold: entry.gold, labels: found });
       } else {
-        const expected = entry.cohort === "paraphrase" ? [] : entry.expected_order ?? entry.gold;
+        const allTerms = entry.cohort === "paraphrase" ? [] : entry.expected_order ?? entry.gold;
+        const expected = name === "any" ? anyOrders.get(entry.label) ?? allTerms : allTerms;
         assert.deepEqual(found, expected, `${name} ${entry.label}`);
       }
     }
     assert.equal(ranked.length, 8);
+    if (name === "any") {
+      assert.deepEqual(ranked.map(({ gold, labels }) => labels.indexOf(gold[0]) + 1), anyRanks);
+    }
     scores[name] = metrics(ranked);
   }
   assert.deepEqual(scores.simple, { recallAt5: 0.125, mrrAt5: 0.125, offTarget: 0 });
   assert.deepEqual(scores.english, { recallAt5: 0.625, mrrAt5: 0.625, offTarget: 0 });
+  assert.equal(scores.any.recallAt5, 1);
+  assert.equal(scores.any.mrrAt5, anyRanks.reduce((sum, rank) => sum + 1 / rank, 0) / anyRanks.length);
+  assert.equal(scores.any.offTarget, 19);
+  assert.deepEqual(await modes.any({ query: "glacierledger bearings" }), ["pedal-repair"]);
 
   const live = records.filter((record) => !record.scope && !record.deleted).length;
   const pad = async (index) => status(await add(base, apiKey, scopes.owner.user,
     `challenge-padding-${index}`, "Synthetic padding"), 201, "Receipt");
   for (let i = live; i < 64; i++) await pad(i);
   const match = { query: "pedal bearings" };
-  assert.deepEqual(await english(match), { status: "ok", vectorized: 64, labels: ["pedal-repair"] });
-  assert.deepEqual(await english({ query: "the and of" }), { status: "ok", vectorized: 64, labels: [] });
+  const stopWords = { query: "the and of" };
+  for (const sql of [englishSql, anySql]) {
+    assert.deepEqual(await english(match, sql), { status: "ok", vectorized: 64, labels: ["pedal-repair"] });
+    assert.deepEqual(await english(stopWords, sql), { status: "ok", vectorized: 64, labels: [] });
+  }
   await pad(64);
   assert.deepEqual(await simple(match), ["pedal-repair"]);
-  assert.deepEqual(await english(match), { status: "capacity", vectorized: 0, labels: [] });
   const filtered = cases.find(({ label }) => label === "inclusive-creation-cutoff");
-  assert.deepEqual(await english(filtered), { status: "ok", vectorized: 1, labels: filtered.gold });
+  for (const sql of [englishSql, anySql]) {
+    assert.deepEqual(await english(match, sql), { status: "capacity", vectorized: 0, labels: [] });
+    assert.deepEqual(await english(stopWords, sql), { status: "capacity", vectorized: 0, labels: [] });
+    assert.deepEqual(await english(filtered, sql), { status: "ok", vectorized: 1, labels: filtered.gold });
+  }
   console.log(`Bounded lexical evaluation: ${JSON.stringify({ digest, k, rankedCases: 8, controls: cases.length - 8, scores })}`);
 }

@@ -526,7 +526,15 @@ After the [workspace build](development.md#install-and-build), configure the [lo
 node --test --test-name-pattern='bounded English lexical evaluation' tests/integration/service.test.mjs
 ```
 
-The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) compares default HTTP search with [test-only English ranking](../tests/integration/bounded-lexical.mjs) on 30 synthetic records. Both require all remaining terms. Across eight natural-language and inflection cases, macro Recall@5 and MRR@5 are both 0.125 for the default and 0.625 for English. Both return zero off-target records. The other 15 cases check exact and empty results, user and workspace isolation, edits, deletion, source and time filters, and a paraphrase both miss. The E08 fixture and its scores remain separate.
+The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) compares default HTTP search with two [test-only English queries](../tests/integration/bounded-lexical.mjs) on 30 synthetic records. English search requires either all or any of the remaining terms after stemming and stop-word removal. Both experiments rank matches with `ts_rank_cd`. The eight natural-language and inflection cases each have one relevant record. Recall and reciprocal rank are macro averages. Off-target results count all other records returned in the top five across those eight searches.
+
+| Search | Recall@5 | MRR@5 | Off-target results |
+| --- | ---: | ---: | ---: |
+| Default HTTP, all terms | 0.125 | 0.125 | 0 |
+| English, all terms | 0.625 | 0.625 | 0 |
+| English, any term | 1.000 | 0.552 | 19 |
+
+Any-term search found every target but ranked six below first place. The 15 separate controls cover exact and empty results, user and workspace isolation, edits, deletion, source and time filters, and a paraphrase all three miss. Any-term matching added four unrelated results across two exact queries, two on an expected-empty query and two on the paraphrase. The E08 fixture and its scores remain separate. These results give no evidence for hybrid weighting, which would require a combined lexical and semantic evaluation.
 
 The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
 
