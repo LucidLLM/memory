@@ -294,8 +294,10 @@ export async function proveAuditConformance(t) {
     [["3", "evidence.withdrawn", "conformance-admin"], ["4", "memory.created", "conformance-admin"]]);
   const [withdrawalRange, followingRange] = await proveGuideCaptures(container, prefix, captured, anchor, fromArgs);
   const end = await anchor("end", captured, fromArgs);
-  const range = (key, user = userId) => request(service, "/v1/audit/events?" +
-    new URLSearchParams({ user_id: user, start_sequence: "2", end_sequence: "4" }), { key });
+  const range = (key, user = userId, after = "2") => request(service, "/v1/audit/events?" +
+    new URLSearchParams({ user_id: user, start_sequence: after, end_sequence: "4" }), { key });
+  const full = await range(auditor, userId, "0");
+  assert.deepEqual(status(full, 200, "AuditEventRange"), [...prefix, ...captured]);
   const exported = await range(auditor);
   for (const privateValue of [canary, evidenceRef, stableRef, approval.actor, approval.reviewToken, administrator,
     auditor, "auditconformance", "auditremovable", "Synthetic independent appendix"]) {
@@ -314,6 +316,24 @@ export async function proveAuditConformance(t) {
   const proof = JSON.parse(offline("verify-withdrawal-audit", [...withdrawalRange, receiptFile]));
   assert.deepEqual(proof.receipt, { sequence: "3", principal_id: "conformance-admin" });
   offline("verify-withdrawal-audit", [...followingRange, receiptFile], 1);
+
+  // Keep the HTTP evidence fixed while advancing the independently signed boundary.
+  const fullFile = await save("full-export.json", full.raw);
+  const fullArgs = (boundary) => ["--public-key", boundary.publicKey, boundary.signed, fullFile];
+  const pending = JSON.parse(offline("verify-withdrawal-audit", fullArgs(start)));
+  assert.equal(pending.anchored_through, "2");
+  assert.equal(pending.pending_count, 2);
+  offline("verify-withdrawal-audit", [...fullArgs(start), receiptFile], 1);
+
+  const anchored = JSON.parse(offline("verify-withdrawal-audit", [...fullArgs(end), receiptFile]));
+  assert.equal(anchored.anchored_through, "4");
+  assert.equal(anchored.pending_count, 0);
+  assert.deepEqual(anchored.receipt, { sequence: "3", principal_id: "conformance-admin" });
+  for (const result of [pending, anchored]) {
+    assert.equal(result.workspace_id, workspace);
+    assert.equal(result.user_id, userId);
+    assert.equal(result.supplied_through, "4");
+  }
 
   const exportFile = await save("export.json", exported.raw);
   const bundleArgs = [...fromArgs, "--public-key", end.publicKey, end.signed];
