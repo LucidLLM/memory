@@ -140,13 +140,16 @@ async function proveConsumer(database, base, workspace, writer, administrator) {
   assert.deepEqual(observations.map(({ event }) => event), ["service_response", "model_invocation", "revision_availability"]);
   const [returned, invoked, unavailable] = observations;
   const { request_id: requestId, user_id: userId, revision_ids: returnedRevisions } = returned;
-  const { rows } = await database.query(`
-    SELECT workspace_id, user_id, principal_id, revision_ids
+  const readReceipt = async () => (await database.query(`
+    SELECT request_id, workspace_id, user_id, principal_id, revision_ids, occurred_at
     FROM lucid_memory.lexical_recall_receipts
     WHERE request_id = $1
-  `, [requestId]);
-  assert.deepEqual(rows, [{ workspace_id: workspace, user_id: userId, principal_id: "conformance-writer",
-    revision_ids: returnedRevisions }]);
+  `, [requestId])).rows;
+  const original = await readReceipt();
+  assert.equal(original.length, 1);
+  const { occurred_at: recalledAt, ...identity } = original[0];
+  assert.deepEqual(identity, { request_id: requestId, workspace_id: workspace, user_id: userId,
+    principal_id: "conformance-writer", revision_ids: returnedRevisions });
   assert.equal(returnedRevisions.length, 2);
   assert.equal(invoked.user_id, userId);
   assert.equal(invoked.request_id, requestId);
@@ -156,6 +159,43 @@ async function proveConsumer(database, base, workspace, writer, administrator) {
   assert.equal(unavailable.user_id, userId);
   assert.equal(unavailable.request_id, requestId);
   assert.equal(unavailable.status, "unavailable");
+
+  // The other result was returned by search but never passed to the model.
+  const caller = createMemoryClient({ baseUrl: base, apiKey: writer });
+  const operator = createMemoryClient({ baseUrl: base, apiKey: administrator });
+  const { items } = await caller.list({ userId });
+  assert.equal(items.length, 1);
+  const [{ id, revision }] = items;
+  assert.deepEqual(returnedRevisions.filter((value) => value !== unavailable.revision), [revision]);
+  const target = { userId, id };
+  const historical = { ...target, asOf: recalledAt.toISOString() };
+  const replacement = await caller.update({
+    ...target, patch: { ifRevision: revision, text: "Synthetic replacement reminder" },
+  });
+  assert.notEqual(replacement.revision, revision);
+  assert.equal((await caller.get(historical)).revision, revision);
+
+  // Advance only the disposable predecessor's deadline instead of waiting a day.
+  const scope = [workspace, userId, id, revision];
+  const snapshot = "workspace_id = $1 AND user_id = $2 AND memory_id = $3 AND revision = $4";
+  // The millisecond deadline must be strictly later than the edit's history_until.
+  await database.query("SELECT pg_sleep(0.004)");
+  const expired = await database.query(`
+    UPDATE lucid_memory.memory_revisions
+    SET history_expires_at = date_trunc('milliseconds', statement_timestamp())
+    WHERE ${snapshot} AND history_expires_at = history_until + interval '24 hours'
+  `, scope);
+  assert.equal(expired.rowCount, 1);
+  const verifyUnavailable = async () => {
+    await assert.rejects(caller.get(historical), { status: 404, code: "not_found" });
+    assert.equal((await caller.get(target)).revision, replacement.revision);
+    assert.deepEqual(await readReceipt(), original);
+  };
+  await verifyUnavailable();
+  assert.deepEqual(await operator.pruneHistory({ userId, idempotencyKey: "conformance-prune" }), { prunedCount: 1 });
+  const remaining = await database.query(`SELECT 1 FROM lucid_memory.memory_revisions WHERE ${snapshot}`, scope);
+  assert.equal(remaining.rowCount, 0);
+  await verifyUnavailable();
 }
 
 export async function proveAuditConformance(t) {
@@ -188,7 +228,7 @@ export async function proveAuditConformance(t) {
   const { MEMORY_API_KEY: _key, MEMORY_WORKSPACE_ID: _workspace, ...serviceEnv } = adminEnv;
   await fixture.runCommand("migrate", 0, '"status":"ready"');
   await fixture.start({ ...serviceEnv, MEMORY_API_KEYS_FILE: keysFile,
-    MEMORY_LEXICAL_RECALL_RECEIPTS: "true", MEMORY_POINT_IN_TIME_READS: "true" });
+    MEMORY_LEXICAL_RECALL_RECEIPTS: "true", MEMORY_POINT_IN_TIME_READS: "true", MEMORY_HISTORY_RETENTION_DAYS: "1" });
 
   const client = createMemoryClient({ baseUrl: service, apiKey: administrator });
   const evidenceRef = "Fixture.WithdrawalConformance";
