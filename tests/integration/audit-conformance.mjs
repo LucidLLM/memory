@@ -41,7 +41,11 @@ async function captureRange(database, workspace, userId, after = "0") {
   return rows;
 }
 
-async function proveGuideCaptures(container, prefix, suffix) {
+function checkpointFor({ workspace_id, user_id, sequence, event_hash }) {
+  return { workspace_id, user_id, sequence, event_hash };
+}
+
+async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
   const guide = await readFile("docs/operations.md", "utf8");
   const genesis = [...guide.matchAll(/```sql\n(\\o (?:candidate-checkpoint|events)\.json\n[\s\S]*?)```/g)];
   assert.equal(genesis.length, 2, "Expected both genesis capture queries");
@@ -61,28 +65,61 @@ async function proveGuideCaptures(container, prefix, suffix) {
     return { files: files.split("\n"), read };
   }
 
-  const { workspace_id: workspace, user_id: subject, sequence, event_hash } = prefix.at(-1);
-  assert.equal(sequence, "2");
+  const start = checkpointFor(prefix.at(-1));
+  const { workspace_id: workspace, user_id: subject } = start;
+  assert.equal(start.sequence, "2");
   const head = suffix.at(-1);
-  const checkpoint = { workspace_id: workspace, user_id: subject, sequence: head.sequence, event_hash: head.event_hash };
+  const checkpoint = checkpointFor(head);
   const queries = genesis.map((match) => match[1]).join("\n");
   const full = capture(`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n${queries}\nCOMMIT;`, workspace, subject);
   assert.deepEqual(full.read("candidate-checkpoint.json"), checkpoint);
   assert.deepEqual(full.read("events.json"), [...prefix, ...suffix]);
 
-  const resume = (scope, user) => capture(bounded[1], scope, user,
-    `--set=start_sequence=${sequence}`, `--set=start_hash=${event_hash}`, "--set=batch_limit=1000");
-  const continued = resume(workspace, subject);
-  assert.deepEqual(continued.read("observation.json"), {
-    status: "ready", workspace_id: workspace, user_id: subject, from_exclusive: sequence,
-    observed_through: head.sequence, observed_event_hash: head.event_hash, pending_at_capture: String(suffix.length),
+  const resume = (from, limit = 1000) => capture(bounded[1], from.workspace_id, from.user_id,
+    `--set=start_sequence=${from.sequence}`, `--set=start_hash=${from.event_hash}`, `--set=batch_limit=${limit}`);
+  const observation = (from, pending, status = "ready") => ({
+    status, workspace_id: workspace, user_id: subject, from_exclusive: from.sequence,
+    observed_through: head.sequence, observed_event_hash: head.event_hash, pending_at_capture: String(pending),
   });
+  const continued = resume(start);
+  assert.deepEqual(continued.read("observation.json"), observation(start, suffix.length));
   assert.deepEqual(continued.read("candidate.json"), checkpoint);
   assert.deepEqual(continued.read("range.json"), suffix);
-  for (const rejected of [resume("other-conformance-workspace", subject), resume(workspace, "different-conformance-subject")]) {
+  for (const rejected of [resume({ ...start, workspace_id: "other-conformance-workspace" }),
+    resume({ ...start, user_id: "different-conformance-subject" })]) {
     assert.deepEqual(rejected.files, ["observation.json"]);
     assert.equal(rejected.read("observation.json").status, "start_mismatch");
   }
+
+  let previous = start;
+  let trusted = fromArgs;
+  for (const [index, event] of suffix.entries()) {
+    const batch = resume(previous, 1);
+    const observed = batch.read("observation.json");
+    const candidate = batch.read("candidate.json");
+    const events = batch.read("range.json");
+    assert.deepEqual(observed, observation(previous, suffix.length - index));
+    assert.deepEqual(candidate, checkpointFor(event));
+    assert.deepEqual(events, [event]);
+
+    const next = await anchor(`batch-${event.sequence}`, events, trusted, candidate);
+    const proof = JSON.parse(offline("verify-withdrawal-audit", [
+      ...trusted, "--public-key", next.publicKey, next.signed, next.eventFile,
+    ]));
+    assert.equal(proof.workspace_id, workspace);
+    assert.equal(proof.user_id, subject);
+    assert.equal(proof.from_exclusive, previous.sequence);
+    assert.equal(proof.anchored_through, event.sequence);
+    assert.equal(proof.supplied_through, event.sequence);
+    // The verifier only sees this batch. The database can still have a later event.
+    assert.equal(proof.pending_count, 0);
+    assert.equal(BigInt(observed.observed_through) - BigInt(proof.anchored_through), BigInt(suffix.length - index - 1));
+    previous = candidate;
+    trusted = ["--from", next.signed, "--from-public-key", next.publicKey];
+  }
+  const caughtUp = resume(previous, 1);
+  assert.deepEqual(caughtUp.files, ["observation.json"]);
+  assert.deepEqual(caughtUp.read("observation.json"), observation(previous, 0, "unchanged"));
 }
 
 async function proveConsumer(database, base, workspace, writer, administrator) {
@@ -156,16 +193,15 @@ export async function proveAuditConformance(t) {
   const kept = await add(`${canary} auditconformance`, [evidenceRef, stableRef]);
 
   // Capture and sign each independent boundary before retrieving the HTTP export.
-  async function anchor(label, events, fromArgs = []) {
-    const { workspace_id, user_id, sequence, event_hash } = events.at(-1);
+  async function anchor(label, events, fromArgs = [], candidate = checkpointFor(events.at(-1))) {
     const key = signingKey();
-    const checkpoint = await json(`${label}.json`, { workspace_id, user_id, sequence, event_hash });
+    const checkpoint = await json(`${label}.json`, candidate);
     const eventFile = await json(`${label}-capture.json`, events);
     const privateKey = await save(`${label}.pkcs8.pem`, key.privateKey);
     const publicKey = await save(`${label}.spki.pem`, key.publicKey);
     const signed = await save(`${label}-signed.json`,
       offline("sign-withdrawal-checkpoint", [...fromArgs, checkpoint, eventFile, privateKey]));
-    return { signed, publicKey };
+    return { signed, publicKey, eventFile };
   }
   const prefix = await captureRange(database, workspace, userId);
   const start = await anchor("start", prefix);
@@ -188,7 +224,7 @@ export async function proveAuditConformance(t) {
   const captured = await captureRange(database, workspace, userId, "2");
   assert.deepEqual(captured.map(({ sequence, operation, principal_id }) => [sequence, operation, principal_id]),
     [["3", "evidence.withdrawn", "conformance-admin"], ["4", "memory.created", "conformance-admin"]]);
-  await proveGuideCaptures(container, prefix, captured);
+  await proveGuideCaptures(container, prefix, captured, anchor, fromArgs);
   const end = await anchor("end", captured, fromArgs);
   const range = (key, user = userId) => request(service, "/v1/audit/events?" +
     new URLSearchParams({ user_id: user, start_sequence: "2", end_sequence: "4" }), { key });
