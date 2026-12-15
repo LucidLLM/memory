@@ -8,7 +8,7 @@ The December 14, 2026 release delivered capabilities from all five milestones, M
 
 ### M2 operator pilot sign-off
 
-**Awaiting a recorded operator assessment.** The withdrawal workflow and offline verifier shipped in v1.2.0. To close the pilot, an operator verifies a synthetic withdrawal receipt against an independently held checkpoint and records which principal authorized the withdrawal, which facts were removed or retained, and how the checkpoint confirms the change committed. Keep the receipt, checkpoint and operator record private. [Withdrawal walkthrough](source-withdrawal-walkthrough.md) · [Verification and operator record](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint)
+**Accepted on 15 December 2026.** The v1.2.0 pilot verified who authorized the synthetic source withdrawal, which facts it affected, and how the receipt tied those effects to a committed audit event. The operator confirmed custody of the checkpoint and accepted the pilot. [Withdrawal walkthrough](source-withdrawal-walkthrough.md) · [Verification and operator record](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint)
 
 ## M1–M5 delivery and acceptance criteria
 
