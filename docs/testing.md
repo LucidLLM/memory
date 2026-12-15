@@ -530,6 +530,18 @@ The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) 
 
 The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
 
+### Bounded English concurrency benchmark
+
+Use the same build and local Docker setup on an idle host. Repeat the [benchmark](../tests/integration/bounded-lexical-benchmark.mjs) with a separate output file for each run. Keep the source revision, PostgreSQL image, host and query hashes with the results.
+
+```sh
+node tests/integration/bounded-lexical-benchmark.mjs > /tmp/lucid-bounded-lexical.json
+```
+
+The disposable PostgreSQL 16 fixture seeds three users through HTTP. At 64 records of 32,768 ASCII bytes each, the queries match all records, one record or no records after stop-word removal. At 65 records, both matching and stop-word-only queries must report capacity. A case-sensitive source filter selects one of 512 records. Each attempt checks the probe count, vectorized count and exact ordered IDs at a limit of five. The experimental `skipEmpty` variant skips document vectorization when the English query has no remaining terms. It still checks capacity.
+
+Each workload alternates variant order across three rounds. Four concurrent clients run one warm-up batch and two measured batches per variant per round. Each report separates warm-up and measured results. Nearest-rank p50, p95 and maximum include all attempts from pool submission through result decoding or failure. Throughput counts correct results per wall-clock second. The benchmark exits nonzero for mismatches, database errors or timeouts, including during warm-up. The statement and client query timeouts are 3,000 and 3,500 ms. These loopback SQL measurements exclude HTTP and service overhead. Repetitive text and small sample counts limit generalization. No latency threshold qualifies a public search mode.
+
 ## E09 inclusive creation-time cutoff acceptance
 
 Search uses the persisted creation timestamp and combines the optional inclusive cutoff with scope, exact source and live text before ranking and limiting. A PostgreSQL fixture sets adjacent creation times around the cutoff. It verifies the exact boundary, a higher ranked older record edited after the cutoff, separate user and workspace positives, and excluded predecessors and tombstones.

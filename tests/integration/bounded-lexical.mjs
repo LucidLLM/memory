@@ -4,7 +4,9 @@ import { readFile } from "node:fs/promises";
 import { add, byId, createServiceFixture, historyOf, search, status } from "./service-fixture.mjs";
 
 // One snapshot covers both the capacity decision and ranking. Never rank a truncated scope.
-const englishSql = `
+export function boundedEnglishSql({ skipEmpty = false } = {}) {
+  const guard = skipEmpty ? " AND numnode(plainto_tsquery('english', $5)) > 0" : "";
+  return `
   WITH probe AS MATERIALIZED (
     SELECT id, created_at, text FROM lucid_memory.memories
     WHERE workspace_id = $1 AND user_id = $2 AND deleted_at IS NULL
@@ -13,7 +15,7 @@ const englishSql = `
     LIMIT 65
   ), documents AS MATERIALIZED (
     SELECT id, created_at, to_tsvector('english', text) AS vector FROM probe
-    WHERE (SELECT count(*) FROM probe) <= 64
+    WHERE (SELECT count(*) FROM probe) <= 64${guard}
   )
   SELECT (SELECT count(*)::int FROM probe) AS inspected,
          (SELECT count(*)::int FROM documents) AS vectorized,
@@ -23,6 +25,9 @@ const englishSql = `
            ORDER BY ts_rank_cd(vector, plainto_tsquery('english', $5)) DESC, created_at DESC, id DESC
            LIMIT $6
          ) AS ids`;
+}
+
+const englishSql = boundedEnglishSql();
 
 function metrics(results) {
   let recall = 0;
