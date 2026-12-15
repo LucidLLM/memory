@@ -83,8 +83,25 @@ async function proveGuideCaptures(container, prefix, suffix, anchor, fromArgs) {
     `--set=start_sequence=${from.sequence}`, `--set=start_hash=${from.event_hash}`, `--set=batch_limit=${limit}`);
   const observation = (from, pending, status = "ready") => ({
     status, workspace_id: workspace, user_id: subject, from_exclusive: from.sequence,
-    observed_through: head.sequence, observed_event_hash: head.event_hash, pending_at_capture: String(pending),
+    observed_through: head.sequence, observed_event_hash: head.event_hash,
+    pending_at_capture: pending === null ? null : String(pending),
   });
+  const genesisStart = { ...start, sequence: "0", event_hash: "0".repeat(64) };
+  const fromGenesis = resume(genesisStart);
+  assert.deepEqual(fromGenesis.read("observation.json"), observation(genesisStart, prefix.length + suffix.length));
+  assert.deepEqual(fromGenesis.read("candidate.json"), checkpoint);
+  assert.deepEqual(fromGenesis.read("range.json"), [...prefix, ...suffix]);
+
+  for (const invalid of [
+    { ...start, event_hash: head.event_hash },
+    { ...checkpoint, sequence: String(BigInt(head.sequence) + 1n) },
+    { ...genesisStart, event_hash: start.event_hash },
+  ]) {
+    const rejected = resume(invalid);
+    assert.deepEqual(rejected.files, ["observation.json"]);
+    assert.deepEqual(rejected.read("observation.json"), observation(invalid, null, "start_mismatch"));
+  }
+
   const continued = resume(start);
   assert.deepEqual(continued.read("observation.json"), observation(start, suffix.length));
   assert.deepEqual(continued.read("candidate.json"), checkpoint);
