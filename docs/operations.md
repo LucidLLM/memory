@@ -265,7 +265,9 @@ The [bounded checkpoint workflow](#continue-from-a-trusted-checkpoint) captures 
 
 #### Verify a withdrawal against an independently held checkpoint
 
-Use this procedure with schemas 13 through 20, a PostgreSQL operator authorized for the exact workspace and user, and Node.js 24 on the offline verification host. The trusted host supplies those two expected identifiers. Start `psql` from a private working directory with the intended database and operator connection configured. Substitute the example scope.
+On PostgreSQL 16, the capture queries can read audit ledgers from schemas 13 through 26. The current service requires schema 26 for readiness.
+
+The PostgreSQL operator must be authorized for the exact workspace and user. The trusted host supplies those two expected identifiers. Use Node.js 24 on the offline verification host. Start `psql` from a private working directory with the intended database and operator connection configured. Substitute the example scope.
 
 ```sh
 umask 077
@@ -371,7 +373,7 @@ The version-1 JSON envelope has exactly `version`, `key_id`, `signed_at`, `check
 
 Use `--from` on both offline commands to supply the previous independently accepted checkpoint. For a signed start, also supply `--from-public-key` with the historical SPKI key from independent trust configuration. For an unsigned start, retrieve its original four-field checkpoint from independent custody and use `--from` alone. Verify that the archived checkpoint belongs to the expected deployment and scope. Keep archival and publication serialized for that scope.
 
-Use PostgreSQL 16 with schemas 13 through 20 and the same authorized scope and connection as the [genesis capture](#verify-a-withdrawal-against-an-independently-held-checkpoint). Run the block below on the capture host from a private working directory. Set `workspace` and `subject` to the approved scope. Copy `sequence` and `event_hash` from the independently accepted checkpoint into `start_sequence` and `start_hash`. For a signed start, those fields are inside `checkpoint`. An independently accepted genesis has sequence `0` and a 64-zero hash.
+On PostgreSQL 16, this bounded capture can read audit ledgers from schemas 13 through 26. Use the same authorized scope and connection as the [genesis capture](#verify-a-withdrawal-against-an-independently-held-checkpoint). Run the block below on the capture host from a private working directory. Set `workspace` and `subject` to the approved scope. Copy `sequence` and `event_hash` from the independently accepted checkpoint into `start_sequence` and `start_hash`. For a signed start, those fields are inside `checkpoint`. An independently accepted genesis has sequence `0` and a 64-zero hash.
 
 ```sh
 umask 077
