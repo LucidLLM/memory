@@ -54,23 +54,79 @@ function metrics(results) {
   return { recallAt5: recall / results.length, mrrAt5: reciprocal / results.length, offTarget };
 }
 
+// These orders describe observed matches, separate from the holdout's answer keys.
+async function checkHoldout({ cases }, digest, compare) {
+  // Each row lists the default, English all-term and English any-term results.
+  const orders = {
+    "glove-location": [["kiln-question"], ["kiln-question"], ["kiln-question", "kiln-cabinet", "kiln-heat"]],
+    "door-duty": [["choir-question"], ["choir-question"], ["choir-question", "choir-caretaker", "choir-score"]],
+    "watering-time": [[], ["seed-tray"], ["seed-tray", "seed-lamp"]],
+    "shuttle-material": [[], ["loom-shuttle"], ["loom-shuttle", "loom-pedal"]],
+    "cleaning-tool": [[], [], ["lens-cloth", "stamp-ink", "lens-cover", "choir-score"]],
+    "stamp-storage": [[], [], ["stamp-drawer", "stamp-ink"]],
+    "noon-rings": [["bell-count"], ["bell-count"], ["bell-count"]],
+    "race-colour": [["flag-colour"], ["flag-colour"], ["flag-colour"]],
+    "kiln-voltage": [[], [], ["kiln-heat", "kiln-cabinet", "kiln-question"]],
+    "choir-fee": [[], [], ["choir-score", "choir-caretaker", "choir-question"]],
+    "lamp-brand": [[], [], ["seed-lamp", "seed-tray"]],
+    "telescope-price": [[], [], ["lens-cover", "lens-cloth"]],
+  };
+  const ranked = { simple: [], english: [], any: [], fallback: [] };
+  const negativeHits = { simple: 0, english: 0, any: 0, fallback: 0 };
+  const switches = { ranked: 0, negatives: 0 };
+  const blocked = [];
+  for (const entry of cases) {
+    const { label, gold } = entry;
+    const { fallback, results } = await compare({ ...entry, scope: "holdout" });
+    const [simple, english, any] = orders[label];
+    assert.deepEqual(results, { simple, english, any, fallback: english.length ? english : any }, label);
+    assert.equal(fallback, english.length === 0, label);
+    if (!gold.length) {
+      if (fallback) switches.negatives++;
+      for (const [name, labels] of Object.entries(results)) negativeHits[name] += labels.length;
+      continue;
+    }
+    if (fallback) switches.ranked++;
+    if (!fallback && !results.english.includes(gold[0]) && results.any.includes(gold[0])) blocked.push(label);
+    for (const [name, labels] of Object.entries(results)) ranked[name].push({ gold, labels });
+  }
+  const scores = Object.fromEntries(Object.entries(ranked).map(([name, rows]) => [name, metrics(rows)]));
+  assert.deepEqual(scores, {
+    simple: { recallAt5: 0.25, mrrAt5: 0.25, offTarget: 2 },
+    english: { recallAt5: 0.5, mrrAt5: 0.5, offTarget: 2 },
+    any: { recallAt5: 1, mrrAt5: 0.875, offTarget: 10 },
+    fallback: { recallAt5: 0.75, mrrAt5: 0.75, offTarget: 6 },
+  });
+  assert.deepEqual(negativeHits, { simple: 0, english: 0, any: 10, fallback: 10 });
+  assert.deepEqual(switches, { ranked: 2, negatives: 4 });
+  assert.deepEqual(blocked, ["glove-location", "door-duty"]);
+  console.log(`Bounded lexical holdout: ${JSON.stringify({ digest, scores, negativeHits, switches, blocked })}`);
+}
+
 export async function proveBoundedLexical(t) {
   const bytes = await readFile(new URL("../fixtures/retrieval/lexical-challenge-v1.json", import.meta.url));
   const digest = createHash("sha256").update(bytes).digest("hex");
   assert.equal(digest, "7a6f53b64f7595fa80eea500419961302e544270049a843768829399bd169ec2");
   const { records, cases, k } = JSON.parse(bytes);
+  const holdoutBytes = await readFile(new URL("../fixtures/retrieval/lexical-holdout-v1.json", import.meta.url));
+  const holdoutDigest = createHash("sha256").update(holdoutBytes).digest("hex");
+  assert.equal(holdoutDigest, "d9e44467c3c8f8d578a4495049e3fd06d95b3d6d50f86f079c1018a301032bce");
+  const holdout = JSON.parse(holdoutBytes);
+  assert.equal(holdout.k, k);
   const fixture = createServiceFixture();
   t.after(fixture.close);
   const { database, apiKey, workspace, workspaceBKey } = await fixture.initialize();
   await fixture.runCommand("migrate", 0, '"status":"ready"');
   const base = await fixture.startScoped();
   const scopes = {
+    holdout: { key: apiKey, workspace, user: "holdout-owner" },
     owner: { key: apiKey, workspace, user: "challenge-owner" },
     other_user: { key: apiKey, workspace, user: "challenge-other" },
     other_workspace: { key: workspaceBKey, workspace: "fixture-workspace-b", user: "challenge-owner" },
   };
   const labels = new Map();
-  for (const [index, record] of records.entries()) {
+  const seed = [...records, ...holdout.records.map((record) => ({ ...record, scope: "holdout" }))];
+  for (const [index, record] of seed.entries()) {
     const { key, user, workspace } = scopes[record.scope ?? "owner"];
     const { id } = status(await add(base, key, user, `challenge-${record.label}`, record.text,
       undefined, record.source_ref), 201, "Receipt");
@@ -89,7 +145,7 @@ export async function proveBoundedLexical(t) {
       WHERE workspace_id = $1 AND user_id = $2 AND id = $3`, [workspace, user, id, created]);
     assert.equal(result.rowCount, 1);
   }
-  assert.equal(labels.size, records.length);
+  assert.equal(labels.size, seed.length);
 
   function identify(ids) {
     assert.ok(ids.length <= k && new Set(ids).size === ids.length && ids.every((id) => labels.has(id)));
@@ -111,6 +167,23 @@ export async function proveBoundedLexical(t) {
   function shouldFallback(result) {
     return result.status === "ok" && result.labels.length === 0;
   }
+  async function compare(entry) {
+    const all = await english(entry);
+    const any = await english(entry, anySql);
+    assert.equal(all.status, "ok", entry.label);
+    assert.equal(any.status, "ok", entry.label);
+    if (entry.scope === "holdout") {
+      assert.equal(all.vectorized, holdout.records.length);
+      assert.equal(any.vectorized, holdout.records.length);
+    }
+    // Reuse the two measured lists. Never fill a short all-term list with partial matches.
+    const fallback = shouldFallback(all);
+    const results = {
+      simple: await simple(entry), english: all.labels, any: any.labels,
+      fallback: fallback ? any.labels : all.labels,
+    };
+    return { fallback, results };
+  }
   // Partial matches change some control results, never the fixture's relevance judgments.
   const anyOrders = new Map([
     ["exact-coffee-machine", ["coffee-machine", "empty-precision", "coffee-expenses", "travel-coffee"]],
@@ -121,16 +194,7 @@ export async function proveBoundedLexical(t) {
   const ranked = { simple: [], english: [], any: [], fallback: [] };
   const switches = { ranked: 0, controls: 0 };
   for (const entry of cases) {
-    const all = await english(entry);
-    const any = await english(entry, anySql);
-    assert.equal(all.status, "ok", entry.label);
-    assert.equal(any.status, "ok", entry.label);
-    // Reuse the two measured lists. Never fill a short all-term list with partial matches.
-    const fallback = shouldFallback(all);
-    const results = {
-      simple: await simple(entry), english: all.labels, any: any.labels,
-      fallback: fallback ? any.labels : all.labels,
-    };
+    const { fallback, results } = await compare(entry);
     if (entry.cohort === "natural" || entry.cohort === "inflection") {
       if (fallback) switches.ranked++;
       for (const [name, labels] of Object.entries(results)) ranked[name].push({ gold: entry.gold, labels });
@@ -161,6 +225,7 @@ export async function proveBoundedLexical(t) {
       offTarget: { simple: 0, english: 0, any: 19, fallback: 10 }[name],
     }, name);
   }
+  await checkHoldout(holdout, holdoutDigest, compare);
   const scoped = await english({ query: "glacierledger bearings" }, anySql);
   assert.equal(scoped.status, "ok");
   assert.deepEqual(scoped.labels, ["pedal-repair"]);

@@ -1,0 +1,37 @@
+{
+  "format": "lucid-memory-r3-holdout",
+  "version": 1,
+  "k": 5,
+  "records": [
+    {"label": "kiln-question", "text": "Open question, no answer yet. Where are the spare kiln gloves stored?"},
+    {"label": "kiln-cabinet", "text": "The spare kiln gloves are in the red cabinet."},
+    {"label": "kiln-heat", "text": "Cool the kiln before opening the lid."},
+    {"label": "choir-question", "text": "The choir survey asks who unlocks the rehearsal hall. The response is blank."},
+    {"label": "choir-caretaker", "text": "Mira opens the hall for every choir rehearsal."},
+    {"label": "choir-score", "text": "Choir scores use large print."},
+    {"label": "seed-tray", "text": "Water the seedling tray every morning."},
+    {"label": "seed-lamp", "text": "The seedling lamp switches off at dusk."},
+    {"label": "loom-shuttle", "text": "The loom shuttle is made of maple."},
+    {"label": "loom-pedal", "text": "The loom pedal needs oil."},
+    {"label": "lens-cloth", "text": "Clean the telescope lens with a silk cloth."},
+    {"label": "lens-cover", "text": "The telescope cover is waterproof."},
+    {"label": "stamp-drawer", "text": "Keep the rubber stamps in drawer nine."},
+    {"label": "stamp-ink", "text": "The stamp pad uses purple ink."},
+    {"label": "bell-count", "text": "The tower bell rings twice at noon."},
+    {"label": "flag-colour", "text": "The regatta flag is orange."}
+  ],
+  "cases": [
+    {"label": "glove-location", "query": "Where are the spare kiln gloves stored?", "gold": ["kiln-cabinet"]},
+    {"label": "door-duty", "query": "Who unlocks the choir rehearsal hall?", "gold": ["choir-caretaker"]},
+    {"label": "watering-time", "query": "When should I water the seedling trays?", "gold": ["seed-tray"]},
+    {"label": "shuttle-material", "query": "What are loom shuttles made of?", "gold": ["loom-shuttle"]},
+    {"label": "cleaning-tool", "query": "Which fabric should I use to clean the telescope lens?", "gold": ["lens-cloth"]},
+    {"label": "stamp-storage", "query": "Which drawer holds the rubber stamps?", "gold": ["stamp-drawer"]},
+    {"label": "noon-rings", "query": "tower bell rings at noon", "gold": ["bell-count"]},
+    {"label": "race-colour", "query": "regatta flag", "gold": ["flag-colour"]},
+    {"label": "kiln-voltage", "query": "What voltage does the kiln require?", "gold": []},
+    {"label": "choir-fee", "query": "How much is the choir membership fee?", "gold": []},
+    {"label": "lamp-brand", "query": "Which company manufactured the seedling lamp?", "gold": []},
+    {"label": "telescope-price", "query": "What was the purchase price of the telescope?", "gold": []}
+  ]
+}

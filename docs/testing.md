@@ -543,6 +543,19 @@ Of the 15 separate controls, seven triggered fallback. Five stayed empty. An exp
 
 The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
 
+#### Separate test of the fallback rule
+
+The same command evaluates a [second synthetic corpus](../tests/fixtures/retrieval/lexical-holdout-v1.json) under a separate user. The 16 records, questions and relevance labels were fixed before scoring. Each of eight questions has one answer. A record that repeats the question without answering it counts as unrelated. Four further questions have no answer despite sharing terms with the records. Only the last column counts results for those four questions.
+
+| Search | Recall@5 | MRR@5 | Off-target results on answerable questions | Results on unanswerable questions |
+| --- | ---: | ---: | ---: | ---: |
+| Default HTTP, all terms | 0.250 | 0.250 | 2 | 0 |
+| English, all terms | 0.500 | 0.500 | 2 | 0 |
+| English, any term | 1.000 | 0.875 | 10 | 10 |
+| English, any term only after an empty all-term result | 0.750 | 0.750 | 6 | 10 |
+
+Fallback recovered two answers at rank one. It missed two more because all-term search returned an unanswered question about kiln gloves or the rehearsal hall. Any-term search ranked the answer second in both cases. All four unanswerable questions triggered fallback and returned unrelated records. The rank advantage over always using any term on the first corpus did not carry over to this one. These small synthetic sets do not establish which rule works best for application traffic.
+
 ### Filtered English ranking and default recall receipts
 
 Run this [separate comparison](../tests/integration/filtered-lexical.mjs) with the same build and Docker setup.
