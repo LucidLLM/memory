@@ -2,32 +2,19 @@
 
 LucidLLM Memory’s product direction is to become the **Auditable Memory Store** for AI applications. Operators should be able to trace a fact to evidence, review what a correction or withdrawal will change, and verify the committed outcome. Start with reviewed source withdrawal because the shipped workflow already distinguishes a fact that loses its only source from one that still has independent evidence.
 
-## Available in v1.2.0
+## Shipped in v1.2.0
 
-LucidLLM Memory v1.2.0 supports self-hosted HTTP v1 on PostgreSQL 16 with schema revision 26. The GitHub release includes tagged source and verified TypeScript and Python SDK archives. Public npm and PyPI distribution require separate release decisions. Existing v1.1.1 installations follow the schema-11 backup, migration and recovery procedure. [GitHub release](https://github.com/LucidLLM/memory/releases/tag/v1.2.0) · [Upgrade and rollback](operations.md#upgrade-and-rollback) · [Release maintenance](../SECURITY.md#release-maintenance)
+The December 14, 2026 release delivered capabilities from all five milestones, M1–M5, in the self-hosted HTTP v1 service and SDKs. It uses PostgreSQL 16 with schema revision 26. Core writes and default lexical retrieval run without model credentials. [v1.2.0 release](https://github.com/LucidLLM/memory/releases/tag/v1.2.0) · [Changelog](../CHANGELOG.md#120) · [Supported operator profile](commercial-readiness.md#supported-operator-profile)
 
-| Milestone | Verified release scope and remaining conditions |
-| --- | --- |
-| M1 · Readiness and verification | The measured healthy request path issues zero readiness SQL statements. Ordinary pushes to `main` run verification, and pull requests retain changed-source and browser checks. The GitHub release passed exact-source verification, isolated SDK installs and PostgreSQL 16 recovery. [Readiness benchmark](testing.md#concurrent-readiness-benchmark) · [Development checks](development.md#install-and-build) · [GitHub release checks](releasing.md#github-stable-releases) |
-| M2 · Reviewed withdrawal | A reviewed source withdrawal preserves independently supported facts and commits its content-free audit event with the revocation and receipt. Operators can verify the receipt against an independently held checkpoint. [Withdrawal walkthrough](source-withdrawal-walkthrough.md) · [Offline withdrawal verification](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) |
-| M3 · Accountable writes | Named permissions, overlapping credentials, scoped auditor access and signed checkpoints support the documented mutation coverage. Two-person approval remains conditional on a named operator need and independently authenticated reviewers. [Credential rotation](operations.md#rotate-bearers-with-a-credential-file) · [Mutation coverage](operations.md#mutation-audit-coverage) · [Checkpoint signing](operations.md#sign-and-verify-withdrawal-checkpoints) |
-| M4 · History and evidence lookup | Normalized revisions preserve legacy history defaults. Operators can opt in to point-in-time reads and a history read window, apply scoped holds and pruning, and erase one reviewed record from active storage. Evidence indexing remains deferred until a representative workload demonstrates complete scoped results and repeatable latency benefit. [Point-in-time reads](operations.md#enable-point-in-time-reads) · [Active-storage erasure](operations.md#erase-one-reviewed-record-from-active-storage) · [Evidence benchmark](testing.md#evidence-lookup-and-withdrawal-benchmark) |
-| M5 · Recall receipts and audit export | Opt-in lexical search commits a receipt for the exact ordered result revisions before returning success. The consumer walkthrough shows how an application correlates the receipt with the ordered revisions it supplied to the model. An auditor can retrieve a bounded mutation range for an authorized workspace and user and verify it offline against independently held checkpoints. The in-repository conformance suite runs in CI. A cross-vendor suite remains conditional on a shared contract and a second implementation. [Lexical receipts](operations.md#enable-lexical-recall-receipts) · [Anchored exports](operations.md#share-an-anchored-mutation-range-with-an-auditor) · [Conformance](testing.md#audit-conformance) |
-| M6 · Backup erasure | Deferred pending a named operator requirement, a defined backup inventory and an approved recovery design with independently durable erasure instructions and restore watermark checks. [Backup and restore](operations.md#backups-restores-and-retention) |
+### M2 operator pilot sign-off
 
-## Available in v1.1.1
+**Awaiting a recorded operator assessment.** The withdrawal workflow and offline verifier shipped in v1.2.0. To close the pilot, an operator verifies a synthetic withdrawal receipt against an independently held checkpoint and records which principal authorized the withdrawal, which facts were removed or retained, and how the checkpoint confirms the change committed. Keep the receipt, checkpoint and operator record private. [Withdrawal walkthrough](source-withdrawal-walkthrough.md) · [Verification and operator record](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint)
 
-The v1.1.1 baseline (commit `cebb5cf`) shipped a self-hosted HTTP v1 service on PostgreSQL 16 and schema revision 11, with TypeScript and Python SDKs. It supports scoped memory and lexical search, guarded edits, bounded revision history, content-free deletion markers, and durable create receipts. Core writes and default lexical retrieval run without model credentials. Operators can migrate, back up and restore the database. [Tagged source](https://github.com/LucidLLM/memory/tree/v1.1.1) · [Operations](operations.md) · [Supported operator profile](commercial-readiness.md#supported-operator-profile) · [Limitations](limitations.md)
-
-Reviewed source withdrawal previews the effect of withdrawing an exact evidence ID for one workspace and user. After approval, facts supported only by that evidence leave recall, and facts with independent evidence remain. The service also provides evidence-linked profiles, reviewable exact-duplicate consolidation and optional semantic search with explicit, revision-bound indexing. [Withdrawal walkthrough](source-withdrawal-walkthrough.md) · [Profile refresh](api.md#refresh-a-derived-profile) · [Consolidation](api.md#preview-exact-duplicate-consolidation) · [Semantic search](api.md#optional-semantic-search)
-
-## Proposed work
-
-The milestone criteria record the delivery plan from the v1.1.1 baseline. M1 and M2 come first. M3 through M5 extend the guarantees after the pilot. M6 depends on an operator requirement and a validated recovery design. Assign release numbers after scope and migration design are settled. Preserve workspace and user scoping, guarded revisions, durable replay and the provider-free write and lexical retrieval paths.
+## M1–M5 delivery and acceptance criteria
 
 ### M1 · Establish the baseline and simplify readiness
 
-Keep R1 and the R8 benchmark harness. Change R7 to verify ordinary main pushes while preserving the existing PR and release gates. Record the readiness decision in an architecture decision record. The tagged healthy readiness path issues eight statements, five of which probe table shape. That is a verified query count. The latency and saturation effects need a live baseline. [Readiness implementation](https://github.com/LucidLLM/memory/blob/v1.1.1/packages/server/src/database.ts#L79) · [PR workflow](https://github.com/LucidLLM/memory/blob/v1.1.1/.github/workflows/lucid-memory-phase-zero.yml)
+**Shipped in v1.2.0.** The standalone service validates PostgreSQL in the background, taking readiness SQL off the healthy request path. In the 16-client benchmark, median point-read p95 across three rounds fell from 126.25 ms to 36.83 ms. Ordinary pushes to `main` now run the integration and browser checks. [Readiness decision](decisions/0001-monitor-database-readiness.md) · [Benchmark](testing.md#concurrent-readiness-benchmark) · [CI workflow](../.github/workflows/lucid-memory-phase-zero.yml)
 
 **Acceptance criteria**
 
@@ -39,7 +26,7 @@ Keep R1 and the R8 benchmark harness. Change R7 to verify ordinary main pushes w
 
 ### M2 · Make a source withdrawal independently verifiable
 
-Ship a bounded pilot of A1 and A2/R10. Record the authenticated credential’s stable principal identity separately from the caller’s actor assertion. Commit a content-free audit event with the withdrawal and its receipt. Anchor the audit chain outside the database and give the operator an offline verification procedure.
+**Shipped in v1.2.0.** Approving a reviewed withdrawal commits its receipt and a content-free audit event together. The event distinguishes the authenticated principal from the caller’s actor assertion. An operator can verify the receipt offline against an independently held checkpoint. [Withdrawal audit ledger](operations.md#withdrawal-audit-ledger) · [Audit conformance checks](testing.md#audit-conformance) · [Operator pilot sign-off](#m2-operator-pilot-sign-off)
 
 **Acceptance criteria**
 
@@ -53,7 +40,7 @@ Ship a bounded pilot of A1 and A2/R10. Record the authenticated credential’s s
 
 ### M3 · Expand accountable writes and scoped access
 
-Extend the pilot ledger to durable mutations. Complete named credentials, rotation and scoped authorization. Publish the audit event format, coverage and trust model. Make targeted SQL refactors as queries change.
+**Shipped in v1.2.0.** The ledger records committed creates, edits, deletes, semantic indexing changes, consolidation decisions, retention batches and withdrawals. Standalone Linux operators can rotate overlapping credentials for a stable principal. A subject-bound auditor can read scoped audit evidence. Two-person approval remains conditional on a pilot requirement. [Mutation coverage and replay rules](operations.md#mutation-audit-coverage) · [Credential rotation](operations.md#rotate-bearers-with-a-credential-file)
 
 **Acceptance criteria**
 
@@ -67,7 +54,7 @@ Extend the pilot ledger to durable mutations. Complete named credentials, rotati
 
 ### M4 · Make retained history and evidence lookup reliable at scale
 
-Normalize revision storage with legacy behavior first. Release expanded history as an opt-in policy after the migration passes. Index evidence queries if measured rollout workloads justify it. Define the meaning of a point-in-time result before extending it across the API.
+**Shipped in v1.2.0.** The schema-11 upgrade preserves existing history defaults and moves retained revisions into scoped rows. Operators can enable point-in-time reads for individual records, set retention windows and holds, prune expired revisions, and erase a reviewed record from active storage. An additional evidence index remains conditional on measured lookup or withdrawal workloads. [History verification](testing.md#point-in-time-reads) · [Upgrade and recovery rehearsal](commercial-readiness.md#recovery-and-workload) · [Evidence lookup benchmark](testing.md#evidence-lookup-and-withdrawal-benchmark)
 
 **Acceptance criteria**
 
@@ -79,7 +66,7 @@ Normalize revision storage with legacy behavior first. Release expanded history 
 
 ### M5 · Verify recall receipts and export audit evidence
 
-In opt-in audit mode, persist what the service returned before sending a successful response. Export a bounded, verifiable evidence bundle an auditor can read without accessing the service.
+**Shipped in v1.2.0.** Opt-in lexical search receipts record the principal, request ID and ordered result revisions in PostgreSQL before the service returns success. The consumer walkthrough correlates those revisions with the application’s model input. The offline export covers a bounded range of mutation ledger events that an auditor can verify against independently held checkpoints. [Lexical recall receipts](operations.md#enable-lexical-recall-receipts) · [Auditor export](operations.md#share-an-anchored-mutation-range-with-an-auditor) · [Conformance checks](testing.md#audit-conformance)
 
 **Acceptance criteria**
 
@@ -88,6 +75,8 @@ In opt-in audit mode, persist what the service returned before sending a success
 - An auditor verifies a filtered export offline using an independently trusted key or checkpoint. The bundle identifies its scope, time and sequence range, gaps, and anchor coverage. Fixtures reject byte changes, missing anchored data, a wrong signature, and unauthorized export requests. The default bundle excludes memory and query text.
 
 - Show three outcomes in the consumer walkthrough. The service proves which revisions it returned, the consuming application correlates what it actually supplied to the model, and erased or expired revision content is reported as unavailable. Run the internal conformance suite in CI for every claim advertised by this milestone.
+
+## Conditional future work
 
 ### M6 · Qualify backup erasure before shipping certificates
 
