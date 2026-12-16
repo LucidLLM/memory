@@ -30,8 +30,9 @@ function offline(script, args, expected = 0) {
     assert.ok(result.stderr === "Withdrawal audit verification failed. Check the trusted checkpoint, event range and optional receipt.\n",
       "Rejected receipt must produce only the fixed verification error");
   } else {
-    assert.equal(result.stdout, "");
-    assert.match(result.stderr, /^Audit bundle check failed\.[^\n]*\n$/);
+    assert.ok(result.stdout === "", "Rejected bundle must produce no output");
+    assert.ok(result.stderr === "Audit bundle check failed. Check the independently held checkpoints, keys and complete event range.\n",
+      "Rejected bundle must produce only the fixed verification error");
   }
   return result.stdout;
 }
@@ -453,6 +454,19 @@ export async function proveAuditConformance(t) {
   assert.deepEqual(verified.time_range, { earliest: times[0], latest: times[1] });
   assert.deepEqual(verified.coverage, { event_count: 2, anchored_through: "4", gaps_in_range: [],
     omitted_prefix_count: "2", after_range: "unverified" });
+
+  // Keep the original public keys and change only one checkpoint signature at a time.
+  for (const [label, boundary] of [["start", start], ["end", end]]) {
+    const signed = await readFile(boundary.signed, "utf8");
+    const { signature } = JSON.parse(signed);
+    const bytes = Buffer.from(signature, "base64url");
+    assert.equal(bytes.length, 64);
+    bytes[32] ^= 1;
+    const damaged = await save(`${label}-damaged.json`, signed.replace(signature, bytes.toString("base64url")));
+    const args = bundleArgs.map((arg) => arg === boundary.signed ? damaged : arg);
+    offline("withdrawal-audit-bundle", ["create", ...args, exportFile], 1);
+    offline("withdrawal-audit-bundle", ["verify", ...args, bundleFile], 1);
+  }
 
   const changed = await save("changed-bundle.json", bundle.replace('"principal_id":"conformance-admin"',
     '"principal_id":"conformance-impostor"'));
