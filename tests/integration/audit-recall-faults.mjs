@@ -79,45 +79,53 @@ export async function proveAuditRecallFaults(t) {
     SELECT pid, query FROM pg_stat_activity
     WHERE application_name = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'
   `, [applicationName])).rows;
-  const gate = await database.connect();
-  let emptyReceipt;
-  let receivedHeaders = false;
-  let pending;
-  try {
-    await gate.query("BEGIN");
-    await gate.query("SELECT pg_advisory_xact_lock(833741, hashtext($1))", [userId]);
-    pending = read().then((response) => {
-      receivedHeaders = true;
-      return readResponse(response);
-    });
-    void pending.catch(() => {});
-    let waiting;
-    await until(async () => {
-      [waiting] = await waitingSessions();
-      return waiting !== undefined;
-    }, "the lexical receipt COMMIT waiting for its advisory lock", 1_800);
-    assert.equal(waiting.query, "COMMIT");
-    assert.equal(receivedHeaders, false);
-    assert.deepEqual(await receipts(), []);
+  const withBlockedReceipt = async (before, during, { terminate = false } = {}) => {
+    const gate = await database.connect();
+    let receivedHeaders = false;
+    let pending;
+    try {
+      await gate.query("BEGIN");
+      await gate.query("SELECT pg_advisory_xact_lock(833741, hashtext($1))", [userId]);
+      pending = read().then((response) => {
+        receivedHeaders = true;
+        return readResponse(response);
+      });
+      void pending.catch(() => {});
+      let waiting;
+      await until(async () => {
+        [waiting] = await waitingSessions();
+        return waiting !== undefined;
+      }, "the lexical receipt COMMIT waiting for its advisory lock", 1_800);
+      assert.equal(waiting.query, "COMMIT");
+      assert.equal(receivedHeaders, false);
+      assert.deepEqual(await receipts(), before);
 
+      await during();
+      assert.deepEqual(await waitingSessions(), [waiting]);
+      assert.equal(receivedHeaders, false);
+      if (terminate) {
+        const { rows: [terminated] } = await database.query("SELECT pg_terminate_backend($1, 1500) AS stopped", [waiting.pid]);
+        assert.equal(terminated.stopped, true);
+      }
+    } finally {
+      try {
+        await gate.query("ROLLBACK");
+      } finally {
+        gate.release();
+      }
+    }
+    return pending;
+  };
+
+  let emptyReceipt;
+  const interrupted = await withBlockedReceipt([], async () => {
     const emptyUser = "recall-fault-empty";
     const empty = await readResponse(await read(service, emptyUser));
     const visible = await receipts();
     assert.equal(visible.length, 1);
     [emptyReceipt] = visible;
     assertReceipt(empty, emptyReceipt, emptyUser, []);
-    assert.deepEqual(await waitingSessions(), [waiting]);
-    assert.equal(receivedHeaders, false);
-    const { rows: [terminated] } = await database.query("SELECT pg_terminate_backend($1, 1500) AS stopped", [waiting.pid]);
-    assert.equal(terminated.stopped, true);
-  } finally {
-    try {
-      await gate.query("ROLLBACK");
-    } finally {
-      gate.release();
-    }
-  }
-  const interrupted = await pending;
+  }, { terminate: true });
   assertUnavailable(interrupted);
   assert.notEqual(interrupted.requestId, emptyReceipt.request_id);
   assert.deepEqual(await receipts(), [emptyReceipt]);
@@ -165,11 +173,27 @@ export async function proveAuditRecallFaults(t) {
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after service restart");
 
   assert.deepEqual(await receipts(), committed);
-  const retry = await readResponse(await read());
-  const requestIds = [emptyReceipt.request_id, interrupted.requestId, lost.requestId, outage.requestId, retry.requestId];
-  assert.equal(new Set(requestIds).size, requestIds.length);
+  // Change a selected record after the search has staged its receipt but before COMMIT finishes.
+  let replacement;
+  const retry = await withBlockedReceipt(committed, async () => {
+    replacement = await client.update({
+      id: first.id, userId, patch: { ifRevision: revised.revision, retainHistory: true, text: "Replaced " + query },
+    });
+    assert.notEqual(replacement.revision, revised.revision);
+    assert.deepEqual(await receipts(), committed);
+  });
   const recovered = await receipts();
   assert.equal(recovered.length, 3);
   assert.deepEqual(recovered.filter(({ request_id }) => request_id !== retry.requestId), committed);
   assertReceipt(retry, recovered.find(({ request_id }) => request_id === retry.requestId));
+
+  const fresh = await readResponse(await read());
+  const requestIds = [emptyReceipt.request_id, interrupted.requestId, lost.requestId, outage.requestId,
+    retry.requestId, fresh.requestId];
+  assert.equal(new Set(requestIds).size, requestIds.length);
+  const latest = await receipts();
+  assert.equal(latest.length, 4);
+  assert.deepEqual(latest.filter(({ request_id }) => request_id !== fresh.requestId), recovered);
+  assertReceipt(fresh, latest.find(({ request_id }) => request_id === fresh.requestId), userId,
+    [second.id, replacement.revision]);
 }
