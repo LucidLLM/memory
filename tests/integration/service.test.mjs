@@ -25,6 +25,7 @@ import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
 import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
+import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
 import { proveLexicalRecallReceipts } from "./lexical-recall-receipts.mjs";
@@ -1272,6 +1273,8 @@ const serviceTimeout = 270_000;
 // Chromium exercises the same service and database through additional sequential scenarios.
 const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
+
+test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
 
 test("reviewed memory erasure removes active and historical projections and preserves authorized replay", { timeout }, proveMemoryErase);
 

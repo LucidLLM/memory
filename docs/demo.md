@@ -78,7 +78,7 @@ The [reviewed extraction walkthrough](../examples/plain/README.md#review-an-extr
 
 ## Enable the dashboard assistant
 
-The optional **Memory Assistant** panel runs a local LangGraph search through MCP and the installed Python SDK. It searches saved text by keyword and never calls a model. The default dashboard needs neither Python nor assistant settings.
+The optional **Memory Assistant** panel runs a local LangGraph search through MCP and the installed Python SDK. It searches saved text by keyword and never calls a model. The default dashboard needs neither Python nor assistant settings. For corrections, use the dashboard edit form. See [why the assistant stays read-only](decisions/0002-assistant-writes.md).
 
 1. Use the standalone Linux service with a [credential file](operations.md#rotate-bearers-with-a-credential-file). Provision a separate credential with role `read` in the **same synthetic workspace** as the dashboard writer. The host trusts this mapping. A credential from another workspace would search that workspace instead.
 2. In the demo backend terminal only, keep the regular host settings and supply the reader through `DEMO_ASSISTANT_API_KEY` using private environment injection. Never put either credential in frontend settings. From the repository root, use uv and Python 3.12 to install the [locked graph](../examples/mcp/README.md#run-the-langgraph-example) and start the host.
