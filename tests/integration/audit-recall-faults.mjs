@@ -43,31 +43,31 @@ export async function proveAuditRecallFaults(t) {
     id: first.id, userId, patch: { ifRevision: first.id, retainHistory: true, text: "Edited " + query },
   });
   const expected = [second.id, revised.revision];
-  const read = (base = service) => fetch(base + searchPath, {
+  const read = (base = service, subject = userId) => fetch(base + searchPath, {
     method: "POST", signal: AbortSignal.timeout(7_000),
     headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
-    body: JSON.stringify({ user_id: userId, query, mode: "lexical" }),
+    body: JSON.stringify({ user_id: subject, query, mode: "lexical" }),
   });
   const receipts = async () => (await database.query(`SELECT * FROM ${receiptTable} ORDER BY request_id`)).rows;
-  const assertReceipt = (result, receipt) => {
+  const assertReceipt = (result, receipt, subject = userId, revisions = expected) => {
     assert.equal(result.status, 200);
-    assert.deepEqual(result.body.items.map(({ revision }) => revision), expected);
+    assert.deepEqual(result.body.items.map(({ revision }) => revision), revisions);
     const { occurred_at, ...identity } = receipt;
     assert.ok(occurred_at instanceof Date);
     assert.deepEqual(identity, {
-      request_id: result.requestId, workspace_id: workspace, user_id: userId, principal_id: "legacy",
-      revision_ids: expected,
+      request_id: result.requestId, workspace_id: workspace, user_id: subject, principal_id: "legacy",
+      revision_ids: revisions,
     });
   };
 
-  // The trigger runs inside COMMIT after the receipt INSERT. Hold it from a separate session.
+  // Hold only the first user’s receipt inside COMMIT from a separate session.
   await database.query(`
     CREATE FUNCTION lucid_memory.pause_recall_receipt_commit() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
       IF current_setting('synchronous_commit') NOT IN ('local', 'on') THEN
         RAISE EXCEPTION 'The fixture requires a locally durable recall receipt';
       END IF;
-      PERFORM pg_advisory_xact_lock(833741, 535529);
+      PERFORM pg_advisory_xact_lock(833741, hashtext(NEW.user_id));
       RETURN NULL;
     END;
     $$;
@@ -75,12 +75,17 @@ export async function proveAuditRecallFaults(t) {
       AFTER INSERT ON ${receiptTable} DEFERRABLE INITIALLY DEFERRED
       FOR EACH ROW EXECUTE FUNCTION lucid_memory.pause_recall_receipt_commit()
   `);
+  const waitingSessions = async () => (await database.query(`
+    SELECT pid, query FROM pg_stat_activity
+    WHERE application_name = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+  `, [applicationName])).rows;
   const gate = await database.connect();
+  let emptyReceipt;
   let receivedHeaders = false;
   let pending;
   try {
     await gate.query("BEGIN");
-    await gate.query("SELECT pg_advisory_xact_lock(833741, 535529)");
+    await gate.query("SELECT pg_advisory_xact_lock(833741, hashtext($1))", [userId]);
     pending = read().then((response) => {
       receivedHeaders = true;
       return readResponse(response);
@@ -88,15 +93,21 @@ export async function proveAuditRecallFaults(t) {
     void pending.catch(() => {});
     let waiting;
     await until(async () => {
-      ({ rows: [waiting] } = await database.query(`
-        SELECT pid, query FROM pg_stat_activity
-        WHERE application_name = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'
-      `, [applicationName]));
+      [waiting] = await waitingSessions();
       return waiting !== undefined;
     }, "the lexical receipt COMMIT waiting for its advisory lock", 1_800);
     assert.equal(waiting.query, "COMMIT");
     assert.equal(receivedHeaders, false);
     assert.deepEqual(await receipts(), []);
+
+    const emptyUser = "recall-fault-empty";
+    const empty = await readResponse(await read(service, emptyUser));
+    const visible = await receipts();
+    assert.equal(visible.length, 1);
+    [emptyReceipt] = visible;
+    assertReceipt(empty, emptyReceipt, emptyUser, []);
+    assert.deepEqual(await waitingSessions(), [waiting]);
+    assert.equal(receivedHeaders, false);
     const { rows: [terminated] } = await database.query("SELECT pg_terminate_backend($1, 1500) AS stopped", [waiting.pid]);
     assert.equal(terminated.stopped, true);
   } finally {
@@ -108,7 +119,8 @@ export async function proveAuditRecallFaults(t) {
   }
   const interrupted = await pending;
   assertUnavailable(interrupted);
-  assert.deepEqual(await receipts(), []);
+  assert.notEqual(interrupted.requestId, emptyReceipt.request_id);
+  assert.deepEqual(await receipts(), [emptyReceipt]);
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after backend termination");
 
   // Consume the real successful upstream response, then close the downstream socket before sending headers.
@@ -130,9 +142,11 @@ export async function proveAuditRecallFaults(t) {
   } finally {
     await closeServer(bridge);
   }
-  const [durable] = await receipts();
+  const committed = await receipts();
+  assert.equal(committed.length, 2);
+  assert.deepEqual(committed.find(({ request_id }) => request_id === emptyReceipt.request_id), emptyReceipt);
+  const durable = committed.find(({ request_id }) => request_id === lost.requestId);
   assertReceipt(lost, durable);
-  assert.deepEqual(await receipts(), [durable]);
 
   assert.equal((await database.query("SHOW fsync")).rows[0].fsync, "on");
   sandboxDocker("kill", "--signal=KILL", container);
@@ -150,12 +164,12 @@ export async function proveAuditRecallFaults(t) {
   await fixture.start(auditedEnv);
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after service restart");
 
-  assert.deepEqual(await receipts(), [durable]);
+  assert.deepEqual(await receipts(), committed);
   const retry = await readResponse(await read());
-  assert.notEqual(retry.requestId, lost.requestId);
+  const requestIds = [emptyReceipt.request_id, interrupted.requestId, lost.requestId, outage.requestId, retry.requestId];
+  assert.equal(new Set(requestIds).size, requestIds.length);
   const recovered = await receipts();
-  assert.equal(recovered.length, 2);
-  assert.ok(recovered.every(({ request_id }) => request_id !== interrupted.requestId && request_id !== outage.requestId));
-  assert.deepEqual(recovered.find(({ request_id }) => request_id === lost.requestId), durable);
+  assert.equal(recovered.length, 3);
+  assert.deepEqual(recovered.filter(({ request_id }) => request_id !== retry.requestId), committed);
   assertReceipt(retry, recovered.find(({ request_id }) => request_id === retry.requestId));
 }
