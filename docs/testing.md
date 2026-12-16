@@ -281,7 +281,7 @@ The standalone test compares opt-in and default-off lexical search, with filtere
 node --test --test-name-pattern='opt-in lexical recall receipts' tests/integration/service.test.mjs
 ```
 
-The compiled service test enables receipts for a restricted PostgreSQL role with only `INSERT` on the receipt table. A separate operator connection checks the server request ID, scope, `legacy` principal, timestamp and two ordered revisions. After revoking `INSERT`, the test waits for readiness to return 503 and checks that the same search returns a correlated `503 unavailable` without a new receipt. Restoring the grant brings the same service back to readiness. Retrying creates a separate receipt and leaves the original unchanged. All three searches have distinct request IDs.
+The compiled service test enables receipts for a restricted PostgreSQL role with only `INSERT` on the receipt table. A separate operator connection checks the server request ID, scope, `legacy` principal, timestamp and two ordered revisions. After revoking `INSERT`, the test waits for readiness to return 503 and checks that the same search returns a correlated `503 unavailable` without a new receipt. Restoring the grant brings the same service back to readiness. Retrying creates a separate receipt and leaves the original unchanged. All three searches have distinct request IDs. Starting with phase 1A, the live report checker requires the compiled service test to pass and exactly one `Lexical recall verified` result confirming receipt persistence before and after grant recovery.
 
 ```sh
 node --test --test-name-pattern='compiled service and migration commands' tests/integration/service.test.mjs
