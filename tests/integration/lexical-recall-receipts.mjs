@@ -101,7 +101,7 @@ export async function proveLexicalRecallReceipts(t) {
   }
   assert.deepEqual(await receipt(full.requestId), saved);
 
-  const assertFault = async (base, action, trigger) => {
+  const assertFault = async (base, action, trigger, duringFault) => {
     await database.query(`
       CREATE FUNCTION lucid_memory.recall_fixture_reject() RETURNS trigger LANGUAGE plpgsql AS
       $$ BEGIN ${action} END; $$;
@@ -110,10 +110,12 @@ export async function proveLexicalRecallReceipts(t) {
     try {
       const failure = await read({}, { base });
       assert.equal(failure.status, 503);
+      assert.ok(failure.requestId);
       assert.deepEqual(failure.body, {
         error: { code: "unavailable", message: "The service is unavailable.", request_id: failure.requestId },
       });
       assert.equal(await receipt(failure.requestId), undefined);
+      await duringFault?.();
     } finally {
       await database.query(`DROP TRIGGER recall_fixture_reject ON lucid_memory.lexical_recall_receipts;
         DROP FUNCTION lucid_memory.recall_fixture_reject()`);
@@ -123,6 +125,38 @@ export async function proveLexicalRecallReceipts(t) {
   await assertFault(service, "RETURN NULL;", beforeInsert);
   await assertFault(service, "RAISE EXCEPTION 'synthetic receipt rejection';",
     "CONSTRAINT TRIGGER recall_fixture_reject AFTER INSERT ON lucid_memory.lexical_recall_receipts DEFERRABLE INITIALLY DEFERRED");
+
+  const mixed = createServer(createMemoryApp({
+    pool: database, principals: [{ key: apiKey, workspace }], cursorSecret, lexicalRecallReceipts: true,
+    embedding: { identity: "a".repeat(64), dimensions: 2, async embed() { return [1, 0]; } },
+  }));
+  try {
+    const base = `http://127.0.0.1:${await listen(mixed)}`;
+    const client = createMemoryClient({ baseUrl: base, apiKey });
+    await client.indexMemory({ userId, id: original.id, ifRevision: edited.revision });
+    const lexical = await read({ mode: "lexical" }, { base });
+    await verify(lexical, expected);
+    const receipts = async () => (await database.query(
+      "SELECT * FROM lucid_memory.lexical_recall_receipts ORDER BY request_id",
+    )).rows;
+    const prior = await receipts();
+    const assertSemantic = async () => {
+      const result = await read({ mode: "semantic", explain: true }, { base });
+      assert.equal(result.status, 200);
+      assert.equal(result.body.explanation.matched_on, "live_embedding");
+      assert.deepEqual(result.body.items.map(({ revision }) => revision), [edited.revision]);
+      assert.deepEqual(await receipts(), prior);
+    };
+    await assertSemantic();
+    await assertFault(base, "RAISE EXCEPTION 'synthetic receipt rejection';", beforeInsert, assertSemantic);
+    const retry = await read({}, { base });
+    await verify(retry, expected);
+    const after = await receipts();
+    assert.equal(after.length, prior.length + 1);
+    assert.deepEqual(after.filter((row) => row.request_id !== retry.requestId), prior);
+  } finally {
+    await closeServer(mixed);
+  }
 
   let invalidations = 0;
   const gate = { isReady: () => invalidations === 0, invalidate: () => { invalidations += 1; } };
