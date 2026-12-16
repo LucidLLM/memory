@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createMemoryClient } from "@lucidllm/memory";
 import { schemas } from "@lucidllm/memory-contracts";
-import { closeServer, createServiceFixture, endpoint, listen, request, sandboxDocker, until } from "./service-fixture.mjs";
+import {
+  byId, closeServer, createServiceFixture, endpoint, listen, request, sandboxDocker, status, until,
+} from "./service-fixture.mjs";
 
 const receiptTable = "lucid_memory.lexical_recall_receipts";
 const applicationName = "receipt-fault-fixture";
@@ -25,7 +31,7 @@ function assertUnavailable(result) {
 export async function proveAuditRecallFaults(t) {
   const fixture = createServiceFixture();
   t.after(fixture.close);
-  const { database, adminEnv, apiKey, workspace, service, container } = await fixture.initialize();
+  const { database, adminEnv, apiKey, workspace, service, container, logs } = await fixture.initialize();
   await fixture.runCommand("migrate", 0, '"status":"ready"');
   const databaseUrl = new URL(adminEnv.MEMORY_DATABASE_URL);
   databaseUrl.searchParams.set("application_name", applicationName);
@@ -43,24 +49,24 @@ export async function proveAuditRecallFaults(t) {
     id: first.id, userId, patch: { ifRevision: first.id, retainHistory: true, text: "Edited " + query },
   });
   const expected = [second.id, revised.revision];
-  const read = (base = service, subject = userId) => fetch(base + searchPath, {
+  const read = (base = service, subject = userId, key = apiKey) => fetch(base + searchPath, {
     method: "POST", signal: AbortSignal.timeout(7_000),
-    headers: { authorization: "Bearer " + apiKey, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + key, "content-type": "application/json" },
     body: JSON.stringify({ user_id: subject, query, mode: "lexical" }),
   });
   const receipts = async () => (await database.query(`SELECT * FROM ${receiptTable} ORDER BY request_id`)).rows;
-  const assertStored = (receipt, requestId, subject, revisions) => {
+  const assertStored = (receipt, requestId, subject, revisions, principal = "legacy") => {
     const { occurred_at, ...identity } = receipt;
     assert.ok(occurred_at instanceof Date && Number.isFinite(occurred_at.getTime()));
     assert.deepEqual(identity, {
-      request_id: requestId, workspace_id: workspace, user_id: subject, principal_id: "legacy",
+      request_id: requestId, workspace_id: workspace, user_id: subject, principal_id: principal,
       revision_ids: revisions,
     });
   };
-  const assertReceipt = (result, receipt, subject = userId, revisions = expected) => {
+  const assertReceipt = (result, receipt, subject = userId, revisions = expected, principal) => {
     assert.equal(result.status, 200);
     assert.deepEqual(result.body.items.map(({ revision }) => revision), revisions);
-    assertStored(receipt, result.requestId, subject, revisions);
+    assertStored(receipt, result.requestId, subject, revisions, principal);
   };
 
   // Hold only the first user’s receipt inside COMMIT from a separate session.
@@ -82,14 +88,14 @@ export async function proveAuditRecallFaults(t) {
     SELECT pid, query FROM pg_stat_activity
     WHERE application_name = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'
   `, [applicationName])).rows;
-  const withBlockedReceipt = async (before, during, { terminate = false } = {}) => {
+  const withBlockedReceipt = async (before, during, { terminate = false, key = apiKey } = {}) => {
     const gate = await database.connect();
     let receivedHeaders = false;
     let pending;
     try {
       await gate.query("BEGIN");
       await gate.query("SELECT pg_advisory_xact_lock(833741, hashtext($1))", [userId]);
-      pending = read().then((response) => {
+      pending = read(service, userId, key).then((response) => {
         receivedHeaders = true;
         return readResponse(response);
       });
@@ -221,7 +227,7 @@ export async function proveAuditRecallFaults(t) {
   assertStored(extra[0], crashId, userId, current);
   assert.deepEqual(afterCrash.filter(({ request_id }) => request_id !== crashId), latest);
 
-  await fixture.start(auditedEnv);
+  const resumedService = await fixture.start(auditedEnv);
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after service crash");
   assert.deepEqual(await receipts(), afterCrash);
   const resumed = await readResponse(await read());
@@ -230,4 +236,58 @@ export async function proveAuditRecallFaults(t) {
   assert.equal(final.length, afterCrash.length + 1);
   assert.deepEqual(final.filter(({ request_id }) => request_id !== resumed.requestId), afterCrash);
   assertReceipt(resumed, final.find(({ request_id }) => request_id === resumed.requestId), userId, current);
+
+  // Keep the single-bearer receipts and switch to two read credentials for one named principal.
+  const stopped = once(resumedService, "close", { signal: AbortSignal.timeout(5_000) });
+  assert.ok(resumedService.kill("SIGTERM"));
+  assert.deepEqual(await stopped, [0, null]);
+  const directory = await mkdtemp(join(tmpdir(), "recall-rotation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const keysFile = join(directory, "credentials.json");
+  const principal = "recall-reader";
+  const original = randomBytes(32).toString("hex");
+  const successor = randomBytes(32).toString("hex");
+  const install = async (keys) => {
+    const entries = keys.map((key) => ({
+      key_sha256: createHash("sha256").update(key).digest("hex"), workspace_id: workspace,
+      principal_id: principal, role: "read",
+    }));
+    await writeFile(keysFile + ".next", JSON.stringify(entries), { mode: 0o600 });
+    await rename(keysFile + ".next", keysFile);
+  };
+  await install([original, successor]);
+  const { MEMORY_API_KEY: _key, MEMORY_WORKSPACE_ID: _workspace, ...fileEnv } = auditedEnv;
+  const reader = await fixture.start({ ...fileEnv, MEMORY_API_KEYS_FILE: keysFile });
+  await until(async () => (await request(service, "/ready")).status === 200, "readiness with overlapping credentials");
+  for (const key of [original, successor]) {
+    const record = status(await byId(service, key, userId, first.id), 200, "Memory");
+    assert.equal(record.revision, replacement.revision);
+  }
+
+  let denied;
+  const inFlight = await withBlockedReceipt(final, async () => {
+    await install([successor]);
+    const offset = logs.length;
+    assert.ok(reader.kill("SIGHUP"));
+    await until(() => logs.slice(offset).join("").includes('"event":"credentials_reloaded"'), "credential reload", 1_500);
+    denied = await readResponse(await read(service, userId, original));
+    assert.equal(denied.status, 401);
+    assert.deepEqual(denied.body, {
+      error: { code: "unauthenticated", message: "A valid bearer credential is required.", request_id: denied.requestId },
+    });
+    assert.deepEqual(await receipts(), final);
+  }, { key: original });
+
+  const checkNewReceipt = async (result, before) => {
+    const rows = await receipts();
+    assert.equal(rows.length, before.length + 1);
+    assert.deepEqual(rows.filter(({ request_id }) => request_id !== result.requestId), before);
+    assertReceipt(result, rows.find(({ request_id }) => request_id === result.requestId), userId, current, principal);
+    return rows;
+  };
+  const rotated = await checkNewReceipt(inFlight, final);
+  const next = await readResponse(await read(service, userId, successor));
+  await checkNewReceipt(next, rotated);
+  requestIds.push(crashId, resumed.requestId, denied.requestId, inFlight.requestId, next.requestId);
+  assert.equal(new Set(requestIds).size, requestIds.length);
 }
