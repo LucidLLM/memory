@@ -416,6 +416,26 @@ export async function proveAuditConformance(t) {
     { key: auditor }), 403, "forbidden");
 
   await proveConsumer(database, service, workspace, writer, administrator);
+
+  // Remove only the interior create in the disposable ledger. Both range endpoints still exist.
+  const removedEvent = await database.query(`
+    DELETE FROM lucid_memory.withdrawal_audit_events
+    WHERE workspace_id = $1 AND user_id = $2 AND sequence = 2 AND operation = 'memory.created'
+  `, [workspace, userId]);
+  assert.equal(removedEvent.rowCount, 1);
+  const incomplete = await captureRange(database, workspace, userId);
+  assert.deepEqual(incomplete, [prefix[0], ...captured]);
+  const incompleteFile = await json("incomplete-capture.json", incomplete);
+  const missing = await range(auditor, userId, "0");
+  status(missing, 404, "Error");
+  const expectedError = { code: "not_found", message: "The resource was not found.", request_id: missing.requestId };
+  assert.ok(missing.raw === JSON.stringify({ error: expectedError }), "No partial audit data in the error");
+  assert.deepEqual(status(await range(auditor, userId, "0", "1"), 200, "AuditEventRange"), [prefix[0]]);
+  assert.deepEqual(status(await range(auditor), 200, "AuditEventRange"), captured);
+  for (const control of captures.slice(1)) {
+    const response = await range(control.auditor, control.userId, "0", "2");
+    assert.deepEqual(status(response, 200, "AuditEventRange"), control.events);
+  }
   await fixture.close();
 
   verifyScopedExports(scopedExports, start.publicKey);
@@ -425,7 +445,8 @@ export async function proveAuditConformance(t) {
 
   // Keep the HTTP evidence fixed while advancing the independently signed boundary.
   const fullFile = await save("full-export.json", full.raw);
-  const fullArgs = (boundary) => ["--public-key", boundary.publicKey, boundary.signed, fullFile];
+  const fullArgs = (boundary, file = fullFile) => ["--public-key", boundary.publicKey, boundary.signed, file];
+  offline("verify-withdrawal-audit", fullArgs(end, incompleteFile), 1);
   const pending = JSON.parse(offline("verify-withdrawal-audit", fullArgs(start)));
   assert.equal(pending.anchored_through, "2");
   assert.equal(pending.pending_count, 2);
