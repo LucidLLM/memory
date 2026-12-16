@@ -39,6 +39,9 @@ export async function proveLexicalRecallReceipts(t) {
     const { rows } = await database.query("SELECT * FROM lucid_memory.lexical_recall_receipts WHERE request_id = $1", [requestId]);
     return rows[0];
   };
+  const receipts = async () => (await database.query(
+    "SELECT *, occurred_at::text AS exact_time FROM lucid_memory.lexical_recall_receipts ORDER BY request_id",
+  )).rows;
   const stop = async (process) => {
     const exit = once(process, "close");
     process.kill("SIGTERM");
@@ -101,30 +104,41 @@ export async function proveLexicalRecallReceipts(t) {
   }
   assert.deepEqual(await receipt(full.requestId), saved);
 
-  const assertFault = async (base, action, trigger, duringFault) => {
+  const withFault = async (action, trigger, check) => {
     await database.query(`
       CREATE FUNCTION lucid_memory.recall_fixture_reject() RETURNS trigger LANGUAGE plpgsql AS
       $$ BEGIN ${action} END; $$;
       CREATE ${trigger} FOR EACH ROW EXECUTE FUNCTION lucid_memory.recall_fixture_reject()
     `);
     try {
-      const failure = await read({}, { base });
-      assert.equal(failure.status, 503);
-      assert.ok(failure.requestId);
-      assert.deepEqual(failure.body, {
-        error: { code: "unavailable", message: "The service is unavailable.", request_id: failure.requestId },
-      });
-      assert.equal(await receipt(failure.requestId), undefined);
-      await duringFault?.();
+      await check();
     } finally {
       await database.query(`DROP TRIGGER recall_fixture_reject ON lucid_memory.lexical_recall_receipts;
         DROP FUNCTION lucid_memory.recall_fixture_reject()`);
     }
   };
+  const assertUnavailable = async (base) => {
+    const failure = await read({}, { base });
+    assert.equal(failure.status, 503);
+    assert.ok(failure.requestId);
+    assert.deepEqual(failure.body, {
+      error: { code: "unavailable", message: "The service is unavailable.", request_id: failure.requestId },
+    });
+    assert.equal(await receipt(failure.requestId), undefined);
+  };
+  const verifyRecovery = async (base, prior) => {
+    const retry = await read({}, { base });
+    await verify(retry, expected);
+    const after = await receipts();
+    assert.equal(after.length, prior.length + 1);
+    assert.deepEqual(after.filter((row) => row.request_id !== retry.requestId), prior);
+  };
   const beforeInsert = "TRIGGER recall_fixture_reject BEFORE INSERT ON lucid_memory.lexical_recall_receipts";
-  await assertFault(service, "RETURN NULL;", beforeInsert);
-  await assertFault(service, "RAISE EXCEPTION 'synthetic receipt rejection';",
-    "CONSTRAINT TRIGGER recall_fixture_reject AFTER INSERT ON lucid_memory.lexical_recall_receipts DEFERRABLE INITIALLY DEFERRED");
+  const reject = "RAISE EXCEPTION 'synthetic receipt rejection';";
+  await withFault("RETURN NULL;", beforeInsert, () => assertUnavailable(service));
+  await withFault(reject,
+    "CONSTRAINT TRIGGER recall_fixture_reject AFTER INSERT ON lucid_memory.lexical_recall_receipts DEFERRABLE INITIALLY DEFERRED",
+    () => assertUnavailable(service));
 
   const mixed = createServer(createMemoryApp({
     pool: database, principals: [{ key: apiKey, workspace }], cursorSecret, lexicalRecallReceipts: true,
@@ -136,9 +150,6 @@ export async function proveLexicalRecallReceipts(t) {
     await client.indexMemory({ userId, id: original.id, ifRevision: edited.revision });
     const lexical = await read({ mode: "lexical" }, { base });
     await verify(lexical, expected);
-    const receipts = async () => (await database.query(
-      "SELECT * FROM lucid_memory.lexical_recall_receipts ORDER BY request_id",
-    )).rows;
     const prior = await receipts();
     const assertSemantic = async () => {
       const result = await read({ mode: "semantic", explain: true }, { base });
@@ -148,12 +159,11 @@ export async function proveLexicalRecallReceipts(t) {
       assert.deepEqual(await receipts(), prior);
     };
     await assertSemantic();
-    await assertFault(base, "RAISE EXCEPTION 'synthetic receipt rejection';", beforeInsert, assertSemantic);
-    const retry = await read({}, { base });
-    await verify(retry, expected);
-    const after = await receipts();
-    assert.equal(after.length, prior.length + 1);
-    assert.deepEqual(after.filter((row) => row.request_id !== retry.requestId), prior);
+    await withFault(reject, beforeInsert, async () => {
+      await assertUnavailable(base);
+      await assertSemantic();
+    });
+    await verifyRecovery(base, prior);
   } finally {
     await closeServer(mixed);
   }
@@ -169,7 +179,7 @@ export async function proveLexicalRecallReceipts(t) {
       const before = invalidations;
       await verify(await read({}, { base }), expected);
       assert.equal(invalidations, before, "Successful audited recall keeps readiness intact.");
-      await assertFault(base, "RAISE insufficient_privilege;", beforeInsert);
+      await withFault("RAISE insufficient_privilege;", beforeInsert, () => assertUnavailable(base));
       assert.equal(invalidations, 1);
     } finally {
       await closeServer(audited);
@@ -182,8 +192,29 @@ export async function proveLexicalRecallReceipts(t) {
       VALUES (gen_random_uuid(), $1, $2, 'legacy', $3)
     `, [workspace, userId, revisions]), { code: "23514" });
   }
+
+  const prior = await receipts();
   await stop(running);
-  await fixture.start(enabled);
+  const disabled = await fixture.start({ ...adminEnv, MEMORY_LEXICAL_RECALL_RECEIPTS: "false" });
+  const assertUnaudited = async () => {
+    const matches = await read({ explain: true });
+    assert.equal(matches.status, 200);
+    assert.deepEqual(matches.body, control.body);
+    const empty = await read({ mode: "lexical", query: "syntheticemptyrecall" });
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.body.items, []);
+    assert.deepEqual(await receipts(), prior);
+  };
+  await assertUnaudited();
+  await withFault(reject, beforeInsert, async () => {
+    await assertUnaudited();
+    await stop(disabled);
+    await fixture.start(enabled);
+    await assertUnavailable(service);
+    assert.deepEqual(await receipts(), prior);
+  });
+  await verifyRecovery(service, prior);
+
   await admin.eraseMemory({ userId, id: original.id, ifRevision: edited.revision, idempotencyKey: "recall-fixture-erase" });
   await verify(audit, expected);
   await verify(await read(), [second.id]);
