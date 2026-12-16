@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from mcp import types
 
-from assistant_graph import _decode, recall
+from assistant_graph import _decode, _recall, recall
 from test_server import Fixture, ID, ITEM
 
 
@@ -59,6 +59,20 @@ class GraphTest(unittest.TestCase):
         http.reply = 503, {"error": {"request_id": ID, "code": "unavailable", "message": "private"}}
         self.assertEqual(await recall(query), {"error": "unavailable"})
         self.assertEqual(len(http.calls), 3)
+
+        # The dashboard correlates exactly one validated search, even on an empty page.
+        request_id = "afb87a7d-9430-4012-9f00-bfc586028097"
+        http.request_ids = [request_id]
+        self.assertEqual(await _recall(query, dashboard=True), {"error": "unavailable"})
+        http.reply = 200, {"items": [ITEM]}
+        self.assertEqual(await _recall(query, dashboard=True), {**result, "request_id": request_id})
+        http.reply = 200, {"items": []}
+        for headers in ([], ["private"], [ID, request_id], [ID.upper()], [ID.replace("-4452-", "-5452-")]):
+            http.request_ids = headers
+            self.assertEqual(await _recall(query, dashboard=True), {"error": "search_failed"})
+        http.request_ids = [ID]
+        self.assertEqual(await _recall(query, dashboard=True), {"items": [], "request_id": ID})
+        self.assertEqual(await recall(query), {"items": []})
 
 
 if __name__ == "__main__":

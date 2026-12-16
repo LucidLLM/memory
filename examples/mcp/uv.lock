@@ -466,6 +466,7 @@ name = "lucidllm-memory-mcp-example"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "lucidllm-memory" },
     { name = "mcp" },
 ]
@@ -478,6 +479,7 @@ graph = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "lucidllm-memory", directory = "../../packages/python" },
     { name = "mcp", specifier = "==1.30.0" },
 ]

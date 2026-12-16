@@ -1555,11 +1555,15 @@ test("assistant process uses private pipes, validates projections and bounds sim
   const item = { id, text: "Synthetic", revision: null, source_ref: null };
   const page = { items: [item, { ...item, id: crypto.randomUUID(), revision: id, source_ref: "Note.1" }] };
   const read = (result) => assistant(actor, JSON.stringify(result));
-  const first = read(page);
-  const second = read({ items: [] });
+  const first = read({ ...page, request_id: id });
+  const empty = { items: [], request_id: crypto.randomUUID() };
+  const second = read(empty);
   await assert.rejects(read(page), /busy/);
-  assert.deepEqual(await first, page);
-  assert.deepEqual(await second, { items: [] });
+  assert.deepEqual(await first, { ...page, request_id: id });
+  assert.deepEqual(await second, empty);
+  for (const request_id of ["private", null, id.toUpperCase(), id.replace("-4a0c-", "-5a0c-")]) {
+    await assert.rejects(read({ ...page, request_id }));
+  }
   for (const invalid of [{ error: "private" }, { items: [], extra: "private" }, { items: Array(6).fill(item) },
     { items: [{ ...item, user_id: "other" }] }, { items: [{ ...item, revision: "bad" }] }]) {
     await assert.rejects(read(invalid));

@@ -2,6 +2,18 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 type Match = { id: string; text: string; revision: string | null; source_ref: string | null };
 
+type SearchResult = { items: Match[]; request_id?: string };
+
+function ReceiptLookup({ items, request_id }: SearchResult) {
+  return <div className="correlation">
+    {request_id && <p>Memory request ID <code>{request_id}</code></p>}
+    {request_id && items.every((item) => item.revision) ? <>
+      <p>Ordered revisions <code>{`{${items.map((item) => item.revision).join(",")}}`}</code></p>
+      <p>Only the operator can verify a receipt.</p>
+    </> : <p>Receipt comparison unavailable.</p>}
+  </div>;
+}
+
 type Session = { csrf: string; onExpired: () => void };
 type Evidence = { revision: string; evidence_refs: string[] };
 type Inspection = { current: Evidence; retained: Evidence[] };
@@ -68,7 +80,8 @@ export function Assistant({ csrf, onExpired }: Session) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
-  const [items, setItems] = useState<Match[]>();
+  const [result, setResult] = useState<SearchResult>();
+  const items = result?.items;
   const active = useRef<AbortController>();
   useEffect(() => () => active.current?.abort(), []);
 
@@ -79,7 +92,7 @@ export function Assistant({ csrf, onExpired }: Session) {
     active.current = controller;
     setPending(true);
     setIssue("");
-    setItems(undefined);
+    setResult(undefined);
     try {
       const response = await fetch("/api/demo/assistant", {
         method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store",
@@ -90,9 +103,9 @@ export function Assistant({ csrf, onExpired }: Session) {
       if (response.status === 401 || response.status === 403) return onExpired();
       if (response.status === 400) return setIssue("Enter a search up to 1,024 UTF-8 bytes.");
       if (!response.ok) throw new Error();
-      const result = await response.json() as { items: Match[] };
-      if (!Array.isArray(result.items)) throw new Error();
-      if (!controller.signal.aborted) setItems(result.items);
+      const page = await response.json() as SearchResult;
+      if (!Array.isArray(page.items)) throw new Error();
+      if (!controller.signal.aborted) setResult(page);
     } catch {
       if (!controller.signal.aborted) setIssue("Assistant unavailable. Try the search again.");
     } finally {
@@ -108,12 +121,13 @@ export function Assistant({ csrf, onExpired }: Session) {
       <label htmlFor="assistant-query">Assistant query</label>
       <div className="inline">
         <input id="assistant-query" value={query} disabled={pending} autoComplete="off"
-          onChange={(event) => { setQuery(event.target.value); setItems(undefined); setIssue(""); }} />
+          onChange={(event) => { setQuery(event.target.value); setResult(undefined); setIssue(""); }} />
         <button type="submit" className="primary" disabled={pending || !query.trim()}>Search with assistant</button>
       </div>
     </form>
     {pending && <p role="status">Searching with assistant…</p>}
     {issue && <p className="notice" role="alert">{issue}</p>}
+    {result && <ReceiptLookup {...result} />}
     {items && (items.length === 0 ? <p className="empty" role="status">No assistant matches.</p> :
       <ol aria-label="Assistant matches">{items.map((item) => <li key={item.id}>
         <p className="record-text">{item.text}</p>

@@ -11,7 +11,10 @@ const match = schemas.Memory.pick({ id: true, text: true }).strict().extend({
   revision: schemas.Memory.shape.revision.unwrap().nullable(),
   source_ref: schemas.Memory.shape.source_ref.unwrap().nullable(),
 });
-const result = schemas.SearchResult.pick({ items: true }).strict().extend({ items: match.array().max(5) });
+const result = schemas.SearchResult.pick({ items: true }).strict().extend({
+  items: match.array().max(5),
+  request_id: schemas.RequestId.refine((id) => id[14] === "4" && id === id.toLowerCase()).optional(),
+});
 
 export function assistantConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
   const python = env.DEMO_ASSISTANT_PYTHON;

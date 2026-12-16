@@ -1886,6 +1886,36 @@ test("assistant renders ordered results, empty and failure states and ignores st
   assert.ok(ui.button("Sign in as Mira"));
 });
 
+test("assistant keeps request IDs with the ordered revisions from a single successful search", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  const codes = () => ui.assistant().findAllByType("code").map((node) => node.props.children);
+  const messages = () => ui.assistant().findAllByType("p").map((node) => node.props.children);
+  const items = [
+    { id, text: "First", revision: requestId, source_ref: null },
+    { id: requestId, text: "Second", revision: id, source_ref: null },
+  ];
+  await ui.set("assistant-query", "deployment", "assistant");
+  async function search(response) {
+    const finish = ui.stage();
+    await ui.submitAssistant();
+    assert.deepEqual(codes(), []);
+    await finish(response);
+  }
+  const serviceId = crypto.randomUUID();
+  await search(Response.json({ request_id: serviceId, items }));
+  assert.deepEqual(codes(), [serviceId, `{${requestId},${id}}`, id, requestId, requestId, id]);
+  assert.ok(messages().includes("Only the operator can verify a receipt."));
+  await search(Response.json({ request_id: id, items: [] }));
+  assert.deepEqual(codes(), [id, "{}"]);
+  await search(unavailable());
+  assert.deepEqual(codes(), []);
+  await search(Response.json({ request_id: serviceId, items: [items[0], { ...items[1], revision: null }] }));
+  assert.deepEqual(codes(), [serviceId, id, requestId, requestId]);
+  assert.ok(messages().includes("Receipt comparison unavailable."));
+  await ui.set("assistant-query", "another", "assistant");
+  assert.deepEqual(codes(), []);
+});
+
 test("assistant discards success and failure while decoding a previous session's response", async (t) => {
   const ui = await mountDashboard(t, [], { assistant: true });
   for (const alias of ["Riley", "Mira"]) {
@@ -1900,10 +1930,11 @@ test("assistant discards success and failure while decoding a previous session's
       alias, userId: "demo-" + alias.toLowerCase(), csrf, generation: alias, assistant: true,
     } }));
     await act(async () => {
-      if (alias === "Riley") body.resolve({ items: [{ id, text: "First", revision: null, source_ref: null }] });
+      if (alias === "Riley") body.resolve({ request_id: requestId, items: [{ id, text: "First", revision: null, source_ref: null }] });
       else body.reject(new Error("interrupted read"));
     });
     assert.equal(ui.assistant().findAllByType("li").length, 0);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
     assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
     assert.equal(ui.field("assistant-query", "assistant").props.value, "");
   }
@@ -1977,6 +2008,7 @@ test("assistant cancels inspection on query change and ignores a late response o
       else body.reject(new Error("interrupted read"));
     });
     assert.equal(ui.assistant().findAllByType("li").length, 0);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
     assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
   }
 });

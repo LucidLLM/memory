@@ -29,6 +29,8 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `PATCH /api/memory/v1/memories/{id}` | Resolve scope and call update through the TypeScript client |
 | `DELETE /api/memory/v1/memories/{id}` | Resolve scope and call delete through the TypeScript client |
 
+The assistant search returns ordered matches and the Memory service’s `request_id` for [receipt comparison](../../docs/demo.md#check-an-assistant-search-receipt). The host validates the private graph reply and keeps its own HTTP request ID separate. Older graph replies without this field still show matches. The host never queries the receipt table.
+
 Inspection rechecks the active session after each read and compares both results to the requested revision. Missing or changed records return `404`. A reader failure returns `503`. The host never falls back to the dashboard writer. The response contains `current` and an ordered `retained` array of up to five predecessors. Each entry contains only `revision` and `evidence_refs`, with an empty array for absent evidence. See the [inspection walkthrough](../../docs/demo.md#inspect-a-match).
 
 The host paths are demo integration routes. Keep the public Memory service routes as specified in the [API reference](../../docs/api.md). A host status request can call the SDK's health and ready methods without granting access to memory operations.

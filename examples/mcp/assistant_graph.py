@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 from typing import TypedDict
+from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
@@ -19,7 +20,7 @@ class State(TypedDict):
     result: dict
 
 
-def _decode(reply: types.CallToolResult, limit: int) -> dict:
+def _decode(reply: types.CallToolResult, limit: int, *, dashboard: bool = False) -> dict:
     # Do not forward diagnostics, arbitrary content blocks or extra private fields.
     failed = {"error": "search_failed"}
     if reply.isError:
@@ -29,8 +30,16 @@ def _decode(reply: types.CallToolResult, limit: int) -> dict:
                 return {"error": code}
         return failed
     data = reply.structuredContent
-    if not data or data.keys() != {"items"} or not isinstance(data["items"], list) or len(data["items"]) > limit:
+    keys = {"items", "request_id"} if dashboard else {"items"}
+    if not data or data.keys() != keys or not isinstance(data["items"], list) or len(data["items"]) > limit:
         return failed
+    if dashboard:
+        try:
+            request_id = UUID(data["request_id"])
+        except (ValueError, TypeError, AttributeError):
+            return failed
+        if request_id.version != 4 or str(request_id) != data["request_id"]:
+            return failed
     for item in data["items"]:
         if not isinstance(item, dict) or item.keys() != {"id", "text", "revision", "source_ref"}:
             return failed
@@ -41,12 +50,12 @@ def _decode(reply: types.CallToolResult, limit: int) -> dict:
     return data
 
 
-async def _run(arguments: dict, server: StdioServerParameters) -> dict:
+async def _run(arguments: dict, server: StdioServerParameters, *, dashboard: bool) -> dict:
     async def retrieve(state: State) -> dict:
         async with stdio_client(server) as streams, ClientSession(*streams) as session:
             await session.initialize()
             reply = await session.call_tool("search_memories", state["arguments"])
-        return {"result": _decode(reply, state["arguments"]["limit"])}
+        return {"result": _decode(reply, state["arguments"]["limit"], dashboard=dashboard)}
 
     with tracing_context(enabled=False, parent=False):
         builder = StateGraph(State)
@@ -59,6 +68,10 @@ async def _run(arguments: dict, server: StdioServerParameters) -> dict:
 
 async def recall(arguments: dict) -> dict:
     """Search within the process's trusted session. No caller-supplied identity."""
+    return await _recall(arguments, dashboard=False)
+
+
+async def _recall(arguments: dict, *, dashboard: bool) -> dict:
     invalid = {"error": "invalid_arguments"}
     if not isinstance(arguments, dict) or arguments.keys() - {"query", "limit"}:
         return invalid
@@ -74,13 +87,14 @@ async def recall(arguments: dict) -> dict:
     env = {k: os.environ.get(k, "") for k in ("MEMORY_BASE_URL", "MEMORY_API_KEY", "MEMORY_USER_ID")}
     if not all(value.strip() for value in env.values()):
         return {"error": "configuration_error"}
-    server = StdioServerParameters(
-        command=sys.executable, args=["-I", str(Path(__file__).resolve().with_name("server.py"))], env=env,
-    )
+    args = ["-I", str(Path(__file__).resolve().with_name("server.py"))]
+    if dashboard:
+        args.append("--dashboard")
+    server = StdioServerParameters(command=sys.executable, args=args, env=env)
     try:
         # A fresh context also keeps parent graph callbacks out of this private read.
         async with asyncio.timeout(20):
-            run = _run({"query": query, "limit": limit}, server)
+            run = _run({"query": query, "limit": limit}, server, dashboard=dashboard)
             return await asyncio.create_task(run, context=Context())
     except Exception:
         return {"error": "unavailable"}
@@ -89,7 +103,7 @@ async def recall(arguments: dict) -> dict:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--stdio"]:
         # A private pipe from the demo host, one search per process.
-        result = asyncio.run(recall(json.load(sys.stdin.buffer)))
+        result = asyncio.run(_recall(json.load(sys.stdin.buffer), dashboard=True))
         print(json.dumps(result))
         raise SystemExit
     result = asyncio.run(recall({"query": "deployment", "limit": 1}))

@@ -103,6 +103,31 @@ To see evidence on a retained revision, use a separate [Python SDK writer](sdk-p
 
 The panel shows up to five available predecessors in service order. **No retained revisions.** means the history read returned none. Inspection displays only revision and evidence IDs. It does not open sources, show older text or retrieve audit receipts. The results describe the time of inspection. If another session changes or removes the match before inspection, search again. For an unavailable read, restore service access and choose **Inspect evidence** again.
 
+### Check an assistant search receipt
+
+After any successful assistant search, **Memory request ID** identifies the Memory service response. **Ordered revisions** lists the returned revision IDs in result order, including `{}` for an empty search. A request ID appears even with auditing off. The dashboard has no access to receipts. If a legacy result lacks a revision or the graph omits the request ID, **Receipt comparison unavailable.** means the operator cannot compare the full result.
+
+To try the check, [enable lexical recall receipts](operations.md#enable-lexical-recall-receipts) on the synthetic service, restart it and repeat Mira’s search. In a separate operator terminal, use a private libpq service profile named `memory_recall_operator` with read access to the receipt table. Keep this connection out of the demo host and assistant.
+
+Set `RECALL_WORKSPACE_ID` and `RECALL_PRINCIPAL_ID` from the assistant reader’s credential configuration and `RECALL_USER_ID` to `demo-mira`. Copy **Memory request ID** and **Ordered revisions** from the same search into `RECALL_REQUEST_ID` and `RECALL_REVISION_IDS`. Quote the complete array, including its braces. Use the search revisions, even if an inspection shows older revisions.
+
+```sh
+psql -X 'service=memory_recall_operator' -v ON_ERROR_STOP=1 \
+  -v workspace_id="$RECALL_WORKSPACE_ID" -v user_id="$RECALL_USER_ID" \
+  -v principal_id="$RECALL_PRINCIPAL_ID" -v request_id="$RECALL_REQUEST_ID" \
+  -v revision_ids="$RECALL_REVISION_IDS" <<'SQL'
+SELECT occurred_at, revision_ids
+FROM lucid_memory.lexical_recall_receipts
+WHERE workspace_id = :'workspace_id'
+  AND user_id = :'user_id'
+  AND principal_id = :'principal_id'
+  AND request_id = :'request_id'::uuid
+  AND revision_ids = :'revision_ids'::uuid[];
+SQL
+```
+
+One row confirms the exact scoped receipt and revision order. Repeat with Riley’s empty search, `demo-riley` and `{}`. Using Mira’s user ID for Riley’s request returns zero rows. Treat zero rows or a failed check as unverified. The receipt identifies results by revision ID. It omits record IDs, query text and model input. If a search response is lost, its receipt may already exist. Retry as a new search with its own request ID.
+
 ## Walkthrough
 
 Use the optional **Source reference** field to associate a saved fact with an application identifier such as `Notebook.Page-12`. The detail view shows it as plain text under **Source reference at creation**. Edits preserve it. Switching to another identity and deleting the original record remove it from the visible detail. Use the [context preview](#assemble-an-agent-context-preview) to inspect the selected text and IDs.
