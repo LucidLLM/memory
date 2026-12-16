@@ -2,6 +2,8 @@
 
 Run the Phase 1C dashboard with Node.js 24, npm, PostgreSQL 16 and synthetic input. The browser calls a dedicated application host, which uses the public TypeScript SDK to reach Memory.
 
+For a local assistant using the same service, try the [read-only MCP search example](../examples/mcp/README.md). It runs in a separate trusted host.
+
 ## Host, service and storage
 
 ```mermaid
