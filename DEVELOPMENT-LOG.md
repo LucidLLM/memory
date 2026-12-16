@@ -1,5 +1,9 @@
 # Development log
 
+## Reviewed assistant write proposal
+
+The [proposed contract and migration](docs/decisions/0003-reviewed-assistant-writes.md) describe how a trusted host could save, correct or delete one reviewed fact and recover a lost response. The assistant stays read-only. No route, schema revision or SDK method ships with this decision.
+
 ## Memory Assistant installation checks
 
 The [browser verification workflow](.github/workflows/lucid-memory-phase-zero.yml) now checks the read-only MCP server and the optional LangGraph example in separate locked environments. It rejects a default installation that includes LangGraph. Both checks use the installed Python SDK against a loopback fixture.

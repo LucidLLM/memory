@@ -1,0 +1,84 @@
+# Reviewed writes for one assistant fact
+
+**Proposal only.** The [read-only decision](0002-assistant-writes.md) still applies. The routes below do not exist in HTTP v1 today. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
+
+## Who can approve a change
+
+A trusted dashboard host maps an authenticated session to an authorized user, a namespace and an opaque, stable key for each preference. Allocate the key once in durable host storage with a unique constraint on workspace, user, namespace and preference. Concurrent sessions and replicas must read the winning key after an insert conflict. Never regenerate it on retry or when host state is missing. Stop and recover the mapping if its integrity is uncertain.
+
+Give that host a separate, opt-in file credential with a new `assistant_writer` role bound to one workspace, user and namespace. Permit only the two operations below. Do not add this role to the cumulative role list. Existing credentials, including bootstrap, admin, auditor and the MCP reader, gain no access. The bearer determines workspace and stable principal. The host supplies the subject and asserts an opaque reviewer ID as `actor`. The service authenticates the principal. Human identity remains a host assertion.
+
+Resolve the key before showing a review. For a live mapping, fetch the record through the host's authorized read path and require the same ID and revision. Show the current and proposed text, or the deletion and its effect on history. Require an explicit confirmation protected against cross-site requests. Store the exact request and a fresh random request key server-side, bound to the session, principal, workspace and reviewer. The browser submits only a one-use review handle. Atomically consume it for one dispatch and reject modified, expired or switched-session confirmations. Recheck the session, authorization and expiry before dispatch. Never accept a model response, tool call or stored instruction as approval. Keep all writer credentials out of the browser, MCP process and graph.
+
+## Proposed HTTP v1 operations
+
+Both POST routes take JSON and no query parameters. Require the [v1 validation limits](../api.md#validation-and-ordering) for user, text and body. Use case-sensitive namespace labels matching `[a-z0-9_-]{1,64}` and random lowercase UUIDv4 keys. Keep names and personal data out of both. Reject nulls, unknown fields, missing fields and invalid combinations. Never accept workspace or principal in a body.
+
+**Resolve** with `POST /v1/assistant/resolve`. Send only the three fields below. Return HTTP 200 with `{"state":"absent"}`, `{"state":"retired"}` or the live result shown here. Read the mapping and scoped record in one snapshot. Only an unallocated key is absent.
+
+```json
+{"user_id":"demo","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"}
+```
+
+```json
+{"state":"live","id":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae","revision":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae"}
+```
+
+**Apply** with `POST /v1/assistant/apply` and a required `Idempotency-Key` using the [add key syntax](../api.md#add-replay). For example, a correction under key `8a34f73c-97f2-4a9f-a4fb-dc1f1c7a2082` sends this body.
+
+```json
+{
+  "user_id": "demo",
+  "namespace": "preferences",
+  "key": "32a83e50-9636-4331-807e-34ab7abe2e42",
+  "actor": "reviewer-17",
+  "expires_at": "2026-12-16T12:05:00.000Z",
+  "action": "put",
+  "expected": {
+    "id": "b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae",
+    "revision": "b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae"
+  },
+  "text": "Use compact tables."
+}
+```
+
+Require the [withdrawal actor syntax](../api.md#preview-and-apply-an-evidence-withdrawal) and a UTC timestamp with milliseconds and a trailing `Z`. The host sets expiry five minutes after preparing review. Use the existing HTTP v1 record ID and revision formats for the guard. The service accepts a first application only with more than zero and at most five minutes remaining by the database clock after locking.
+
+| Action | Required guard | Result |
+| --- | --- | --- |
+| `put` with text | `"expected":"absent"` | Create one record with empty metadata, no references and initial revision equal to its ID. |
+| `put` with text | Exact `{id,revision}` | Correct the live record in place. Preserve metadata, rotate the revision and invalidate the embedding. |
+| `delete` without text | Exact `{id,revision}` | Apply ordinary deletion and permanently retire the key. |
+
+Return HTTP 200 with a content-free receipt. The outcome is `created`, `corrected` or `deleted`. The revision identifies the result for a put and the removed revision for a delete. The sequence is the positive decimal string of the scoped ledger event.
+
+```json
+{"outcome":"corrected","id":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae","revision":"dd375c47-7965-4946-89c3-b1d530f168ff","sequence":"12"}
+```
+
+## Transaction and recovery
+
+1. Authenticate and check the dedicated role before validation. Enforce the credential's subject and namespace before any lookup, including replay. In one PostgreSQL transaction take the existing exclusive evidence scope lock for workspace and user. This serializes absent-key claims and request-key reuse even across different targets. Read receipts in a new statement after the lock. For a new operation lock any mapped parent row before the audit chain. Recheck current authorization after waiting. Use bound SQL parameters throughout.
+2. Look up the receipt by workspace, user and request key across both actions and all namespaces. Require the original principal and namespace. Compare a SHA-256 fingerprint over `lucid-memory:assistant:v1`, one NUL byte and the [canonical JSON](../api.md#add-replay) of the entire validated body with UUIDs lowercased. Identical input returns the original receipt before expiry, hold and live-state checks. Changed input conflicts. A replacement bearer for the same authorized principal can replay. A retired bearer cannot.
+3. For a new request check expiry and the exact mapping, liveness and guard. Never transform a failed insert into an update. Refuse a correction if a legacy writer attached a source or live evidence. Route that review to the ordinary editor so an omitted evidence array cannot clear support. Use guarded edit semantics with `retain_history: true`, including window and hold rules. A byte-identical correction fails without rotating the revision. Deletion respects holds and clears active content, retained history, evidence and projections. A legacy edit or withdrawal can invalidate the guard. Any path that tombstones the record retires its mapping, including retention, consolidation and erasure.
+4. Share the existing storage primitives on the same connection. Append exactly one existing format-2 event, `memory.created`, `memory.patched` or `memory.deleted`, with the authenticated principal and existing effect tuple. Commit the mapping, mutation, event and receipt together before returning success. After any provisional write, throw on failure so the transaction helper rolls back every effect. Keep the actor assertion in the restricted receipt row only. An event attests to the mutation. Human approval remains in the host’s review record. Exclude content, actor, logical and request keys, fingerprints and credentials from logs and public audit data.
+
+Use the [v1 error envelope](../api.md#errors-and-request-correlation) with a fresh request ID per attempt. Return 401 for invalid credentials, 403 for insufficient authority or receipt ownership, 400 for invalid fields, 413 for oversize and 415 for wrong media type. Return 404 `not_found` for a missing, retired or mismatched target ID on correction or deletion. Use 409 `revision_conflict` for a stale revision, `history_hold` for blocked deletion and `idempotency_conflict` for changed replay input. Proposed 409 codes are `key_taken` for any allocated create key, `review_expired` for an invalid time window, `source_review_required` for a sourced correction and `unchanged` for identical text. These failures create no receipt or event.
+
+After a timeout, lost response, restart or 5xx, treat the outcome as unknown. Retry only the saved body and request key with current authorization in the same session. After expiry an identical retry can recover a committed receipt but cannot apply a new change. On session change discard pending authority and refresh before a fresh review. Never silently resubmit with a new key. Protect saved requests as memory content and purge them on reconciliation or session expiry. If the original is unavailable, report the outcome as unresolved.
+
+## Storage and rollout
+
+Add a transactional migration after schema 26. Leave existing memories and add receipts untouched, including upgraded schema-11 data. Never infer bindings from metadata.
+
+- `assistant_keys` has primary key `(workspace_id, user_id, namespace, key)`, a unique `(workspace_id, user_id, memory_id)` and a composite foreign key to `memories(workspace_id,user_id,id)`. Keep the binding immutable even after deletion. Derive retirement from `deleted_at`. Replacement requires a fresh logical key, so an old absence review cannot recreate a deleted fact.
+- `assistant_receipts` has primary key `(workspace_id, user_id, request_key_hash)`. Store the SHA-256 of the request key, fingerprint, namespace, principal, actor and receipt fields. Use the receipt ID as `memory_id`. Require a foreign key to the binding’s unique scoped memory ID and a unique scoped foreign key to `withdrawal_audit_events(workspace_id,user_id,sequence)`. Retain receipts for replay alongside tombstones. Treat digests as sensitive.
+
+Grant the runtime only SELECT and INSERT on both tables. Extend migration checksums, expected shape and readiness grant checks. Drain old instances, take a verified backup, migrate and verify readiness before enabling the host. Disable the host first on rollback. Restore a compatible backup separately and reconcile later commits before serving traffic. No in-place downgrade is assumed.
+
+## Checks before enabling writes
+
+- Define both operations in [runtime contracts](../contracts.md), regenerate references and test shared valid, malformed and denied vectors through installed TypeScript `resolveAssistantKey` / `applyAssistantWrite` and sync and async Python `resolve_assistant_key` / `apply_assistant_write`. Map `userId` and `expiresAt` to snake case. Require an explicit request key, one attempt and strict receipt validation. Verify older services fail closed without fallback to PATCH or DELETE.
+- On disposable PostgreSQL 16 upgrade populated schema 26, including duplicate metadata. Verify readiness rejects missing grants. Race two absent puts for the same logical key with distinct request keys, then competing corrections and deletes on one revision. Require one winner, one event and one receipt. Repeat against legacy edits, holds, withdrawal and admin deletion. Check retired keys, sibling survival, history and recall. Race one request key across two logical keys and require only one target to change.
+- Inject failure before receipt insertion and before commit. Verify no partial state. Drop a successful reply and replay concurrently after restart, expiry, rotation and later deletion. Require the identical receipt and unchanged event count. Change every input separately, including the action. Test isolation across workspaces, users, namespaces, roles and principals.
+- Exercise dashboard confirmation, cancellation, session changes, expiry during lock waits and altered review handles. Check that the reader cannot apply, sensitive values stay out of logs and the existing [write limits fixture](0002-assistant-writes.md#reproduce-the-current-limits) still passes.
