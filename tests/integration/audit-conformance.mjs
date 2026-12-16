@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMemoryClient } from "@lucidllm/memory";
 import { verifyRecallReceipts } from "../../examples/plain/dist/recall-receipts.js";
-import { createServiceFixture, error, request, sandboxDocker, status } from "./service-fixture.mjs";
+import { createServiceFixture, endpoint, error, request, sandboxDocker, status } from "./service-fixture.mjs";
 
 const otherWorkspace = "other-conformance-workspace";
 const otherUser = "different-conformance-subject";
@@ -164,6 +164,39 @@ function verifyScopedExports(exports, publicKey) {
   }
 }
 
+async function proveScopedRecall(database, service, scopes, auditor) {
+  const callerId = randomUUID();
+  const search = (key, userId) => request(service, endpoint + "/search", {
+    method: "POST", key, headers: { "x-request-id": callerId },
+    body: { user_id: userId, query: "auditparallel", mode: "lexical" },
+  });
+  const [denied, ...responses] = await Promise.all([
+    search(auditor, scopes[0].userId),
+    ...scopes.map(({ key, userId }) => search(key, userId)),
+  ]);
+  error(denied, 403, "forbidden");
+  const requestIds = responses.map(({ requestId }) => requestId);
+  assert.equal(new Set([callerId, denied.requestId, ...requestIds]).size, scopes.length + 2);
+
+  // These are the first searches in the disposable database. Account for every receipt.
+  const { rows } = await database.query(`
+    SELECT request_id, workspace_id, user_id, principal_id, revision_ids
+    FROM lucid_memory.lexical_recall_receipts
+  `);
+  assert.equal(rows.length, scopes.length);
+  for (const [index, response] of responses.entries()) {
+    const { workspace, userId, principal, revisions } = scopes[index];
+    const { items } = status(response, 200, "SearchResult");
+    assert.ok(items.every((item) => item.user_id === userId), "Search returned a different subject");
+    const returned = items.map(({ revision }) => revision);
+    assert.deepEqual(returned.toSorted(), revisions.toSorted());
+    assert.deepEqual(rows.find((row) => row.request_id === response.requestId), {
+      request_id: response.requestId, workspace_id: workspace, user_id: userId,
+      principal_id: principal, revision_ids: returned,
+    });
+  }
+}
+
 async function proveConsumer(database, base, workspace, writer, administrator) {
   const observations = [];
   const invocations = [];
@@ -273,8 +306,8 @@ export async function proveAuditConformance(t) {
   const stableRef = "Fixture.IndependentConformance";
   const canary = "conformance-private-memory";
   const add = (text, evidenceRefs) => client.add({ userId, text, evidenceRefs });
-  const removed = await add(`${canary} auditremovable`, [evidenceRef]);
-  const kept = await add(`${canary} auditconformance`, [evidenceRef, stableRef]);
+  const removed = await add(`${canary} auditparallel auditremovable`, [evidenceRef]);
+  const kept = await add(`${canary} auditparallel auditconformance`, [evidenceRef, stableRef]);
 
   // Capture and sign each independent boundary before retrieving the HTTP export.
   async function anchor(label, events, {
@@ -291,10 +324,17 @@ export async function proveAuditConformance(t) {
 
   // Match sequence numbers and the deployment signing key across three independently populated scopes.
   const remote = createMemoryClient({ baseUrl: service, apiKey: otherWriter });
-  for (const text of ["Synthetic first control", "Synthetic second control"]) {
-    await client.add({ userId: otherUser, text });
-    await remote.add({ userId, text });
+  const otherUserRevisions = [];
+  const otherWorkspaceRevisions = [];
+  for (const text of ["Synthetic first auditparallel", "Synthetic second auditparallel"]) {
+    otherUserRevisions.push((await client.add({ userId: otherUser, text })).id);
+    otherWorkspaceRevisions.push((await remote.add({ userId, text })).id);
   }
+  await proveScopedRecall(database, service, [
+    { workspace, userId, key: writer, principal: "conformance-writer", revisions: [removed.id, kept.id] },
+    { workspace, userId: otherUser, key: administrator, principal: "conformance-admin", revisions: otherUserRevisions },
+    { workspace: otherWorkspace, userId, key: otherWriter, principal: "conformance-other-writer", revisions: otherWorkspaceRevisions },
+  ], auditor);
   const sharedKey = signingKey();
   const scopes = [
     { label: "start", workspace, userId, auditor },
@@ -347,7 +387,7 @@ export async function proveAuditConformance(t) {
   assert.deepEqual(status(full, 200, "AuditEventRange"), [...prefix, ...captured]);
   const exported = await range(auditor);
   for (const privateValue of [canary, evidenceRef, stableRef, approval.actor, approval.reviewToken, administrator,
-    auditor, "auditconformance", "auditremovable", "Synthetic independent appendix"]) {
+    auditor, "auditparallel", "auditconformance", "auditremovable", "Synthetic independent appendix"]) {
     assert.ok(!exported.raw.includes(privateValue), "Export excludes private fixture data");
   }
   assert.deepEqual(status(exported, 200, "AuditEventRange"), captured);
