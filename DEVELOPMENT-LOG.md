@@ -1,5 +1,9 @@
 # Development log
 
+## Assistant write conflicts
+
+Reserved [four HTTP 409 codes](docs/api.md#errors-and-request-correlation) in the contracts package and generated references. Shared response fixtures check how the TypeScript client and both Python clients handle conflicts, denials and unfamiliar codes. Assistant writes remain a proposal.
+
 ## Assistant key resolution
 
 The [resolution route](docs/api.md#resolve-an-assistant-key) and server-side SDKs distinguish absent, live and retired preference keys. Tests cover exact credential scope, malformed responses and a schema-26 upgrade with duplicate metadata, explicitly seeded bindings, edits and deletion. The service still has no operation for creating bindings or applying assistant writes.

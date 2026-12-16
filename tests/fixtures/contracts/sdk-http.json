@@ -1005,6 +1005,16 @@
     }
   },
   "errors": [
+    {"status":409,"body":{"error":{"code":"key_taken","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"key_taken","retryable":false},
+    {"status":409,"body":{"error":{"code":"review_expired","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"review_expired","retryable":false},
+    {"status":409,"body":{"error":{"code":"source_review_required","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"source_review_required","retryable":false},
+    {"status":409,"body":{"error":{"code":"unchanged","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"unchanged","retryable":false},
+    {"status":409,"body":{"error":{"code":"history_hold","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"history_hold","retryable":false},
+    {"status":409,"body":{"error":{"code":"idempotency_conflict","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"idempotency_conflict","retryable":false},
+    {"status":400,"body":{"error":{"code":"validation_error","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"validation_error","retryable":false},
+    {"status":404,"body":{"error":{"code":"not_found","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"not_found","retryable":false},
+    {"status":413,"body":{"error":{"code":"payload_too_large","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"payload_too_large","retryable":false},
+    {"status":415,"body":{"error":{"code":"unsupported_media_type","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"unsupported_media_type","retryable":false},
     {
       "status": 409,
       "body": {

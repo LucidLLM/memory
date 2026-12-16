@@ -1530,6 +1530,30 @@
           ]
         }
       ]
+    },
+    "81c94f0cae5a2949067a25686add51a36e3ce17d3b133e9c62a318326104cf37": {
+      "reviews": [
+        {
+          "owners": [
+            280,
+            466,
+            467,
+            468,
+            469
+          ],
+          "anchors": {
+            "280": 2,
+            "466": 3,
+            "467": 2,
+            "468": 3,
+            "469": 1
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "reviewed assistant receipts match the requested action, target and revision"
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/app.ts": {
@@ -3365,6 +3389,35 @@
             "245": 1,
             "260": 1,
             "262": 4
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "assistant resolution checks the user and namespace before readiness and sends one scoped query",
+            "assistant storage upgrades schema 26 and enforces scoped bindings and receipts"
+          ]
+        }
+      ]
+    },
+    "94fdd996494455193de9aa6faa370e79c1cdab9e42b9db609132e9c89c741765": {
+      "reviews": [
+        {
+          "owners": [
+            206,
+            218,
+            244,
+            247,
+            263,
+            266
+          ],
+          "anchors": {
+            "206": 1,
+            "218": 1,
+            "244": 1,
+            "247": 2,
+            "248": 3,
+            "249": 1,
+            "264": 1,
+            "266": 4
           },
           "checks": [
             "every protected operation enforces its role before parsing inputs or accessing dependencies",

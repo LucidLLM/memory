@@ -105,6 +105,7 @@ const metadata = z.custom<JsonObject>(
 export const errorCodes = [
   "validation_error", "invalid_cursor", "unauthenticated", "forbidden", "not_found", "idempotency_conflict", "revision_conflict", "consolidation_conflict", "retention_conflict",
   "evidence_withdrawal_conflict", "evidence_withdrawal_scope_too_large", "evidence_revoked", "history_hold",
+  "key_taken", "review_expired", "source_review_required", "unchanged",
   "payload_too_large", "unsupported_media_type", "internal_error", "unavailable", "semantic_unavailable", "semantic_scope_too_large",
 ] as const;
 export type ErrorCode = typeof errorCodes[number];

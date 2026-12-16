@@ -467,4 +467,6 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | `503` | `unavailable` | Dependency or readiness failure |
 | `503` | `semantic_unavailable` | Semantic provider unavailable or incompatible |
 
+The generated error list also reserves four HTTP 409 codes for [proposed assistant writes](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). No current route returns `key_taken`, `review_expired`, `source_review_required` or `unchanged`. Assistant key resolution remains read-only.
+
 Add versioned contract and parity cases when new statuses are introduced. Enforce deadlines and cancellation at transport boundaries. Any optional GET retry stays inside the original deadline. Update, deletion and default add use one attempt. See the [TypeScript SDK](sdk-typescript.md) and [Python SDK](sdk-python.md) for caller behavior.

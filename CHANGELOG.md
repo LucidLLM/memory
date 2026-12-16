@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reserved [four conflict codes](docs/contracts.md#proposed-assistant-payloads) for proposed assistant writes. TypeScript consumers with exhaustive `ErrorCode` mappings need to handle the added values.
+
 - Added [scoped assistant key resolution](docs/api.md#resolve-an-assistant-key) to HTTP v1 and the Node and Python clients. It requires schema 27, refreshed grants and a dedicated credential. Assistant writes remain unavailable.
 
 - Documented how to replay and verify confirmed single-record erasures on an isolated logical restore before reopening traffic. [Reviewed erasure recovery](docs/operations.md#reconcile-reviewed-erasures-after-a-logical-restore)

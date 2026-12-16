@@ -5,7 +5,7 @@ import test from "node:test";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { limits, matchesAssistantApplyReceipt, operations, schemas } from "@lucidllm/memory-contracts";
+import { errorCodes, limits, matchesAssistantApplyReceipt, operations, schemas } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, normalizeEmbedding, planConsolidation } from "@lucidllm/memory-core";
 import { databaseUrl, readSettings } from "../services/memory/dist/config.js";
 import { ollamaEmbedding } from "../services/memory/dist/embedding.js";
@@ -62,6 +62,28 @@ test("shared vectors agree with runtime and generated JSON schemas", async () =>
       const validate = ajv.compile({ $defs: reference.$defs, $ref: `#/$defs/${vector.schema}` });
       assert.equal(validate(vector.input), vector.valid, JSON.stringify(vector));
     }
+  }
+});
+
+test("assistant conflicts extend the known codes while v1 accepts unfamiliar errors", async () => {
+  const { errors } = await load("tests/fixtures/contracts/sdk-http.json");
+  const conflicts = errors.filter(({ status, kind }) => status === 409 && kind === "http");
+  for (const code of ["key_taken", "review_expired", "source_review_required", "unchanged"]) {
+    assert.ok(errorCodes.includes(code), code);
+    assert.ok(conflicts.some((vector) => vector.code === code && !vector.retryable), code);
+  }
+  assert.ok(!errorCodes.includes("future_safe_code"));
+  assert.ok(conflicts.some(({ code }) => code === "future_safe_code"));
+  assert.equal(api.paths["/v1/assistant/apply"], undefined);
+  const ajv = new Ajv2020({ strictSchema: false });
+  addFormats(ajv);
+  assert.deepEqual(api.components.schemas.Error, reference.$defs.Error);
+  assert.deepEqual(reference.$defs.Error.properties.error.properties.code["x-knownCodes"], errorCodes);
+  const validate = ajv.compile(reference.$defs.Error);
+  for (const { kind, code, body } of errors) {
+    if (kind !== "http") continue;
+    assert.equal(schemas.Error.parse(body).error.code, code);
+    assert.ok(validate(body), code);
   }
 });
 

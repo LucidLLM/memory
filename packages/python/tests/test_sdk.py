@@ -666,19 +666,30 @@ def test_invalid_metadata_filters_never_reach_transport():
                 assert caught.value.kind == "validation"
 
 
-@pytest.mark.parametrize("vector", _FIXTURE["errors"], ids=lambda vector: str(vector["status"]))
-def test_safe_error_envelopes(vector):
+@pytest.mark.parametrize("vector", _FIXTURE["errors"], ids=lambda vector: vector.get("code", str(vector["status"])))
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+def test_safe_error_envelopes(vector, use_async):
     calls = []
     def handler(request):
         calls.append(request)
         return reply(vector["status"], vector.get("body"), request_id=vector.get("request_id", _ID),
                      media=vector.get("content_type", "application/json"), raw=vector.get("raw"))
-    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(MemoryApiError) as caught:
-            if vector.get("code") == "forbidden":
-                client.add(user_id=_USER, text="Synthetic denied add")
-            else:
-                client.health()
+
+    def invoke(client):
+        if vector.get("code") == "forbidden":
+            return client.add(user_id=_USER, text="Synthetic denied add")
+        return client.health()
+
+    async def exercise():
+        async with AsyncMemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+            await invoke(client)
+
+    with pytest.raises(MemoryApiError) as caught:
+        if use_async:
+            asyncio.run(exercise())
+        else:
+            with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+                invoke(client)
     fault = caught.value
     assert fault.kind == vector["kind"]
     assert fault.status == vector["status"]

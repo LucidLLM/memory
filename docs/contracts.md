@@ -69,6 +69,8 @@ The development service and both server-side SDKs support [assistant key resolut
 
 The [shared vectors](../tests/fixtures/contracts/assistant.json) distinguish shape checks from request and receipt comparisons. Runtime validation also enforces UTF-8 limits, nonblank strings, the signed 64-bit sequence ceiling and equality of the initial revision and ID. Expiry validation checks syntax only. The proposed service must authorize the scope, check replay and enforce the time window after locking.
 
+The contracts package reserves four conflict codes for [proposed apply](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). This expands the TypeScript `ErrorCode` union. Update exhaustive mappings when upgrading the package. The generated `x-knownCodes` list is descriptive. HTTP v1 still accepts unfamiliar error strings. [Shared SDK fixtures](../tests/fixtures/contracts/sdk-http.json) exercise these responses through mock transports, including correlation, message redaction and a single attempt. No apply route or SDK method is available.
+
 ## Compatibility
 
 Track HTTP majors, persisted database migration versions, and package versions independently. `/v1` is the native Memory API. Treat renames, incompatible auth changes, new required fields, changed cursor semantics, and changed success or error behavior as compatibility decisions. Define forward compatibility for additive response properties and unknown error code strings while preserving established behavior and required fields. A v1 client must be able to report an unfamiliar structured error safely.
