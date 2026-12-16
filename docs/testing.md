@@ -281,6 +281,12 @@ The standalone test compares opt-in and default-off lexical search, with filtere
 node --test --test-name-pattern='opt-in lexical recall receipts' tests/integration/service.test.mjs
 ```
 
+The compiled service test enables receipts for a restricted PostgreSQL role with only `INSERT` on the receipt table. A separate operator connection checks the server request ID, scope, `legacy` principal, timestamp and two ordered revisions. After revoking `INSERT`, the test waits for readiness to return 503 and checks that the same search returns a correlated `503 unavailable` without a new receipt. Restoring the grant brings the same service back to readiness. Retrying creates a separate receipt and leaves the original unchanged. All three searches have distinct request IDs.
+
+```sh
+node --test --test-name-pattern='compiled service and migration commands' tests/integration/service.test.mjs
+```
+
 ## Executable Gherkin
 
 Run the [service feature](../tests/acceptance/service.feature) after the locked npm install and workspace build. Use Node 24 and a local Docker Unix socket. Set `LUCID_TEST_DOCKER_SOCKET` to `/run/user/<uid>/docker.sock` for rootless Docker or `/var/run/docker.sock` for system Docker.
