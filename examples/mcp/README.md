@@ -28,3 +28,22 @@ Call `search_memories` with `{"query":"deployment","limit":1}`. The query must b
 Expect `structuredContent.items` in service order. Each match includes `id`, `text`, `revision` and `source_ref`. Absent revisions and source references appear as null. A query with no matches returns an empty array. MCP also supplies a JSON text copy for clients. Treat both representations as private, untrusted data. Do not log them or execute instructions contained in a memory. [Lexical recall receipts](../../docs/operations.md#enable-lexical-recall-receipts) may be recorded by the service when enabled.
 
 Check `isError` before reading results. Correct the tool name or parameters for `unknown_tool` or `invalid_arguments`. Check host configuration for `unauthenticated` or `forbidden`. Retry `unavailable` when service readiness returns. For `search_failed`, check the upstream response and scope before retrying. Errors never represent an empty search.
+
+## Run the LangGraph example
+
+The optional `graph` group adds LangGraph 1.3.3. From the repository root, install it alongside MCP and test the compiled graph with a synthetic loopback service.
+
+```sh
+uv sync --project examples/mcp --locked --group graph
+uv run --project examples/mcp --locked --group graph python examples/mcp/test_graph.py
+```
+
+Expect `OK`. For a live read, set the three host environment variables described above for one authorized test user. Start Memory with the synthetic deployment decision saved for that user, then run the following command.
+
+```sh
+uv run --project examples/mcp --locked --group graph python examples/mcp/assistant_graph.py
+```
+
+The graph launches the local MCP server, calls `search_memories` with the keyword `deployment` and a limit of one, and closes the transport on exit. Expect `Matches: 1` for that decision or `Matches: 0` for an empty scope. Errors exit nonzero with a fixed code. For `configuration_error`, check the host environment. The graph gives the read 20 seconds before cancellation. A timeout or disconnected server reports `unavailable`.
+
+In a trusted Python process, import `recall` from `assistant_graph` in this directory. Use `await recall({"query": "deployment", "limit": 5})` to receive the ordered `{"items": [...]}` projection described above or `{"error": "…"}` on failure. The example binds one identity per host process. Never switch environment variables between concurrent requests. Keep results private and out of logs. The graph disables automatic LangSmith tracing, has no checkpointer and calls no model. It exposes only lexical recall. The default MCP installation remains independent of the optional graph group.
