@@ -24,7 +24,7 @@ function offline(script, args, expected = 0) {
   });
   assert.ifError(result.error);
   assert.equal(result.status, expected, `${script} exit status`);
-  if (expected === 0) assert.equal(result.stderr, "");
+  if (expected === 0) assert.ok(result.stderr === "", `${script} must succeed without diagnostics`);
   else if (script === "verify-withdrawal-audit") {
     assert.ok(result.stdout === "", "Rejected receipt must produce no output");
     assert.ok(result.stderr === "Withdrawal audit verification failed. Check the trusted checkpoint, event range and optional receipt.\n",
@@ -38,10 +38,11 @@ function offline(script, args, expected = 0) {
 }
 
 async function captureRange(database, workspace, userId, after = "0") {
+  // Select in canonical v1 bundle order independently of the CLI serializer.
   const { rows } = await database.query(`
-    SELECT workspace_id, user_id, sequence::text, event_hash, previous_hash,
-      format_version, operation, principal_id, approval_digest, effects,
-      to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS occurred_at
+    SELECT workspace_id, user_id, sequence::text, event_hash, format_version, operation,
+      to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS occurred_at,
+      principal_id, approval_digest, effects, previous_hash
     FROM lucid_memory.withdrawal_audit_events
     WHERE workspace_id = $1 AND user_id = $2 AND sequence > $3::bigint
     ORDER BY withdrawal_audit_events.sequence
@@ -442,18 +443,25 @@ export async function proveAuditConformance(t) {
 
   const exportFile = await save("export.json", exported.raw);
   const bundleArgs = [...fromArgs, "--public-key", end.publicKey, end.signed];
-  const bundle = offline("withdrawal-audit-bundle", ["create", ...bundleArgs, exportFile]);
-  const bundleFile = await save("bundle.json", bundle);
-  const verified = JSON.parse(offline("withdrawal-audit-bundle", ["verify", ...bundleArgs, bundleFile]));
-  assert.deepEqual(verified.scope, { workspace_id: workspace, user_id: userId });
-  assert.deepEqual(verified.sequence_range, {
-    from_exclusive: "2", through_inclusive: "4", start_event_hash: captured[0].previous_hash,
-    end_event_hash: captured[1].event_hash,
-  });
   const times = captured.map(({ occurred_at }) => occurred_at).sort();
-  assert.deepEqual(verified.time_range, { earliest: times[0], latest: times[1] });
-  assert.deepEqual(verified.coverage, { event_count: 2, anchored_through: "4", gaps_in_range: [],
-    omitted_prefix_count: "2", after_range: "unverified" });
+  const metadata = {
+    scope: { workspace_id: workspace, user_id: userId },
+    sequence_range: {
+      from_exclusive: "2", through_inclusive: "4", start_event_hash: captured[0].previous_hash,
+      end_event_hash: captured[1].event_hash,
+    },
+    time_range: { earliest: times[0], latest: times[1] },
+    coverage: {
+      event_count: 2, anchored_through: "4", gaps_in_range: [], omitted_prefix_count: "2", after_range: "unverified",
+    },
+  };
+  const bundle = offline("withdrawal-audit-bundle", ["create", ...bundleArgs, exportFile]);
+  const expectedBundle = JSON.stringify({ format_version: 1, ...metadata, events: captured }) + "\n";
+  assert.ok(bundle === expectedBundle, "Bundle must contain only the canonical metadata and captured events");
+  const bundleFile = await save("bundle.json", bundle);
+  const report = offline("withdrawal-audit-bundle", ["verify", ...bundleArgs, bundleFile]);
+  // Check the entire line so parsing cannot hide duplicate keys and trimming cannot hide invalid framing.
+  assert.ok(report === JSON.stringify(metadata) + "\n", "Verifier must report only the expected metadata");
 
   // Keep the original public keys and change only one checkpoint signature at a time.
   for (const [label, boundary] of [["start", start], ["end", end]]) {
