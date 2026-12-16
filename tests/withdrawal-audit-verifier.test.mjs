@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, verify as verifySignature } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -200,7 +202,6 @@ test("withdrawal verifier rejects unsupported fields and invalid canonical value
 
 test("withdrawal verifier rejects oversized and malformed files without disclosing input", (t) => {
   rejected(run(t, checkpoint(), Array(1_001).fill(first)));
-  rejected(run(t, checkpoint(), [], undefined, ([, file]) => truncateSync(file, 32 * 1024 * 1024 + 1)));
   rejected(run(t, checkpoint(), [], undefined, ([, file]) => writeFileSync(file, Buffer.from([0x22, 0xff, 0x22]))));
   rejected(run(t, checkpoint(), [], undefined, ([, file]) => writeFileSync(file, "synthetic secret canary")));
 });
@@ -279,6 +280,36 @@ function bundleRejected(result) {
   assert.equal(result.stdout, "");
   assert.equal(result.stderr, "Audit bundle check failed. Check the independently held checkpoints, keys and complete event range.\n");
 }
+
+test("offline audit commands accept a 32 MiB event file and reject one extra byte of valid JSON whitespace", (t) => {
+  const { writeJson, invoke } = signedFixture(t);
+  const start = writeJson("start", checkpoint());
+  const end = writeJson("end", checkpoint(first));
+  const file = writeJson("events", [first]);
+  const verify = () => invoke(cli, [end, file]);
+  const create = () => invoke(bundleCli, ["create", "--from", start, end, file]);
+  const proof = verify();
+  const bundle = create();
+  assert.equal(accepted(proof).anchored_through, "1");
+  assert.deepEqual(accepted(bundle).events, [first]);
+
+  // The scope contains multibyte characters. Pad the file in bytes without changing the event.
+  const limit = 32 * 1024 * 1024;
+  const spaces = Buffer.alloc(1024 * 1024, " ");
+  const size = statSync(file).size;
+  assert.ok(size > JSON.stringify([first]).length);
+  for (let remaining = limit - size; remaining > 0; remaining -= spaces.length) {
+    appendFileSync(file, spaces.subarray(0, remaining));
+  }
+  assert.equal(statSync(file).size, limit);
+  assert.deepEqual(verify(), proof);
+  assert.deepEqual(create(), bundle);
+
+  appendFileSync(file, " ");
+  assert.equal(statSync(file).size, limit + 1);
+  rejected(verify());
+  bundleRejected(create());
+});
 
 test("offline audit bundle reports the exact anchored range and timestamp extrema", (t) => {
   const { bundle } = auditBundleFixture(t);

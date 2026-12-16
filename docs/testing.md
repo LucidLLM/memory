@@ -622,6 +622,8 @@ Use the disposable PostgreSQL integration gate to check the write and replay bou
 
 ## Audit conformance
 
+The [offline audit tests](../tests/withdrawal-audit-verifier.test.mjs) check the 32 MiB input limit for the withdrawal verifier and bundle creation. They pad a valid event array with trailing spaces and use multibyte scope identifiers. At exactly 32 MiB, both commands must produce the same output as for the compact array. One more space must cause each command to exit 1 with empty standard output and its fixed error message. This check covers the event file supplied to both commands. The resulting bundle is small.
+
 The 1C gate includes [audit conformance](../tests/integration/audit-conformance.mjs) on a disposable PostgreSQL 16 database. The fixture uses the compiled standalone service and public TypeScript SDK. Build the workspace and set the local Docker socket before running the focused check.
 
 ```sh
