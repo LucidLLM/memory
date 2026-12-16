@@ -3439,6 +3439,23 @@
     }
   },
   "packages/server/src/database.ts": {
+    "074d57e4adb684092a2e91662d93740a6ab56a028df4c53015908b1eb3f0e85d": {
+      "reviews": [
+        {
+          "owners": [
+            84
+          ],
+          "anchors": {
+            "88": 1
+          },
+          "checks": [
+            "database status checks the migration ledger and read capability on supported PostgreSQL",
+            "assistant storage upgrades schema 26 and enforces scoped bindings and receipts",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
     "c74ed11e44dec3871d4a64769d65e5892ceb96fbddab9ebb925bd32fb0b14d9c": {
       "reviews": [
         {

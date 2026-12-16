@@ -1,6 +1,6 @@
 # Reviewed writes for one assistant fact
 
-**Proposal only.** The [read-only decision](0002-assistant-writes.md) still applies. The routes below do not exist in HTTP v1 today. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
+**Proposed API.** Schema 27 provides the empty storage tables. The [read-only decision](0002-assistant-writes.md) still applies. The routes below do not exist in HTTP v1 today. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
 
 ## Who can approve a change
 
@@ -69,12 +69,14 @@ After a timeout, lost response, restart or 5xx, treat the outcome as unknown. Re
 
 ## Storage and rollout
 
-Add a transactional migration after schema 26. Leave existing memories and add receipts untouched, including upgraded schema-11 data. Never infer bindings from metadata.
+[Migration 27](../../packages/server/migrations/027_assistant_storage.sql) creates two empty tables in the migration transaction. Existing memories and add receipts stay untouched, including upgraded schema-11 data. Metadata never establishes a binding.
 
 - `assistant_keys` has primary key `(workspace_id, user_id, namespace, key)`, a unique `(workspace_id, user_id, memory_id)` and a composite foreign key to `memories(workspace_id,user_id,id)`. Keep the binding immutable even after deletion. Derive retirement from `deleted_at`. Replacement requires a fresh logical key, so an old absence review cannot recreate a deleted fact.
-- `assistant_receipts` has primary key `(workspace_id, user_id, request_key_hash)`. Store the SHA-256 of the request key, fingerprint, namespace, principal, actor and receipt fields. Use the receipt ID as `memory_id`. Require a foreign key to the binding’s unique scoped memory ID and a unique scoped foreign key to `withdrawal_audit_events(workspace_id,user_id,sequence)`. Retain receipts for replay alongside tombstones. Treat digests as sensitive.
+- `assistant_receipts` has primary key `(workspace_id, user_id, request_key_hash)`. Store the SHA-256 of the request key, fingerprint, namespace, principal, actor and receipt fields. Use the receipt ID as `memory_id`. The foreign key includes the binding’s scoped memory ID and namespace. A second unique scoped link references `withdrawal_audit_events(workspace_id,user_id,sequence)`. Retain receipts for replay alongside tombstones. Treat digests as sensitive.
 
-Grant the runtime only SELECT and INSERT on both tables. Extend migration checksums, expected shape and readiness grant checks. Drain old instances, take a verified backup, migrate and verify readiness before enabling the host. Disable the host first on rollback. Restore a compatible backup separately and reconcile later commits before serving traffic. No in-place downgrade is assumed.
+The database enforces scope, namespace and event uniqueness. A future writer must also verify that the event principal, operation and effects match the receipt inside the mutation transaction. The existing service never populates these tables.
+
+Follow [upgrade and rollback](../operations.md#upgrade-and-rollback) to drain old instances, back up, migrate and grant the runtime only `SELECT` and `INSERT` on both tables. Verify readiness before serving traffic. For rollback, restore a compatible backup separately and reconcile later commits. No in-place downgrade is assumed.
 
 ## Checks before enabling writes
 

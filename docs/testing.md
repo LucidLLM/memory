@@ -173,7 +173,16 @@ For a focused run after building, set `LUCID_TEST_DOCKER_SOCKET` to the local Un
 
 The [native engine eligibility tests](../tests/transaction.test.mjs) use query doubles for the PostgreSQL 16 UTF-8 version boundaries, PostgreSQL 15 and 17, LATIN1 and a missing engine result. Status issues one probe for the unsupported engines and for a supported database with no migration ledger. Migration rejects unsupported results, rolls back and releases the client without attempting an advisory lock, schema write or ledger operation. The live PostgreSQL 16 fixture checks that a rejected LATIN1 migration leaves no application schema and that the UTF-8 database reaches readiness after migration.
 
-For an eligible engine, the native status test checks the ordered migration ledger and runtime read probes. Invalid ledger rows are incompatible, a valid partial ledger is unmigrated and a read-only session is unavailable. A current ledger and writable session must pass both schema read probes before status reports ready.
+For an eligible engine, the native status test checks the ordered migration ledger and runtime read probes. Invalid ledger rows are incompatible, a valid partial ledger is unmigrated and a read-only session is unavailable. A current ledger and writable session must pass all schema read probes before status reports ready.
+
+The [assistant storage fixture](../tests/integration/assistant-storage.mjs) upgrades populated schema 26 with duplicate metadata, forces a failure during table creation, retries the migration and replays the original HTTP create receipts. It checks the runtime grant script, readiness on missing grants and columns, scope and namespace constraints, event uniqueness and key retention after deletion. It inserts synthetic bindings and receipts directly. Assistant writes remain unavailable over HTTP.
+
+After the [locked build](development.md#install-and-build), run the focused checks with Docker and PostgreSQL 16. For system Docker use `/var/run/docker.sock`.
+
+```sh
+LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
+  node --test --test-name-pattern='assistant storage|assistant write limits' tests/integration/service.test.mjs
+```
 
 The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.
 

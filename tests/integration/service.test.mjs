@@ -25,6 +25,7 @@ import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
 import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
+import { proveAssistantStorage } from "./assistant-storage.mjs";
 import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
@@ -1274,6 +1275,8 @@ const serviceTimeout = 270_000;
 const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
 
+test("assistant storage upgrades schema 26 and enforces scoped bindings and receipts", { timeout }, proveAssistantStorage);
+
 test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
 
 test("reviewed memory erasure removes active and historical projections and preserves authorized replay", { timeout }, proveMemoryErase);
@@ -1553,7 +1556,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1737,7 +1740,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -2089,7 +2092,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion === 21) {
         const { rows: [history] } = await previous.query(`
@@ -3672,6 +3675,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.memory_erase_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.history_prune_receipts TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.assistant_keys, lucid_memory.assistant_receipts TO phase1a_runtime_grants;
     GRANT INSERT ON lucid_memory.lexical_recall_receipts TO phase1a_runtime_grants;
     REVOKE EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) TO phase1a_runtime_grants;
@@ -3717,6 +3721,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.memory_erase_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.history_prune_receipts', 'SELECT') AND
              has_table_privilege('lucid_memory.history_prune_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.assistant_keys', 'SELECT') AND
+             has_table_privilege('lucid_memory.assistant_keys', 'INSERT') AND
+             has_table_privilege('lucid_memory.assistant_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.assistant_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.lexical_recall_receipts', 'INSERT') AND
              NOT has_table_privilege('lucid_memory.lexical_recall_receipts', 'SELECT,UPDATE,DELETE,TRUNCATE') AND
              has_function_privilege('lucid_memory.valid_history_prune_audit_effects(jsonb)', 'EXECUTE') AND
