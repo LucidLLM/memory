@@ -18,6 +18,7 @@ File-mode credentials can select a role with the [standalone configuration](oper
 | `write` | All reads plus create, patch, delete and semantic indexing |
 | `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes, expired history pruning and reviewed memory erasure |
 | `auditor` | Read an audit event header or a bounded mutation range for the credential's configured workspace and user |
+| `assistant_writer` | None. Reserved in the development version for [reviewed preferences](decisions/0003-reviewed-assistant-writes.md). |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
 

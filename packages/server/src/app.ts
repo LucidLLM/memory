@@ -240,6 +240,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         if (operation.protected) {
           const role = authenticated?.role === undefined ? "admin" : authenticated.role;
           const required = operation.permission;
+          if (role === "assistant_writer") throw forbidden();
           if (role === "auditor" || required === "auditor") {
             if (role !== required) throw forbidden();
           } else if (memoryRoles.indexOf(role) < memoryRoles.indexOf(required)) {

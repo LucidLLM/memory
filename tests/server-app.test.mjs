@@ -78,12 +78,14 @@ test("every protected operation enforces its role before parsing inputs or acces
   const workspace = "synthetic-workspace";
   const keyFor = (role) => `synthetic-${role}-${"a".repeat(32)}`;
   const cursorSecret = "synthetic-permission-cursor-secret";
-  const entries = [...roles, "unscoped", "auditor"].map((role) => ({
+  const fileRoles = [...roles, "unscoped", "auditor", "assistant_writer"];
+  const entries = fileRoles.map((role) => ({
     key_sha256: createHash("sha256").update(keyFor(role)).digest("hex"),
     principal_id: "synthetic-host",
     workspace_id: workspace,
     ...(role === "unscoped" ? {} : { role }),
-    ...(role === "auditor" ? { user_id: "synthetic-subject" } : {}),
+    ...(role === "auditor" || role === "assistant_writer" ? { user_id: "synthetic-subject" } : {}),
+    ...(role === "assistant_writer" ? { namespace: "preferences" } : {}),
   }));
   const accesses = [];
   const pool = new Proxy({}, {
@@ -121,7 +123,7 @@ test("every protected operation enforces its role before parsing inputs or acces
     assert.equal(operation.permission, required, operation.id);
     assert.ok(operation.errors.includes(403));
     error(await request(address, path + "?malformed", { method }), 401, "unauthenticated");
-    for (const [index, role] of [...roles, "unscoped", "auditor", "malformed-adapter"].entries()) {
+    for (const [index, role] of [...fileRoles, "malformed-adapter"].entries()) {
       const response = await request(address, path + "?malformed", { method, key: keyFor(role) });
       const allowed = required === "auditor" ? role === "auditor" : index <= roles.length && index >= roles.indexOf(required);
       if (!allowed) {

@@ -1,5 +1,9 @@
 # Development log
 
+## Reserved assistant credential
+
+The [credential file](docs/operations.md#rotate-bearers-with-a-credential-file) now accepts `assistant_writer` with one user and namespace. It grants no current memory or audit operation. Tests cover rotation, invalid reloads, restart and denial before input validation or receipt replay. The assistant remains read-only.
+
 ## Reviewed preference payloads
 
 The contracts package now validates [proposed assistant requests and results](docs/contracts.md#proposed-assistant-payloads) offline. Shared fixtures cover scoped lookups, guarded changes and mismatched receipts. The HTTP routes, credential roles and SDK methods stay unchanged.

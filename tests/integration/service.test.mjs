@@ -4035,12 +4035,17 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const overlapBearer = randomBytes(32).toString("hex");
   const expiredBearer = randomBytes(32).toString("hex");
   const readerBearer = randomBytes(32).toString("hex");
+  const assistantBearer = randomBytes(32).toString("hex");
   const credential = (key, workspaceId = workspace, principalId = "legacy") => ({
     key_sha256: createHash("sha256").update(key).digest("hex"), workspace_id: workspaceId, principal_id: principalId,
   });
   const oldCredential = credential(replacementBearer);
   const newCredential = { ...credential(overlapBearer), role: "write" };
   const readerCredential = { ...credential(readerBearer), role: "read" };
+  const assistantCredential = {
+    ...credential(assistantBearer, workspace, "synthetic-review-host"),
+    role: "assistant_writer", user_id: drainOwner, namespace: "synthetic-preferences",
+  };
   const expiredCredential = { ...credential(expiredBearer), not_after: "2000-01-01T00:00:00Z" };
   const otherCredential = credential(workspaceBKey, "fixture-workspace-b", "synthetic-other-host");
   const privateInvalidFile = "{synthetic-private-credential-file-marker";
@@ -4067,11 +4072,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     status(await request(service, "/ready"), 200, "Status");
   }
 
-  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential, readerCredential];
+  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential, readerCredential, assistantCredential];
   const stillServing = Promise.all(Array.from({ length: 12 }, () => byId(service, replacementBearer, drainOwner, drainedReceipt.id)));
   void stillServing.catch(() => {});
   await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
   assert.ok((await stillServing).every((result) => result.status === 200));
+  error(await byId(service, assistantBearer, drainOwner, drainedReceipt.id), 403, "forbidden");
+  await reloadCredentials(JSON.stringify([{ ...assistantCredential, namespace: "Invalid" }]), "credentials_reload_failed");
+  error(await add(service, assistantBearer, drainOwner, drainKey, drainText), 403, "forbidden");
   const overlappingReceipts = await Promise.all([replacementBearer, overlapBearer].map((key) =>
     add(service, key, drainOwner, drainKey, drainText)));
   assert.ok(overlappingReceipts.every((result) => isDeepStrictEqual(status(result, 201, "Receipt"), drainedReceipt)));
@@ -4102,6 +4110,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const demoted = { ...newCredential, role: "read" };
   const demotedSnapshot = [oldCredential, demoted, expiredCredential, otherCredential, readerCredential];
   await reloadCredentials(JSON.stringify(demotedSnapshot), "credentials_reloaded");
+  error(await byId(service, assistantBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
   status(await byId(service, overlapBearer, drainOwner, drainedReceipt.id), 200, "Memory");
   error(await add(service, overlapBearer, drainOwner, drainKey, drainText), 403, "forbidden");
   await reloadCredentials(JSON.stringify([{ ...newCredential, role: "synthetic-invalid-role" }]), "credentials_reload_failed");
@@ -4121,6 +4130,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const retiredPid = child.pid;
   await restartWith(fileEnv);
   assert.notEqual(child.pid, retiredPid, "Persisted replacement is usable on a fresh start.");
+  error(await byId(service, assistantBearer, drainOwner, drainedReceipt.id), 403, "forbidden");
   assert.ok(isDeepStrictEqual(status(await add(service, overlapBearer, drainOwner, drainKey, drainText), 201, "Receipt"), drainedReceipt));
   await assertDrainedCreate("File rotation, restart and replay must keep one linked record and receipt.");
   assert.deepEqual((await database.query(bootQuery)).rows[0].started, databaseBeforeRotation);
@@ -4131,6 +4141,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));
   const rotationPrivate = [overlapBearer, expiredBearer, readerBearer, keysFile, privateInvalidFile, otherCredential.principal_id,
+    assistantBearer, assistantCredential.principal_id, assistantCredential.namespace,
     "synthetic-invalid-role", "service:fixture-rotated-assertion",
     ...overlapping.map(({ key_sha256 }) => key_sha256)];
   for (const privateValue of [...rotationPrivate, ...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,

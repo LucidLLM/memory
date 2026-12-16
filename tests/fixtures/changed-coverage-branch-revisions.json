@@ -3283,6 +3283,26 @@
           ]
         }
       ]
+    },
+    "a7de7e0815c0eb1a1af8bcc45ae7578517c08fa8ba41b52f446b6d418042a2be": {
+      "reviews": [
+        {
+          "owners": [
+            214,
+            240,
+            243
+          ],
+          "anchors": {
+            "214": 1,
+            "240": 1,
+            "243": 4
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/credentials.ts": {
@@ -3456,6 +3476,28 @@
             "overlapping credentials keep independent roles and stable principal identity",
             "credential registry rejects invalid snapshots atomically with a fixed diagnostic",
             "credential registry preserves stable workspace principal across overlap, expiry and removal",
+            "auditor credentials require one explicit bounded subject and preserve valid rotation snapshots"
+          ]
+        }
+      ]
+    },
+    "58ed220f683f3538c590129e14b6b6fc25032490e8d73b46d2a449192040deb5": {
+      "reviews": [
+        {
+          "owners": [
+            86,
+            88,
+            95
+          ],
+          "anchors": {
+            "86": 1,
+            "88": 3,
+            "90": 1,
+            "94": 1,
+            "95": 2
+          },
+          "checks": [
+            "assistant writer rotation preserves an exact subject and namespace or rejects the whole snapshot",
             "auditor credentials require one explicit bounded subject and preserve valid rotation snapshots"
           ]
         }
