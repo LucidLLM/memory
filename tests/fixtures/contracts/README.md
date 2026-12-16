@@ -9,3 +9,5 @@ This directory contains the fixture design. The first planned fixture set lands 
 [Phase 1A vectors](phase-1a.json) exercise the runtime and generated schemas. Vectors marked `runtimeOnly` cover rules such as UTF-8, safe integers and whitespace that the generated schema documents as service constraints.
 
 [Phase 1B SDK wire vectors](sdk-http.json) specify public method inputs, transmitted HTTP requests and safe response outcomes. Both SDK unit suites read the same fixture.
+
+[Proposed assistant payloads](assistant.json) use named schema vectors and request/receipt pairs. A pair can fail even when each payload is individually valid. These offline fixtures cover the [reviewed preference proposal](../../../docs/contracts.md#proposed-assistant-payloads) before HTTP or SDK support.

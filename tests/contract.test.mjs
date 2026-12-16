@@ -5,7 +5,7 @@ import test from "node:test";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { limits, operations, schemas } from "@lucidllm/memory-contracts";
+import { limits, matchesAssistantApplyReceipt, operations, schemas } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, normalizeEmbedding, planConsolidation } from "@lucidllm/memory-core";
 import { databaseUrl, readSettings } from "../services/memory/dist/config.js";
 import { ollamaEmbedding } from "../services/memory/dist/embedding.js";
@@ -16,6 +16,7 @@ import { listCursors, readCursorPosition } from "../packages/server/dist/cursor.
 
 const load = async (path) => JSON.parse(await readFile(path, "utf8"));
 const fixtures = await load("tests/fixtures/contracts/phase-1a.json");
+const assistant = await load("tests/fixtures/contracts/assistant.json");
 const reference = await load("docs/schemas/memory.schema.json");
 const api = await load("docs/schemas/openapi.json");
 
@@ -52,7 +53,7 @@ test("shared vectors agree with runtime and generated JSON schemas", async () =>
   });
   const sdkFixtures = await load("tests/fixtures/contracts/sdk-http.json");
   const auditRange = sdkFixtures.vectors.find(({ call }) => call === "get_audit_event_range");
-  for (const vector of [...fixtures.schemas, {
+  for (const vector of [...fixtures.schemas, ...assistant.schemas, {
     schema: "AuditEventRange", input: auditRange.response.body, valid: true,
   }]) {
     assert.equal(schemas[vector.schema].safeParse(vector.input).success, vector.valid, JSON.stringify(vector));
@@ -60,6 +61,15 @@ test("shared vectors agree with runtime and generated JSON schemas", async () =>
       const validate = ajv.compile({ $defs: reference.$defs, $ref: `#/$defs/${vector.schema}` });
       assert.equal(validate(vector.input), vector.valid, JSON.stringify(vector));
     }
+  }
+});
+
+test("reviewed assistant receipts match the requested action, target and revision", () => {
+  const inputs = new Map(assistant.schemas.map(({ name, input }) => [name, input]));
+  for (const { request, receipt, matches } of assistant.pairs) {
+    const change = schemas.AssistantApplyInput.parse(inputs.get(request));
+    const result = schemas.AssistantApplyReceipt.parse(inputs.get(receipt));
+    assert.equal(matchesAssistantApplyReceipt(change, result), matches, request + " / " + receipt);
   }
 });
 

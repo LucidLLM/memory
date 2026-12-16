@@ -1,5 +1,9 @@
 # Development log
 
+## Reviewed preference payloads
+
+The contracts package now validates [proposed assistant requests and results](docs/contracts.md#proposed-assistant-payloads) offline. Shared fixtures cover scoped lookups, guarded changes and mismatched receipts. The HTTP routes, credential roles and SDK methods stay unchanged.
+
 ## Assistant storage
 
 Schema 27 adds scoped logical keys and content-free receipts for [reviewed preferences](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout). The current service requires the [migration and refreshed grants](docs/operations.md#upgrade-and-rollback). Existing records keep their IDs and create receipts. No keys are inferred from metadata. The dashboard assistant, MCP and LangGraph remain read-only.

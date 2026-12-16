@@ -1465,6 +1465,30 @@
           ]
         }
       ]
+    },
+    "9433971ad7fccf23bc503f0cbe5176e1a8c5a9c42ee49fcf18ae887d521ba8a4": {
+      "reviews": [
+        {
+          "owners": [
+            279,
+            465,
+            466,
+            467,
+            468
+          ],
+          "anchors": {
+            "279": 2,
+            "465": 3,
+            "466": 2,
+            "467": 3,
+            "468": 1
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "reviewed assistant receipts match the requested action, target and revision"
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/app.ts": {

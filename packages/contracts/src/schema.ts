@@ -251,7 +251,34 @@ const searchExplanation = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("semantic"), matched_on: z.literal("live_embedding"), ...sourceFilter }),
 ]);
 
+const actorId = z.string().min(1).max(128).regex(/^[A-Za-z0-9._~:-]+(?![\s\S])/);
+const assistantScope = {
+  user_id: userId,
+  namespace: z.string().regex(/^[a-z0-9_-]{1,64}(?![\s\S])/),
+  key: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![\s\S])/),
+};
+const assistantReview = { ...assistantScope, actor: actorId, expires_at: creationCutoff };
+const assistantTarget = { id: uuid, revision: uuid };
+const assistantGuard = z.strictObject(assistantTarget);
+const sameUuid = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
+
 export const schemas = {
+  AssistantResolveInput: z.strictObject(assistantScope).meta({
+    description: "Proposed assistant lookup for a single logical key. No HTTP route is enabled.",
+  }),
+  AssistantResolveResult: z.discriminatedUnion("state", [
+    z.strictObject({ state: z.enum(["absent", "retired"]) }),
+    z.strictObject({ state: z.literal("live"), ...assistantTarget }),
+  ]).meta({ description: "Proposed assistant lookup result. A retired key remains allocated." }),
+  AssistantApplyInput: z.discriminatedUnion("action", [
+    z.strictObject({ ...assistantReview, action: z.literal("put"), expected: z.union([z.literal("absent"), assistantGuard]), text }),
+    z.strictObject({ ...assistantReview, action: z.literal("delete"), expected: assistantGuard }),
+  ]).meta({ description: "Proposed reviewed preference change. No HTTP route is enabled." }),
+  AssistantApplyReceipt: z.strictObject({
+    outcome: z.enum(["created", "corrected", "deleted"]), ...assistantTarget, sequence: auditSequence,
+  }).refine(({ outcome, id, revision }) => outcome !== "created" || sameUuid(id, revision)).meta({
+    description: "Proposed content-free result. A created record starts with its ID as its revision.",
+  }),
   Add: z.strictObject({
     user_id: userId, text, metadata: metadata.optional(), source_ref: sourceReference.optional(),
     evidence_refs: attachedEvidence.optional(),
@@ -331,7 +358,7 @@ export const schemas = {
   EvidenceWithdrawalApplyInput: z.strictObject({
     ...evidenceWithdrawalScope,
     review_token: reviewToken,
-    actor: z.string().min(1).max(128).regex(/^[A-Za-z0-9._~:-]+(?![\s\S])/).optional().meta({
+    actor: actorId.optional().meta({
       description: "Opaque actor ID asserted by the trusted host. It does not authenticate the actor or affect scope or replay.",
     }),
     items: z.array(z.strictObject({ id: uuid, revision: uuid })).max(limits.maxPage)
@@ -425,6 +452,21 @@ export const schemas = {
     }),
   }),
 } as const;
+
+export type AssistantResolveInput = z.infer<typeof schemas.AssistantResolveInput>;
+export type AssistantResolveResult = z.infer<typeof schemas.AssistantResolveResult>;
+export type AssistantApplyInput = z.infer<typeof schemas.AssistantApplyInput>;
+export type AssistantApplyReceipt = z.infer<typeof schemas.AssistantApplyReceipt>;
+
+/** Compare a validated receipt with the reviewed request, including the removed revision on deletion. */
+export function matchesAssistantApplyReceipt(
+  { action, expected }: AssistantApplyInput, { outcome, id, revision }: AssistantApplyReceipt,
+): boolean {
+  if (expected === "absent") return outcome === "created" && sameUuid(id, revision);
+  if (!sameUuid(id, expected.id)) return false;
+  if (action === "delete") return outcome === "deleted" && sameUuid(revision, expected.revision);
+  return outcome === "corrected" && !sameUuid(revision, expected.revision);
+}
 
 export type AuditEventHeader = Pick<z.infer<typeof auditEventHeader>, "workspace_id" | "user_id" | "sequence" |
   "format_version" | "operation" | "occurred_at" | "principal_id" | "previous_hash" | "event_hash">;

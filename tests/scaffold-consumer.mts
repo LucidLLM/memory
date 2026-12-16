@@ -1,4 +1,5 @@
-import { contractState, schemas, type Add, type ScaffoldState } from "@lucidllm/memory-contracts";
+import { contractState, matchesAssistantApplyReceipt, schemas, type Add, type AssistantApplyInput,
+  type AssistantApplyReceipt, type AssistantResolveInput, type AssistantResolveResult, type ScaffoldState } from "@lucidllm/memory-contracts";
 import { addFingerprint, coreState } from "@lucidllm/memory-core";
 import { createCredentialRegistry, createMemoryApp, createReadinessMonitor, serverState, type CredentialRegistry,
   type MemoryAppCredentialOptions, type MemoryAppOptions, type ReadinessGate } from "@lucidllm/memory-server";
@@ -15,6 +16,16 @@ export const states: ScaffoldState[] = [
   browserClientState,
   reactState,
 ];
+
+export function checkAssistantReview(scope: AssistantResolveInput, result: AssistantResolveResult,
+  receipt: AssistantApplyReceipt): boolean {
+  if (result.state !== "live") return false;
+  const input: AssistantApplyInput = {
+    ...scope, actor: "reviewer", expires_at: "2026-12-16T12:05:00.000Z", action: "delete",
+    expected: { id: result.id, revision: result.revision },
+  };
+  return matchesAssistantApplyReceipt(input, receipt);
+}
 
 export const typedAdd: Add = schemas.Add.parse({ user_id: "fixture", text: "synthetic" });
 export const typedFingerprint: string = addFingerprint(typedAdd);

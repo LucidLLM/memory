@@ -59,6 +59,16 @@ The generated files are release artifacts checked into source after generation e
 
 Give fixtures stable semantic names such as `add-explicit-fact`, `idempotency-conflict`, and `list-next-page`. Keep contract vectors deterministic and runnable offline. Live state checks use independent test workspaces and synthetic users so ordering and existence results stay meaningful.
 
+## Proposed assistant payloads
+
+The [reviewed preference proposal](decisions/0003-reviewed-assistant-writes.md) has four offline validators in the development version of `@lucidllm/memory-contracts`. The generated references include their definitions. HTTP v1 has no assistant routes, the SDKs expose no corresponding methods and the assistant remains read-only.
+
+- `AssistantResolveInput` requires a user, namespace and lowercase UUIDv4 key. Only a live `AssistantResolveResult` carries a record ID and revision. A retired key cannot be reused.
+- `AssistantApplyInput` adds the host’s actor assertion and UTC expiry. A put requires text and either an absence guard or an exact ID and revision. A delete requires the pair and forbids text. All four payloads reject extra fields, including workspace and principal assertions.
+- Parse the request and `AssistantApplyReceipt` before calling `matchesAssistantApplyReceipt(request, receipt)`. The helper compares record UUIDs case-insensitively. A create starts at the record ID, a correction changes the reviewed revision on the same record and a deletion returns the removed revision.
+
+The [shared vectors](../tests/fixtures/contracts/assistant.json) distinguish shape checks from request and receipt comparisons. Runtime validation also enforces UTF-8 limits, nonblank strings, the signed 64-bit sequence ceiling and equality of the initial revision and ID. Expiry validation checks syntax only. The proposed service must authorize the scope, check replay and enforce the time window after locking.
+
 ## Compatibility
 
 Track HTTP majors, persisted database migration versions, and package versions independently. `/v1` is the native Memory API. Treat renames, incompatible auth changes, new required fields, changed cursor semantics, and changed success or error behavior as compatibility decisions. Define forward compatibility for additive response properties and unknown error code strings while preserving established behavior and required fields. A v1 client must be able to report an unfamiliar structured error safely.
