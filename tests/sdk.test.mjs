@@ -281,6 +281,35 @@ test("TypeScript hold requires a replay key and rejects malformed or mismatched 
   assert.equal(browser.setHistoryHold, undefined);
 });
 
+test("assistant resolution is server-only and refuses invalid scopes, malformed results and unsupported routes", async () => {
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/assistant.json", "utf8"));
+  const args = schemas.find(({ name }) => name === "resolve").input;
+  const input = publicArgs("resolve_assistant_key", args)[0];
+  const calls = [];
+  let next;
+  const sdk = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (url, init) => {
+    calls.push([url, init.method]);
+    return next;
+  } });
+  assert.equal(createHostMemoryClient({ basePath: "/memory-host" }).resolveAssistantKey, undefined);
+  for (const vector of schemas.filter(({ schema, valid }) => schema === "AssistantResolveInput" && !valid)) {
+    await assert.rejects(sdk.resolveAssistantKey(...publicArgs("resolve_assistant_key", vector.input)), { kind: "validation" });
+  }
+  assert.equal(calls.length, 0);
+  for (const vector of schemas.filter(({ schema }) => schema === "AssistantResolveResult")) {
+    next = response(200, vector.input);
+    const result = sdk.resolveAssistantKey(input);
+    if (vector.valid) assert.deepEqual(await result, vector.input);
+    else await assert.rejects(result, { kind: "response", requestId: sampleId });
+  }
+  for (const [status, code] of [[403, "forbidden"], [404, "not_found"], [503, "unavailable"]]) {
+    next = response(status, { error: { code, message: "Rejected.", request_id: sampleId } });
+    calls.length = 0;
+    await assert.rejects(sdk.resolveAssistantKey(input), { kind: "http", status, code, retryable: status === 503 });
+    assert.deepEqual(calls, [[address + "/v1/assistant/resolve", "POST"]]);
+  }
+});
+
 test("TypeScript executes shared routes, status and cross-language mapping vectors", async () => {
   for (const vector of fixture.vectors) {
     const incoming = vector.response;
@@ -301,6 +330,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
       return response(incoming.status, incoming.body);
     } });
     const methods = {
+      resolve_assistant_key: "resolveAssistantKey",
       get_audit_event_header: "getAuditEventHeader", get_audit_event_range: "getAuditEventRange",
       set_history_hold: "setHistoryHold", prune_history: "pruneHistory", erase_memory: "eraseMemory",
       lookup_evidence: "lookupEvidence", preview_evidence_withdrawal: "previewEvidenceWithdrawal",
@@ -313,6 +343,7 @@ test("TypeScript executes shared routes, status and cross-language mapping vecto
     const method = methods[vector.call] ?? vector.call;
     const result = await sdk[method](...publicArgs(vector.call, vector.args));
     assert.equal(sent, 1);
+    if (vector.call === "resolve_assistant_key") assert.deepEqual(result, incoming.body);
     if (vector.call === "get_audit_event_header") assert.deepEqual(result, {
       workspaceId: incoming.body.workspace_id, userId: incoming.body.user_id, sequence: incoming.body.sequence,
       formatVersion: incoming.body.format_version, operation: incoming.body.operation, occurredAt: incoming.body.occurred_at,

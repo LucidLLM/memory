@@ -20,6 +20,13 @@ class Status:
 
 
 @dataclass(frozen=True, slots=True)
+class AssistantResolveResult:
+    state: Literal["absent", "retired", "live"]
+    id: str | None = None
+    revision: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AuditEventHeader:
     workspace_id: str
     user_id: str

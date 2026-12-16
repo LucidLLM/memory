@@ -199,7 +199,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
     next();
   });
 
-  for (const prefix of ["/v1/memories", "/v1/audit"]) {
+  for (const prefix of ["/v1/memories", "/v1/audit", "/v1/assistant"]) {
     app.use(prefix, (request: Request, response: Response, next: NextFunction) => {
       response.locals.route = prefix;
       try {
@@ -240,8 +240,8 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         if (operation.protected) {
           const role = authenticated?.role === undefined ? "admin" : authenticated.role;
           const required = operation.permission;
-          if (role === "assistant_writer") throw forbidden();
-          if (role === "auditor" || required === "auditor") {
+          if (role === "assistant_writer" || required === "assistant_writer" ||
+              role === "auditor" || required === "auditor") {
             if (role !== required) throw forbidden();
           } else if (memoryRoles.indexOf(role) < memoryRoles.indexOf(required)) {
             throw forbidden();
@@ -257,6 +257,14 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         }
         const authority = requireAuthority(workspaceValue);
         switch (operation.id) {
+          case "resolveAssistantKey": {
+            const body = parse(schemas.AssistantResolveInput, await readJson(request, response));
+            if (body.user_id !== authenticated?.user || body.namespace !== authenticated.namespace) throw forbidden();
+            await requireReady();
+            const result = await store.resolveAssistantKey({ workspace: authority, user: body.user_id }, body.namespace, body.key);
+            response.status(200).json(result);
+            return;
+          }
           case "getAuditEventRange": {
             const { user_id } = parse(schemas.UserQuery, { user_id: query.user_id });
             if (user_id !== authenticated?.user) throw forbidden();

@@ -9,7 +9,7 @@ import httpx
 
 from . import wire
 from .models import (
-    AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
+    AssistantResolveResult, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
     EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -204,6 +204,11 @@ class AsyncMemoryClient:
     ) -> Memory:
         return await self._request(wire.get, user_id, id, as_of, timeout=timeout)
 
+    async def resolve_assistant_key(
+        self, *, user_id: str, namespace: str, key: str, timeout: float | None = None,
+    ) -> AssistantResolveResult:
+        return await self._request(wire.resolve_assistant_key, user_id, namespace, key, timeout=timeout)
+
     async def get_audit_event_range(
         self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,
     ) -> builtins.list[AuditEvent]:
@@ -382,6 +387,11 @@ class MemoryClient:
         self, *, user_id: str, id: str, as_of: str | wire.Unset = wire.UNSET, timeout: float | None = None,
     ) -> Memory:
         return self._run(self._async.get, user_id=user_id, id=id, as_of=as_of, timeout=timeout)
+
+    def resolve_assistant_key(
+        self, *, user_id: str, namespace: str, key: str, timeout: float | None = None,
+    ) -> AssistantResolveResult:
+        return self._run(self._async.resolve_assistant_key, user_id=user_id, namespace=namespace, key=key, timeout=timeout)
 
     def get_audit_event_range(
         self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,

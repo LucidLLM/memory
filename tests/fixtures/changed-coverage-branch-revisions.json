@@ -1238,6 +1238,23 @@
           ]
         }
       ]
+    },
+    "fa072a77d522e6b60dc7a20b256e48c5fdbaf0fe923ae554771bfe6722cb8268": {
+      "reviews": [
+        {
+          "owners": [
+            47
+          ],
+          "anchors": {
+            "47": 3,
+            "48": 2
+          },
+          "checks": [
+            "TypeScript executes shared routes, status and cross-language mapping vectors",
+            "assistant resolution is server-only and refuses invalid scopes, malformed results and unsupported routes"
+          ]
+        }
+      ]
     }
   },
   "packages/contracts/src/schema.ts": {
@@ -1467,6 +1484,30 @@
       ]
     },
     "9433971ad7fccf23bc503f0cbe5176e1a8c5a9c42ee49fcf18ae887d521ba8a4": {
+      "reviews": [
+        {
+          "owners": [
+            279,
+            465,
+            466,
+            467,
+            468
+          ],
+          "anchors": {
+            "279": 2,
+            "465": 3,
+            "466": 2,
+            "467": 3,
+            "468": 1
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "reviewed assistant receipts match the requested action, target and revision"
+          ]
+        }
+      ]
+    },
+    "3b9f4e9b14301ff191793c37579b3296fbb1745744c956f8890aa4d18e157ce2": {
       "reviews": [
         {
           "owners": [
@@ -3300,6 +3341,35 @@
           "checks": [
             "every protected operation enforces its role before parsing inputs or accessing dependencies",
             "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
+    "2639a56a1c0ac131a471f34dee5ae6674d02e0136904b36c275d9f6d971ec8d5": {
+      "reviews": [
+        {
+          "owners": [
+            202,
+            214,
+            240,
+            243,
+            259,
+            262
+          ],
+          "anchors": {
+            "202": 1,
+            "214": 1,
+            "240": 1,
+            "243": 2,
+            "244": 3,
+            "245": 1,
+            "260": 1,
+            "262": 4
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "assistant resolution checks the user and namespace before readiness and sends one scoped query",
+            "assistant storage upgrades schema 26 and enforces scoped bindings and receipts"
           ]
         }
       ]
@@ -6265,6 +6335,24 @@
             "Evidence withdrawal verified: keyword and semantic recall, live profiles, surviving evidence and blocked reattachment.",
             "Evidence withdrawal verified: durable receipt replay and least-privilege readiness survived standalone restart.",
             "compiled service and migration commands use a real isolated PostgreSQL 16 database"
+          ]
+        }
+      ]
+    },
+    "62174ed2e16511e9e2808c8fec0cd0531da0aab8a51d3514e49e140aa156bff9": {
+      "reviews": [
+        {
+          "owners": [
+            156,
+            157
+          ],
+          "anchors": {
+            "156": 2,
+            "157": 3
+          },
+          "checks": [
+            "assistant resolution checks the user and namespace before readiness and sends one scoped query",
+            "assistant storage upgrades schema 26 and enforces scoped bindings and receipts"
           ]
         }
       ]

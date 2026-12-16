@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
+import { limits, type Add, type AssistantResolveResult, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
   type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type HistoryHoldReceipt, type HistoryPruneReceipt } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
@@ -144,6 +144,19 @@ export class MemoryStore {
     private readonly pool: Pool, private readonly cursorSecret: string, private readonly pointInTimeReads = false,
     private readonly historyRetentionDays?: number,
   ) {}
+
+  async resolveAssistantKey(scope: Scope, namespace: string, key: string): Promise<AssistantResolveResult> {
+    const { rows: [binding] } = await this.pool.query<{ id: string; revision: string; retired: boolean }>(`
+      SELECT m.id, coalesce(m.edit_revision, m.id) AS revision, m.deleted_at IS NOT NULL AS retired
+      FROM lucid_memory.assistant_keys AS k
+      JOIN lucid_memory.memories AS m
+        ON (m.workspace_id, m.user_id, m.id) = (k.workspace_id, k.user_id, k.memory_id)
+      WHERE k.workspace_id = $1 AND k.user_id = $2 AND k.namespace = $3 AND k.key = $4
+    `, [scope.workspace, scope.user, namespace, key]);
+    if (!binding) return { state: "absent" };
+    if (binding.retired) return { state: "retired" };
+    return { state: "live", id: binding.id, revision: binding.revision };
+  }
 
   async add(scope: Scope, principalId: string, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
     const fingerprint = addFingerprint(input);

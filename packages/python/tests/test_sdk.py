@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AsyncMemoryClient, AuditEvent, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
+    AssistantResolveResult, AsyncMemoryClient, AuditEvent, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -43,6 +43,8 @@ def check_request(request, vector):
 
 
 def check_result(which, result, wire):
+    if which == "resolve_assistant_key":
+        assert result == AssistantResolveResult(**wire)
     if which == "prune_history":
         assert result == HistoryPruneReceipt(pruned_count=wire["pruned_count"])
     if which == "set_history_hold":
@@ -176,6 +178,48 @@ def test_shared_sdk_vectors_in_sync_and_async(vector):
             check_result(vector["call"], await getattr(client, vector["call"])(**vector["args"]), vector["response"]["body"])
     asyncio.run(exercise())
     assert calls == [vector["request"]["method"]] * 2
+
+
+def test_assistant_resolution_refuses_invalid_scope_malformed_results_and_unsupported_routes():
+    cases = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/assistant.json").read_text())["schemas"]
+    args = next(case["input"] for case in cases if case["name"] == "resolve")
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        return reply(status, body)
+
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        for case in cases:
+            if case["schema"] != "AssistantResolveInput" or case["valid"]:
+                continue
+            if case["name"] == "asserted-workspace":
+                with pytest.raises(TypeError):
+                    client.resolve_assistant_key(**case["input"])
+            else:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.resolve_assistant_key(**case["input"])
+                assert failure.value.kind == "validation"
+        assert not calls
+        status = 200
+        for case in cases:
+            if case["schema"] != "AssistantResolveResult":
+                continue
+            body = case["input"]
+            if case["valid"]:
+                assert client.resolve_assistant_key(**args) == AssistantResolveResult(**body)
+            else:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.resolve_assistant_key(**args)
+                assert failure.value.kind == "response" and failure.value.request_id == _ID
+        for status, code in ((403, "forbidden"), (404, "not_found"), (503, "unavailable")):
+            body = {"error": {"code": code, "message": "Rejected.", "request_id": _ID}}
+            calls.clear()
+            with pytest.raises(MemoryApiError) as failure:
+                client.resolve_assistant_key(**args)
+            assert failure.value.kind == "http" and failure.value.code == code
+            assert failure.value.status == status and failure.value.retryable == (status == 503)
+            assert calls == [("POST", "/memory-host/v1/assistant/resolve")]
 
 
 def test_erase_validates_review_and_replays_with_the_original_key():

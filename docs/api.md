@@ -18,7 +18,7 @@ File-mode credentials can select a role with the [standalone configuration](oper
 | `write` | All reads plus create, patch, delete and semantic indexing |
 | `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes, expired history pruning and reviewed memory erasure |
 | `auditor` | Read an audit event header or a bounded mutation range for the credential's configured workspace and user |
-| `assistant_writer` | None. Reserved in the development version for [reviewed preferences](decisions/0003-reviewed-assistant-writes.md). |
+| `assistant_writer` | [Resolve one preference key](#resolve-an-assistant-key) for the configured workspace, user and namespace in the development version. |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
 
@@ -28,6 +28,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | --- | --- | --- |
 | `GET /health` | None | `200`, liveness status |
 | `GET /ready` | None | `200`, readiness status |
+| `POST /v1/assistant/resolve` | Body `{user_id,namespace,key}` | `200`, key state and, only if live, record ID and revision |
 | `GET /v1/audit/events` | Required query `user_id`, `start_sequence` and `end_sequence` | `200`, complete scoped array of audit events |
 | `GET /v1/audit/events/{sequence}` | Required query `user_id` | `200`, scoped audit event header |
 | `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?,evidence_refs?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
@@ -59,6 +60,26 @@ From schema revision 16, the first successful direct DELETE of a live record com
 Readiness and memory operations require writable PostgreSQL sessions with the expected schema and grants. A running process can still answer liveness while those routes return `503 unavailable`.
 
 A Memory record has `id`, `user_id`, `text`, `metadata`, `created_at` and `updated_at`. It includes `source_ref` on scoped reads when supplied at creation or inherited through an approved consolidation. Service revisions from E02 return an opaque UUID `revision` on every live record. Ordinary empty search results return `{"items":[]}`. Internal scope IDs, receipts, ranking implementation details and tombstone state stay inside the service.
+
+## Resolve an assistant key
+
+The development service on schema 27 accepts `POST /v1/assistant/resolve` with a dedicated [file credential](operations.md#rotate-bearers-with-a-credential-file). Send exactly these JSON fields and no query parameters.
+
+```json
+{"user_id":"demo","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"}
+```
+
+Only the `assistant_writer` role can resolve a key. The bearer supplies the workspace. Both the explicit user and namespace must match its bindings exactly or the service returns `403 forbidden` before lookup. Use 1 to 64 lowercase ASCII letters, digits, underscores or hyphens for the namespace and a lowercase UUIDv4 for the key. Invalid fields return `400 validation_error`.
+
+The service reads the binding and record together. A successful response contains exactly one of these shapes.
+
+| HTTP 200 body | Meaning |
+| --- | --- |
+| `{"state":"absent"}` | This scope has no binding for the key. Matching memory metadata does not establish one. |
+| `{"state":"live","id":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae","revision":"dd375c47-7965-4946-89c3-b1d530f168ff"}` | The binding identifies a live record at the returned revision. A subsequent edit or deletion can invalidate this snapshot. |
+| `{"state":"retired"}` | The bound record was deleted. The key remains allocated. |
+
+Resolution returns no memory content and creates no binding, receipt or audit event. Existing deployments start with empty bindings after migration. The [proposed write operation](decisions/0003-reviewed-assistant-writes.md) remains unavailable. An older service can return `404 not_found` for the route. Treat any failure as an unknown state. Never infer absence or fall back to a memory mutation.
 
 ## Read one memory at a point in time
 

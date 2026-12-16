@@ -61,7 +61,7 @@ Give fixtures stable semantic names such as `add-explicit-fact`, `idempotency-co
 
 ## Proposed assistant payloads
 
-The [reviewed preference proposal](decisions/0003-reviewed-assistant-writes.md) has four offline validators in the development version of `@lucidllm/memory-contracts`. The generated references include their definitions. HTTP v1 has no assistant routes, the SDKs expose no corresponding methods and the assistant remains read-only.
+The development service and both server-side SDKs support [assistant key resolution](api.md#resolve-an-assistant-key) on schema 27. The [reviewed write proposal](decisions/0003-reviewed-assistant-writes.md) has offline validators only for applying a change and checking its receipt. All four definitions appear in the generated references.
 
 - `AssistantResolveInput` requires a user, namespace and lowercase UUIDv4 key. Only a live `AssistantResolveResult` carries a record ID and revision. A retired key cannot be reused.
 - `AssistantApplyInput` adds the host’s actor assertion and UTC expiry. A put requires text and either an absence guard or an exact ID and revision. A delete requires the pair and forbids text. All four payloads reject extra fields, including workspace and principal assertions.

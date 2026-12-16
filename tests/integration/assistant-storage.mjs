@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import pg from "pg";
+import { createMemoryClient } from "@lucidllm/memory";
 import { addFingerprint } from "@lucidllm/memory-core";
-import { databaseStatus, migrate } from "@lucidllm/memory-server";
-import { add, byId, createServiceFixture, status } from "./service-fixture.mjs";
+import { createCredentialRegistry, createMemoryApp, databaseStatus, migrate } from "@lucidllm/memory-server";
+import { add, byId, closeServer, createServiceFixture, listen, status } from "./service-fixture.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -27,7 +29,7 @@ async function installSchema26(pool) {
 
 export async function proveAssistantStorage(t) {
   const fixture = createServiceFixture();
-  const { database, workspace, apiKey, workspaceBKey, connectionString } = await fixture.initialize().catch(async (error) => {
+  const { database, workspace, apiKey, workspaceBKey, cursorSecret, connectionString } = await fixture.initialize().catch(async (error) => {
     await fixture.close();
     throw error;
   });
@@ -100,7 +102,24 @@ export async function proveAssistantStorage(t) {
     assert.deepEqual(status(await byId(base, apiKey, user, id), 200, "Memory").metadata, metadata);
   }
 
-  // Exercise only storage constraints. Ordinary HTTP creates supply real scoped audit events.
+  const scopes = [
+    [workspace, user, "preferences"], [workspace, user, "settings"],
+    [workspace, "sibling", "preferences"], ["fixture-workspace-b", user, "preferences"],
+  ];
+  const tokens = scopes.map(() => randomUUID());
+  const credentialRegistry = createCredentialRegistry(scopes.map(([workspace_id, user_id, namespace], i) => ({
+    key_sha256: digest(tokens[i]), principal_id: "review-host", workspace_id, user_id, namespace, role: "assistant_writer",
+  })), cursorSecret);
+  const resolver = createServer(createMemoryApp({ pool: runtime, credentialRegistry, cursorSecret }));
+  const baseUrl = `http://127.0.0.1:${await listen(resolver)}`;
+  t.after(() => closeServer(resolver));
+  const resolve = (i, key = metadata.key) => createMemoryClient({ baseUrl, apiKey: tokens[i] }).resolveAssistantKey({
+    userId: scopes[i][1], namespace: scopes[i][2], key,
+  });
+  // Duplicate metadata from before migration does not allocate a key.
+  assert.deepEqual(await resolve(0), { state: "absent" });
+
+  // Seed explicit bindings. Ordinary HTTP creates supply real scoped audit events.
   const create = async (key, subject) => status(await add(base, key, subject, randomUUID(), "Synthetic binding"), 201, "Receipt").id;
   const first = await create(apiKey, user);
   const second = await create(apiKey, user);
@@ -120,6 +139,11 @@ export async function proveAssistantStorage(t) {
   await bind(second, "settings");
   await bind(sibling, "preferences", metadata.key, "sibling");
   await bind(other, "preferences", metadata.key, user, "fixture-workspace-b");
+  const ids = [first, second, sibling, other];
+  for (const [i, id] of ids.entries()) {
+    assert.deepEqual(await resolve(i), { state: "live", id, revision: id });
+    assert.deepEqual(await resolve(i, randomUUID()), { state: "absent" });
+  }
   const receipt = (id, sequence, requestKey, namespace = "preferences", owner = user, tenant = workspace) => runtime.query(`
     INSERT INTO lucid_memory.assistant_receipts
       (workspace_id, user_id, request_key_hash, fingerprint, namespace, principal_id, actor, outcome, memory_id, revision, sequence)
@@ -134,7 +158,15 @@ export async function proveAssistantStorage(t) {
   await assert.rejects(receipt(second, 2, "one", "settings"), { code: "23505" });
   await assert.rejects(receipt(first, 1, "two"), { code: "23505" });
   await receipt(second, 2, "two", "settings");
+  const updated = status(await byId(base, apiKey, user, first, "PATCH", {
+    text: "Synthetic correction", if_revision: first,
+  }), 200, "Memory");
+  assert.notEqual(updated.revision, first);
+  assert.deepEqual(await resolve(0), { state: "live", id: first, revision: updated.revision });
   status(await byId(base, apiKey, user, first, "DELETE"), 204);
+  assert.deepEqual(await resolve(0), { state: "retired" });
+  assert.deepEqual(await resolve(1), { state: "live", id: second, revision: second });
+  assert.equal((await runtime.query("SELECT count(*)::int AS n FROM lucid_memory.withdrawal_audit_events")).rows[0].n, 6);
   await assert.rejects(bind(legacy[0]), { code: "23505" });
   const { rows } = await runtime.query(`
     SELECT memory_id, deleted_at IS NOT NULL AS retired

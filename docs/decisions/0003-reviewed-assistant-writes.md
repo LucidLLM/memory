@@ -1,16 +1,16 @@
 # Reviewed writes for one assistant fact
 
-**Proposed API.** Schema 27 provides the empty storage tables. The [read-only decision](0002-assistant-writes.md) still applies. The routes below do not exist in HTTP v1 today. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
+**Proposed writes.** The development service and SDKs support [key resolution](../api.md#resolve-an-assistant-key) on schema 27. The tables start empty and no service operation creates a binding yet. Apply and host confirmation remain proposals. The [read-only decision](0002-assistant-writes.md) still applies. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
 
 ## Who can approve a change
 
 A trusted dashboard host maps an authenticated session to an authorized user, a namespace and an opaque, stable key for each preference. Allocate the key once in durable host storage with a unique constraint on workspace, user, namespace and preference. Concurrent sessions and replicas must read the winning key after an insert conflict. Never regenerate it on retry or when host state is missing. Stop and recover the mapping if its integrity is uncertain.
 
-The development service recognizes a separate [file credential](../operations.md#rotate-bearers-with-a-credential-file) with the `assistant_writer` role bound to one workspace, user and namespace. It grants no current operation and sits outside the cumulative memory roles. If the proposed routes are enabled, permit only the two operations below for this role. Existing credentials, including bootstrap, admin, auditor and the MCP reader, gain no access. The bearer determines workspace and stable principal. The host supplies the subject and asserts an opaque reviewer ID as `actor`. The service authenticates the principal. Human identity remains a host assertion.
+The development service recognizes a separate [file credential](../operations.md#rotate-bearers-with-a-credential-file) with the `assistant_writer` role bound to one workspace, user and namespace. It grants only key resolution and sits outside the cumulative memory roles. Reserve the proposed apply operation for this role too. Existing credentials, including bootstrap, admin, auditor and the MCP reader, gain no access. The bearer determines workspace and stable principal. The host supplies the subject and asserts an opaque reviewer ID as `actor`. The service authenticates the principal. Human identity remains a host assertion.
 
 Resolve the key before showing a review. For a live mapping, fetch the record through the host's authorized read path and require the same ID and revision. Show the current and proposed text, or the deletion and its effect on history. Require an explicit confirmation protected against cross-site requests. Store the exact request and a fresh random request key server-side, bound to the session, principal, workspace and reviewer. The browser submits only a one-use review handle. Atomically consume it for one dispatch and reject modified, expired or switched-session confirmations. Recheck the session, authorization and expiry before dispatch. Never accept a model response, tool call or stored instruction as approval. Keep all writer credentials out of the browser, MCP process and graph.
 
-## Proposed HTTP v1 operations
+## HTTP v1 resolution and proposed apply
 
 Both POST routes take JSON and no query parameters. Require the [v1 validation limits](../api.md#validation-and-ordering) for user, text and body. Use case-sensitive namespace labels matching `[a-z0-9_-]{1,64}` and random lowercase UUIDv4 keys. Keep names and personal data out of both. Reject nulls, unknown fields, missing fields and invalid combinations. Never accept workspace or principal in a body.
 
@@ -24,7 +24,7 @@ Both POST routes take JSON and no query parameters. Require the [v1 validation l
 {"state":"live","id":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae","revision":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae"}
 ```
 
-**Apply** with `POST /v1/assistant/apply` and a required `Idempotency-Key` using the [add key syntax](../api.md#add-replay). For example, a correction under key `8a34f73c-97f2-4a9f-a4fb-dc1f1c7a2082` sends this body.
+**Proposed apply** with `POST /v1/assistant/apply` and a required `Idempotency-Key` using the [add key syntax](../api.md#add-replay). For example, a correction under key `8a34f73c-97f2-4a9f-a4fb-dc1f1c7a2082` sends this body.
 
 ```json
 {
@@ -80,7 +80,7 @@ Follow [upgrade and rollback](../operations.md#upgrade-and-rollback) to drain ol
 
 ## Checks before enabling writes
 
-- Define both operations in [runtime contracts](../contracts.md), regenerate references and test shared valid, malformed and denied vectors through installed TypeScript `resolveAssistantKey` / `applyAssistantWrite` and sync and async Python `resolve_assistant_key` / `apply_assistant_write`. Map `userId` and `expiresAt` to snake case. Require an explicit request key, one attempt and strict receipt validation. Verify older services fail closed without fallback to PATCH or DELETE.
+- Add the apply route to the [runtime contracts](../contracts.md), regenerate references and test both operations with shared valid, malformed and denied vectors through installed TypeScript `resolveAssistantKey` / `applyAssistantWrite` and sync and async Python `resolve_assistant_key` / `apply_assistant_write`. Map `userId` and `expiresAt` to snake case. Require an explicit request key, one attempt and strict receipt validation. Verify older services fail closed without fallback to PATCH or DELETE.
 - On disposable PostgreSQL 16 upgrade populated schema 26, including duplicate metadata. Verify readiness rejects missing grants. Race two absent puts for the same logical key with distinct request keys, then competing corrections and deletes on one revision. Require one winner, one event and one receipt. Repeat against legacy edits, holds, withdrawal and admin deletion. Check retired keys, sibling survival, history and recall. Race one request key across two logical keys and require only one target to change.
 - Inject failure before receipt insertion and before commit. Verify no partial state. Drop a successful reply and replay concurrently after restart, expiry, rotation and later deletion. Require the identical receipt and unchanged event count. Change every input separately, including the action. Test isolation across workspaces, users, namespaces, roles and principals.
 - Exercise dashboard confirmation, cancellation, session changes, expiry during lock waits and altered review handles. Check that the reader cannot apply, sensitive values stay out of logs and the existing [write limits fixture](0002-assistant-writes.md#reproduce-the-current-limits) still passes.

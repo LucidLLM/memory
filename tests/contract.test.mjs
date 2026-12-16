@@ -29,6 +29,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.deepEqual(route.security, op.protected ? [{ bearer: [] }] : []);
     assert.equal(route.description, op.protected
       ? (op.permission === "auditor" ? "Requires the auditor credential role for the requested user scope."
+        : op.permission === "assistant_writer" ? "Requires the assistant_writer credential role for the requested user and namespace."
         : `Minimum Memory credential role: ${op.permission}.`)
       : undefined);
     assert.ok(route.responses[op.success].headers["X-Request-Id"]);
@@ -36,7 +37,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.deepEqual(Object.keys(route.responses).map(Number).sort(), [op.success, ...op.errors].sort());
   }
   for (const schema of [
-    "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
+    "AssistantResolveInput", "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
     "EvidenceWithdrawalPreviewInput", "EvidenceWithdrawalApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery", "AuditEventRangeQuery",
   ]) {
     assert.equal(reference.$defs[schema].properties.user_id["x-maxUtf8Bytes"], limits.user);

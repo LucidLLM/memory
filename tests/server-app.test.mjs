@@ -3,6 +3,7 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import express from "express";
 import { operations } from "@lucidllm/memory-contracts";
 import { createCredentialRegistry, createMemoryApp } from "@lucidllm/memory-server";
@@ -72,6 +73,7 @@ test("every protected operation enforces its role before parsing inputs or acces
     ],
     write: ["addMemory", "indexMemory", "patchMemory", "deleteMemory"],
     admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal", "setHistoryHold", "pruneHistory", "eraseMemory"],
+    assistant_writer: ["resolveAssistantKey"],
     auditor: ["getAuditEventHeader", "getAuditEventRange"],
   };
   const roles = ["read", "write", "admin"];
@@ -125,7 +127,7 @@ test("every protected operation enforces its role before parsing inputs or acces
     error(await request(address, path + "?malformed", { method }), 401, "unauthenticated");
     for (const [index, role] of [...fileRoles, "malformed-adapter"].entries()) {
       const response = await request(address, path + "?malformed", { method, key: keyFor(role) });
-      const allowed = required === "auditor" ? role === "auditor" : index <= roles.length && index >= roles.indexOf(required);
+      const allowed = roles.includes(required) ? index <= roles.length && index >= roles.indexOf(required) : role === required;
       if (!allowed) {
         assert.equal(error(response, 403, "forbidden"), "This credential cannot perform the requested operation.");
       } else {
@@ -134,6 +136,50 @@ test("every protected operation enforces its role before parsing inputs or acces
     }
   }
   assert.deepEqual(accesses, []);
+});
+
+test("assistant resolution checks the user and namespace before readiness and sends one scoped query", async (t) => {
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/assistant.json", "utf8"));
+  const input = schemas.find(({ name }) => name === "resolve").input;
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const key = "synthetic-assistant-" + "a".repeat(32);
+  const workspace = "synthetic-workspace";
+  const credentialRegistry = createCredentialRegistry([{
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: "synthetic-host",
+    workspace_id: workspace, role: "assistant_writer", user_id: input.user_id, namespace: input.namespace,
+  }], cursorSecret);
+  const queries = [];
+  let checks = 0;
+  let rows = [];
+  const server = createServer(createMemoryApp({
+    credentialRegistry, cursorSecret,
+    readiness: { isReady() { checks++; return true; } },
+    pool: { async query(sql, params) { queries.push({ sql, params }); return { rows }; } },
+  }));
+  const base = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const resolve = (body, options) => request(base, "/v1/assistant/resolve", { method: "POST", key, body, ...options });
+  for (const vector of schemas.filter(({ schema, valid }) => schema === "AssistantResolveInput" && !valid)) {
+    error(await resolve(vector.input), 400, "validation_error");
+  }
+  error(await request(base, "/v1/assistant/resolve?limit=1", { method: "POST", key, body: input }), 400, "validation_error");
+  error(await resolve(input, { headers: { "content-type": "text/plain" } }), 415, "unsupported_media_type");
+  error(await resolve({ ...input, key: "a".repeat(65_536) }), 413, "payload_too_large");
+  error(await resolve({ ...input, user_id: "Demo" }), 403, "forbidden");
+  error(await resolve({ ...input, namespace: "settings" }), 403, "forbidden");
+  assert.equal(checks, 0);
+  assert.deepEqual(queries, []);
+  assert.deepEqual((await resolve(input)).body, { state: "absent" });
+  const live = schemas.find(({ name }) => name === "live").input;
+  rows = [{ id: live.id, revision: live.revision, retired: false }];
+  assert.deepEqual((await resolve(input)).body, live);
+  rows[0].retired = true;
+  assert.deepEqual((await resolve(input)).body, { state: "retired" });
+  assert.equal(queries.length, 3);
+  for (const { sql, params } of queries) {
+    assert.deepEqual(params, [workspace, input.user_id, input.namespace, input.key]);
+    for (const value of params) assert.ok(!sql.includes(value));
+  }
 });
 
 test("auditor requests bind the explicit subject before readiness and validate bigint sequences", async (t) => {

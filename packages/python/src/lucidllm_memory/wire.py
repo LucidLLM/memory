@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from .models import (
-    AuditEffect, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
+    AssistantResolveResult, AuditEffect, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
     ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
     EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
@@ -45,6 +45,8 @@ _WITHDRAWAL_ACTOR = re.compile(r"[A-Za-z0-9._~:-]{1,128}")
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,512}")
 _SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _MEDIA = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.IGNORECASE)
+_ASSISTANT_RESOLVE = "/v1/assistant/resolve"
+_ASSISTANT_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _ROOT = "/v1/memories"
 _WITHDRAWAL_PATH = _ROOT + "/evidence/withdrawal"
 _CONSOLIDATION_SCAN = 256
@@ -74,7 +76,7 @@ class RequestSpec[T]:
     def read_only(self) -> bool:
         return self.method == "GET" or self.path in (
             _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",
-            _WITHDRAWAL_PATH + "/preview",
+            _WITHDRAWAL_PATH + "/preview", _ASSISTANT_RESOLVE,
         )
 
 
@@ -665,6 +667,23 @@ def _audit_sequence(value: object, *, genesis: bool = False) -> int:
     sequence = int(value)
     _require((genesis or sequence > 0) and sequence <= _AUDIT_MAX_SEQUENCE)
     return sequence
+
+
+def resolve_assistant_key(user_id: str, namespace: str, key: str) -> RequestSpec[AssistantResolveResult]:
+    _require(isinstance(namespace, str) and bool(re.fullmatch(r"[a-z0-9_-]{1,64}", namespace)))
+    _require(isinstance(key, str) and bool(_ASSISTANT_KEY.fullmatch(key)))
+
+    def decode(value: object) -> AssistantResolveResult:
+        data = _object(value)
+        state = data.get("state")
+        if state == "live":
+            _require(data.keys() == {"state", "id", "revision"})
+            return AssistantResolveResult("live", _uuid(data["id"]), _uuid(data["revision"]))
+        _require(data.keys() == {"state"} and state in ("absent", "retired"))
+        return AssistantResolveResult("absent" if state == "absent" else "retired")
+
+    return RequestSpec("POST", _ASSISTANT_RESOLVE, 200, decode,
+                       body={"user_id": _text(user_id, 256, user=True), "namespace": namespace, "key": key})
 
 
 def _audit_event_header(data: JsonObject, user_id: str, sequence: str) -> AuditEventHeader:

@@ -20,6 +20,7 @@ A downstream app reads service URL and key from its secret configuration, author
 | --- | --- | --- |
 | `health()` | Optional per-call deadline options. | Typed process liveness response. |
 | `ready()` | Optional per-call deadline options. | Typed service readiness response. |
+| `resolve_assistant_key(...)` | Keyword-only `user_id`, `namespace` and lowercase UUIDv4 `key` with an `assistant_writer` credential. | [`AssistantResolveResult`](api.md#resolve-an-assistant-key) with state `absent`, `retired` or `live`. |
 | `get_audit_event_range(...)` | Keyword-only `user_id`, exclusive `start_sequence` and inclusive `end_sequence` as decimal strings and a subject-bound auditor bearer. | Ordered `list[AuditEvent]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
 | `get_audit_event_header(...)` | Keyword-only `user_id`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, UTC `occurred_at`, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref`, `evidence_refs` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
@@ -51,6 +52,16 @@ Inspect an audit range with the subject-bound client. The async client accepts t
 ```python
 events = auditor_client.get_audit_event_range(user_id="example-user", start_sequence="0", end_sequence="3")
 ```
+
+## Resolve an assistant key
+
+On the development service with schema 27, configure a separate client for the exact user and namespace. Both clients send one request, reject extra response fields and propagate an unsupported route as an error. Only a live result supplies an ID and revision. Both fields are `None` otherwise.
+
+```python
+result = assistant_client.resolve_assistant_key(user_id=user_id, namespace="preferences", key=key)
+```
+
+Use `await` with the same arguments on `AsyncMemoryClient`.
 
 ## Explain a search
 

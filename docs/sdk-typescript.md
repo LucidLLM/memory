@@ -23,6 +23,7 @@ Construction validates configuration without making a network call. The factory 
 | --- | --- | --- |
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
+| `resolveAssistantKey(input, options?)` | Node only. `userId`, `namespace` and lowercase UUIDv4 `key` with an `assistant_writer` credential. | [`AssistantResolveResult`](api.md#resolve-an-assistant-key) with state `absent`, `retired` or `live`. |
 | `getAuditEventRange(input, options?)` | Explicit `userId`, exclusive `startSequence` and inclusive `endSequence` as decimal strings and a subject-bound auditor bearer. | Ordered `AuditEvent[]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
 | `getAuditEventHeader(input, options?)` | Explicit `userId`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, occurrence time, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`, `sourceRef` and `evidenceRefs`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
@@ -52,6 +53,18 @@ Create the direct Node client with the auditor bearer to inspect an authorized r
 
 ```ts
 const events = await auditorClient.getAuditEventRange({ userId: "example-user", startSequence: "0", endSequence: "3" });
+```
+
+## Resolve an assistant key
+
+On the development service with schema 27, use a separate Node client configured for the exact user and namespace. The browser client omits this method. The SDK sends one request, rejects extra response fields and propagates an unsupported route as an error.
+
+```ts
+const result = await assistantClient.resolveAssistantKey({ userId, namespace: "preferences", key });
+if (result.state === "live") {
+  const { id, revision } = result;
+  // Check both values against a separately authorized read before review.
+}
 ```
 
 ## Explain a search

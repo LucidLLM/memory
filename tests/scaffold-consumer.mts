@@ -43,6 +43,7 @@ export function buildReadiness(pool: MemoryAppOptions["pool"]): ReadinessGate & 
 
 const browser = createHostMemoryClient({ basePath: "/api/memory" });
 export const browserConsumer: HostMemoryClient = browser;
+export const browserAssistantResolveAbsent: "resolveAssistantKey" extends keyof typeof browser ? never : true = true;
 export const browserAuditRangeAbsent: "getAuditEventRange" extends keyof typeof browser ? never : true = true;
 
 export function lookupReferences(userId: string, evidenceRef: string): [Promise<EvidenceLookupPage>, Promise<EvidenceLookupPage>] {

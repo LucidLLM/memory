@@ -264,12 +264,12 @@ const sameUuid = (left: string, right: string) => left.toLowerCase() === right.t
 
 export const schemas = {
   AssistantResolveInput: z.strictObject(assistantScope).meta({
-    description: "Proposed assistant lookup for a single logical key. No HTTP route is enabled.",
+    description: "Resolve a logical key within the credential’s user and namespace.",
   }),
   AssistantResolveResult: z.discriminatedUnion("state", [
     z.strictObject({ state: z.enum(["absent", "retired"]) }),
     z.strictObject({ state: z.literal("live"), ...assistantTarget }),
-  ]).meta({ description: "Proposed assistant lookup result. A retired key remains allocated." }),
+  ]).meta({ description: "Content-free assistant lookup result. A retired key remains allocated." }),
   AssistantApplyInput: z.discriminatedUnion("action", [
     z.strictObject({ ...assistantReview, action: z.literal("put"), expected: z.union([z.literal("absent"), assistantGuard]), text }),
     z.strictObject({ ...assistantReview, action: z.literal("delete"), expected: assistantGuard }),

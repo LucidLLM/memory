@@ -27,7 +27,7 @@
         "key"
       ],
       "additionalProperties": false,
-      "description": "Proposed assistant lookup for a single logical key. No HTTP route is enabled."
+      "description": "Resolve a logical key within the credential’s user and namespace."
     },
     "AssistantResolveResult": {
       "oneOf": [
@@ -73,7 +73,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "Proposed assistant lookup result. A retired key remains allocated."
+      "description": "Content-free assistant lookup result. A retired key remains allocated."
     },
     "AssistantApplyInput": {
       "oneOf": [

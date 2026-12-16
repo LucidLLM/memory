@@ -1,6 +1,6 @@
-import type { AuditEvent as WireAuditEvent, AuditEventHeader as WireAuditEventHeader, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
+import type { AssistantResolveResult, AuditEvent as WireAuditEvent, AuditEventHeader as WireAuditEventHeader, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
-export type { Json, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
+export type { AssistantResolveResult, Json, JsonObject, MetadataEquals } from "@lucidllm/memory-contracts";
 
 export type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
 export type AddOptions = RequestOptions & { idempotencyKey?: string };
@@ -178,6 +178,11 @@ export type MemoryEraseClient = MemoryHistoryPruneClient & {
 
 export type MemoryAuditRangeClient = MemoryEraseClient & {
   getAuditEventRange(input: AuditEventRangeInput, options?: RequestOptions): Promise<AuditEvent[]>;
+};
+
+export type AssistantResolveInput = UserScope & { namespace: string; key: string };
+export type MemoryAssistantClient = MemoryAuditRangeClient & {
+  resolveAssistantKey(input: AssistantResolveInput, options?: RequestOptions): Promise<AssistantResolveResult>;
 };
 
 export type FailureKind = "http" | "network" | "timeout" | "cancelled" | "response" | "validation" | "redirect";

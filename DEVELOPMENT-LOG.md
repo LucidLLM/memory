@@ -1,5 +1,9 @@
 # Development log
 
+## Assistant key resolution
+
+The [resolution route](docs/api.md#resolve-an-assistant-key) and server-side SDKs distinguish absent, live and retired preference keys. Tests cover exact credential scope, malformed responses and a schema-26 upgrade with duplicate metadata, explicitly seeded bindings, edits and deletion. The service still has no operation for creating bindings or applying assistant writes.
+
 ## Reserved assistant credential
 
 The [credential file](docs/operations.md#rotate-bearers-with-a-credential-file) now accepts `assistant_writer` with one user and namespace. It grants no current memory or audit operation. Tests cover rotation, invalid reloads, restart and denial before input validation or receipt replay. The assistant remains read-only.
