@@ -409,3 +409,77 @@ test("create rejects withdrawn evidence and still honors the scoped create recei
     assert.deepEqual(releases, [false], name);
   }
 });
+
+test("assistant create validates a snapshot, rechecks authority and rolls back incomplete writes", async () => {
+  const authority = { role: "assistant_writer", workspace: "fixture", id: "review-host", user: "owner", namespace: "preferences" };
+  const request = {
+    user_id: authority.user, namespace: authority.namespace, key: "a82c7541-91c2-423d-9355-c985f6523d62",
+    actor: "reviewer", expires_at: "2026-12-16T12:01:00.000Z", action: "put", expected: "absent", text: "Synthetic review",
+  };
+  const target = { id: request.key, revision: request.key };
+  const { text, ...withoutText } = request;
+  const deletion = { ...withoutText, action: "delete", expected: target };
+  const key = "request-1";
+  const noDatabase = new MemoryStore({ connect: assert.fail });
+  const validate = (principal, body, token = key) => noDatabase.createAssistantPreference(() => principal, token, body);
+  assert.equal(await validate(undefined, null), "unauthenticated");
+  assert.equal(await validate({ ...authority, role: "admin" }, null), "forbidden");
+  assert.equal(await validate(authority, { ...request, workspace: authority.workspace }), "validation_error");
+  assert.equal(await validate(authority, request, " "), "validation_error");
+  for (const change of [{ user_id: "sibling" }, { namespace: "other" }]) {
+    assert.equal(await validate(authority, { ...request, ...change }), "forbidden");
+  }
+
+  const stamp = new Date("2026-12-16T12:00:00.000Z");
+  const digest = (value) => createHash("sha256").update(value).digest("hex");
+  const fingerprint = digest("lucid-memory:assistant:v1\0" + JSON.stringify(request, Object.keys(request).sort()));
+  const replay = { outcome: "created", ...target, sequence: "12" };
+  const prior = { principal_id: authority.id, namespace: authority.namespace, fingerprint, ...replay };
+  async function run({ body = { ...request }, previous, afterLock = authority, suppress, expire, revoked = false, taken = false } = {}) {
+    let current = authority;
+    let wrote = false;
+    const { pool, commands } = checkout({ respond(sql, values) {
+      if (sql.includes("hashtextextended")) current = afterLock;
+      if (sql.includes("FROM lucid_memory.assistant_receipts")) {
+        assert.deepEqual(values, [authority.workspace, authority.user, digest(key)]);
+        return { rows: previous ? [previous] : [] };
+      }
+      if (sql.includes("SELECT stamp")) return { rows: expire && wrote ? [] : [{ stamp }] };
+      if (sql.includes("FROM lucid_memory.assistant_keys")) return { rowCount: Number(taken) };
+      if (sql.includes("SELECT event.sequence")) return { rows: [] };
+      if (sql.includes("INSERT INTO lucid_memory.memories")) assert.equal(values[3], text);
+      if (sql.includes("INSERT INTO lucid_memory.assistant_receipts")) {
+        assert.equal(values[3], fingerprint);
+        wrote = true;
+        if (revoked) current = undefined;
+      }
+      if (sql.includes("INSERT INTO")) return { rowCount: sql.includes(`INSERT INTO lucid_memory.${suppress}`) ? 0 : 1 };
+    } });
+    const pending = new MemoryStore(pool).createAssistantPreference(() => current, key, body);
+    body.text = "Changed after validation";
+    try {
+      return await pending;
+    } finally {
+      assert.equal(commands.at(-1), suppress || expire || revoked || afterLock !== authority ? "ROLLBACK" : "COMMIT");
+    }
+  }
+
+  for (const change of [{ role: "write" }, { workspace: "other" }, { id: "other" }, { user: "other" }, { namespace: "other" }]) {
+    assert.equal(await run({ afterLock: { ...authority, ...change } }), "forbidden");
+  }
+  assert.equal(await run({ revoked: true }), "unauthenticated");
+  assert.equal(await run({ expire: true }), "review_expired");
+  assert.equal(await run({ taken: true }), "key_taken");
+  assert.equal(await run({ body: deletion }), "validation_error");
+  assert.equal(await run({ body: { ...request, expected: target } }), "validation_error");
+  assert.deepEqual(await run({ previous: prior }), replay);
+  assert.equal(await run({ previous: { ...prior, fingerprint: "0".repeat(64) } }), "idempotency_conflict");
+  for (const change of [{ principal_id: "other" }, { namespace: "other" }]) {
+    assert.equal(await run({ previous: { ...prior, ...change } }), "forbidden");
+  }
+  for (const suppress of ["memories", "assistant_keys", "assistant_receipts"]) {
+    await assert.rejects(run({ suppress }), /could not be stored/);
+  }
+  const result = await run();
+  assert.deepEqual(result, { outcome: "created", id: result.id, revision: result.id, sequence: "1" });
+});

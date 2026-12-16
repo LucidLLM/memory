@@ -1,8 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { limits, type Add, type AssistantResolveResult, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
+import { limits, schemas, type Add, type AssistantApplyReceipt, type AssistantResolveResult, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
   type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type HistoryHoldReceipt, type HistoryPruneReceipt } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
+import type { AuthenticatedPrincipal } from "./credentials.js";
 import { transaction } from "./database.js";
 import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendHistoryHoldAudit, appendIndexAudit, appendPatchAudit,
   appendEraseAudit, appendHistoryPruneAudit, appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
@@ -139,6 +140,22 @@ async function hasHistoryHold(client: PoolClient, scope: Scope): Promise<boolean
   return state?.held === true;
 }
 
+type AssistantFailure = "unauthenticated" | "forbidden" | "validation_error" | "idempotency_conflict" | "review_expired" | "key_taken";
+type AssistantReceiptRow = AssistantApplyReceipt & { principal_id: string; namespace: string; fingerprint: string };
+
+class AssistantRejection extends Error {
+  constructor(readonly code: AssistantFailure) { super(code); }
+}
+
+async function reviewTime(client: PoolClient, expiry: string): Promise<Date> {
+  const { rows: [clock] } = await client.query<{ stamp: Date }>(`
+    SELECT stamp FROM (SELECT pg_catalog.clock_timestamp() AS stamp) AS review
+    WHERE $1::timestamptz > stamp AND $1::timestamptz <= stamp + interval '5 minutes'
+  `, [expiry]);
+  if (!clock) throw new AssistantRejection("review_expired");
+  return clock.stamp;
+}
+
 export class MemoryStore {
   constructor(
     private readonly pool: Pool, private readonly cursorSecret: string, private readonly pointInTimeReads = false,
@@ -158,6 +175,87 @@ export class MemoryStore {
     return { state: "live", id: binding.id, revision: binding.revision };
   }
 
+  private async insertMemory(client: PoolClient, scope: Scope, id: string, createdAt: Date, input: Add) {
+    const { rowCount } = await client.query(`
+      INSERT INTO lucid_memory.memories
+        (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs, history_at, history_tracked)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, CASE WHEN $9 THEN greatest($7, ${historyClock}) END, $9)
+    `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
+      input.source_ref ?? null, createdAt, input.evidence_refs ?? null, this.pointInTimeReads]);
+    if (rowCount !== 1) throw new Error("The memory could not be stored.");
+  }
+
+  async createAssistantPreference(
+    authenticate: () => AuthenticatedPrincipal | undefined, requestKey: string, body: unknown,
+  ): Promise<AssistantApplyReceipt | AssistantFailure> {
+    const authority = authenticate();
+    if (!authority) return "unauthenticated";
+    if (authority.role !== "assistant_writer") return "forbidden";
+    const parsed = schemas.AssistantApplyInput.safeParse(body);
+    if (!parsed.success || !schemas.IdempotencyKey.safeParse(requestKey).success) return "validation_error";
+    const input = parsed.data;
+    const { workspace, user, namespace, id: principal } = authority;
+    if (user !== input.user_id || namespace !== input.namespace) return "forbidden";
+    const scope = { workspace, user };
+    const reauthorize = () => {
+      const current = authenticate();
+      if (!current) throw new AssistantRejection("unauthenticated");
+      if (current.role !== "assistant_writer" || current.workspace !== workspace || current.id !== principal ||
+          current.user !== user || current.namespace !== namespace) throw new AssistantRejection("forbidden");
+    };
+    const keyHash = withdrawalHash(requestKey);
+    const fingerprint = withdrawalHash("lucid-memory:assistant:v1\0" + canonicalJson(input));
+    try {
+      return await transaction(this.pool, async (client) => {
+        await lockEvidenceScope(client, scope, true);
+        reauthorize();
+        // Read after the lock in a fresh snapshot, including receipts from other namespaces.
+        const { rows: [prior] } = await client.query<AssistantReceiptRow>(`
+          SELECT principal_id, namespace, fingerprint, outcome, memory_id AS id, revision, sequence::text
+          FROM lucid_memory.assistant_receipts WHERE workspace_id = $1 AND user_id = $2 AND request_key_hash = $3
+        `, [workspace, user, keyHash]);
+        reauthorize();
+        if (prior) {
+          if (prior.principal_id !== principal || prior.namespace !== namespace) return "forbidden";
+          if (prior.fingerprint !== fingerprint) return "idempotency_conflict";
+          const { outcome, id, revision, sequence } = prior;
+          return schemas.AssistantApplyReceipt.parse({ outcome, id, revision, sequence });
+        }
+        if (input.action !== "put" || input.expected !== "absent") return "validation_error";
+        const createdAt = await reviewTime(client, input.expires_at);
+        const allocated = await client.query(`
+          SELECT 1 FROM lucid_memory.assistant_keys WHERE workspace_id = $1 AND user_id = $2 AND namespace = $3 AND key = $4
+        `, [workspace, user, namespace, input.key]);
+        reauthorize();
+        if (allocated.rowCount) return "key_taken";
+
+        const id = randomUUID();
+        await this.insertMemory(client, scope, id, createdAt, { user_id: user, text: input.text });
+        const binding = await client.query(`
+          INSERT INTO lucid_memory.assistant_keys (workspace_id, user_id, namespace, key, memory_id)
+          VALUES ($1, $2, $3, $4, $5)
+        `, [workspace, user, namespace, input.key, id]);
+        if (binding.rowCount !== 1) throw new Error("The assistant key could not be stored.");
+        const sequence = await appendCreateAudit(client, scope, principal, { id, created_at: createdAt.toISOString() });
+        const stored = await client.query(`
+          INSERT INTO lucid_memory.assistant_receipts
+            (workspace_id, user_id, request_key_hash, fingerprint, namespace, principal_id, actor, outcome, memory_id, revision, sequence)
+          SELECT workspace_id, user_id, $3, $4, $5, principal_id, $7, 'created', $8::uuid, $8::uuid, sequence
+          FROM lucid_memory.withdrawal_audit_events WHERE workspace_id = $1 AND user_id = $2 AND principal_id = $6
+            AND sequence = $9 AND format_version = 2 AND operation = 'memory.created' AND effects = $10::jsonb
+        `, [workspace, user, keyHash, fingerprint, namespace, principal, input.actor, id, sequence, JSON.stringify([[id, id]])]);
+        if (stored.rowCount !== 1) throw new Error("The assistant receipt could not be stored.");
+        // A wait on the audit chain or receipt insert can outlive the review or the credential.
+        await reviewTime(client, input.expires_at);
+        reauthorize();
+        return schemas.AssistantApplyReceipt.parse({ outcome: "created", id, revision: id, sequence });
+      });
+    } catch (error) {
+      if (error instanceof AssistantRejection) return error.code;
+      throw error;
+    }
+  }
+
   async add(scope: Scope, principalId: string, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
     const fingerprint = addFingerprint(input);
     const id = randomUUID();
@@ -171,13 +269,7 @@ export class MemoryStore {
         RETURNING memory_id, created_at, fingerprint
       `, [scope.workspace, scope.user, key, fingerprint, id]);
       if (inserted) {
-        const { rowCount } = await client.query(`
-          INSERT INTO lucid_memory.memories
-            (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs, history_at, history_tracked)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, CASE WHEN $9 THEN greatest($7, ${historyClock}) END, $9)
-        `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
-          input.source_ref ?? null, inserted.created_at, input.evidence_refs ?? null, this.pointInTimeReads]);
-        if (rowCount !== 1) throw new Error("The memory could not be stored.");
+        await this.insertMemory(client, scope, id, inserted.created_at, input);
         const created = receipt(inserted);
         await appendCreateAudit(client, scope, principalId, created);
         return created;

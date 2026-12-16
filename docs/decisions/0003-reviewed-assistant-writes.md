@@ -1,6 +1,6 @@
 # Reviewed writes for one assistant fact
 
-**Proposed writes.** The development service and SDKs support [key resolution](../api.md#resolve-an-assistant-key) on schema 27. The tables start empty and no service operation creates a binding yet. Apply and host confirmation remain proposals. The [read-only decision](0002-assistant-writes.md) still applies. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
+**Proposed writes.** The development service and SDKs support [key resolution](../api.md#resolve-an-assistant-key) on schema 27. An internal storage method can create a preference under an unallocated key. HTTP apply, SDK writes and host confirmation remain proposals. The [read-only decision](0002-assistant-writes.md) still applies. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
 
 ## Who can approve a change
 
@@ -74,7 +74,9 @@ After a timeout, lost response, restart or 5xx, treat the outcome as unknown. Re
 - `assistant_keys` has primary key `(workspace_id, user_id, namespace, key)`, a unique `(workspace_id, user_id, memory_id)` and a composite foreign key to `memories(workspace_id,user_id,id)`. Keep the binding immutable even after deletion. Derive retirement from `deleted_at`. Replacement requires a fresh logical key, so an old absence review cannot recreate a deleted fact.
 - `assistant_receipts` has primary key `(workspace_id, user_id, request_key_hash)`. Store the SHA-256 of the request key, fingerprint, namespace, principal, actor and receipt fields. Use the receipt ID as `memory_id`. The foreign key includes the binding’s scoped memory ID and namespace. A second unique scoped link references `withdrawal_audit_events(workspace_id,user_id,sequence)`. Retain receipts for replay alongside tombstones. Treat digests as sensitive.
 
-The database enforces scope, namespace and event uniqueness. A future writer must also verify that the event principal, operation and effects match the receipt inside the mutation transaction. The existing service never populates these tables.
+The database enforces scope, namespace and event uniqueness. The [internal create transaction](../testing.md#service-and-postgresql-tests) accepts only a put guarded by absence. The service must supply a callback that authenticates the same bearer against current credentials on every check. The transaction validates a copy of the request, rechecks authority after taking the scope lock and before returning a receipt, and checks the database clock before insertion and after any wait for the audit chain. Revocation or expiry during provisional writes rolls everything back. A committed receipt remains recoverable after review expiry with current authority.
+
+The receipt insert selects the matching format-2 event by scope, sequence, principal, operation and exact effects. An ordinary add still uses its own receipt table. Neither operation creates a receipt in the other table. No HTTP route invokes the internal create method. Corrections and deletions through this workflow remain unimplemented.
 
 Follow [upgrade and rollback](../operations.md#upgrade-and-rollback) to drain old instances, back up, migrate and grant the runtime only `SELECT` and `INSERT` on both tables. Verify readiness before serving traffic. For rollback, restore a compatible backup separately and reconcile later commits. No in-place downgrade is assumed.
 

@@ -26,6 +26,7 @@ import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
 import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
 import { proveAssistantStorage } from "./assistant-storage.mjs";
+import { proveAssistantCreate } from "./assistant-create.mjs";
 import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
@@ -1276,6 +1277,8 @@ const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
 
 test("assistant storage upgrades schema 26 and enforces scoped bindings and receipts", { timeout }, proveAssistantStorage);
+
+test("assistant create serializes scoped claims and commits one replayable audited result", { timeout }, proveAssistantCreate);
 
 test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
 

@@ -1,5 +1,9 @@
 # Development log
 
+## Guarded preference creation in storage
+
+The [internal create transaction](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout) binds a previously absent key, creates an ordinary memory, appends one attributed event and stores a replayable receipt atomically. [PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover concurrent claims, rollback and recovery. The assistant still has no HTTP write route, SDK write method or dashboard approval flow.
+
 ## Assistant write conflicts
 
 Reserved [four HTTP 409 codes](docs/api.md#errors-and-request-correlation) in the contracts package and generated references. Shared response fixtures check how the TypeScript client and both Python clients handle conflicts, denials and unfamiliar codes. Assistant writes remain a proposal.

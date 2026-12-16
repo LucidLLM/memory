@@ -177,11 +177,13 @@ For an eligible engine, the native status test checks the ordered migration ledg
 
 The [assistant storage fixture](../tests/integration/assistant-storage.mjs) upgrades populated schema 26 with duplicate metadata, forces a failure during table creation, retries the migration and replays the original HTTP create receipts. It checks the runtime grant script, readiness on missing grants and columns, scope and namespace constraints, event uniqueness and key retention after deletion. It inserts synthetic bindings and receipts directly. Assistant writes remain unavailable over HTTP.
 
+The [internal assistant create fixture](../tests/integration/assistant-create.mjs) races logical keys and request keys, checks ordinary recall and point-in-time reads, and verifies the event and receipt together. It injects failures at receipt insertion and commit, revokes a credential during an audit lock wait, and recovers a lost result through a new connection pool after expiry, rotation and ordinary deletion. The [transaction tests](../tests/transaction.test.mjs) also change the request and authorization during dispatch and suppress individual inserts.
+
 After the [locked build](development.md#install-and-build), run the focused checks with Docker and PostgreSQL 16. For system Docker use `/var/run/docker.sock`.
 
 ```sh
 LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
-  node --test --test-name-pattern='assistant storage|assistant write limits' tests/integration/service.test.mjs
+  node --test --test-name-pattern='assistant storage|assistant create|assistant write limits' tests/integration/service.test.mjs
 ```
 
 The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.
