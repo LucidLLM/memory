@@ -49,15 +49,18 @@ export async function proveAuditRecallFaults(t) {
     body: JSON.stringify({ user_id: subject, query, mode: "lexical" }),
   });
   const receipts = async () => (await database.query(`SELECT * FROM ${receiptTable} ORDER BY request_id`)).rows;
+  const assertStored = (receipt, requestId, subject, revisions) => {
+    const { occurred_at, ...identity } = receipt;
+    assert.ok(occurred_at instanceof Date && Number.isFinite(occurred_at.getTime()));
+    assert.deepEqual(identity, {
+      request_id: requestId, workspace_id: workspace, user_id: subject, principal_id: "legacy",
+      revision_ids: revisions,
+    });
+  };
   const assertReceipt = (result, receipt, subject = userId, revisions = expected) => {
     assert.equal(result.status, 200);
     assert.deepEqual(result.body.items.map(({ revision }) => revision), revisions);
-    const { occurred_at, ...identity } = receipt;
-    assert.ok(occurred_at instanceof Date);
-    assert.deepEqual(identity, {
-      request_id: result.requestId, workspace_id: workspace, user_id: subject, principal_id: "legacy",
-      revision_ids: revisions,
-    });
+    assertStored(receipt, result.requestId, subject, revisions);
   };
 
   // Hold only the first user’s receipt inside COMMIT from a separate session.
@@ -100,7 +103,7 @@ export async function proveAuditRecallFaults(t) {
       assert.equal(receivedHeaders, false);
       assert.deepEqual(await receipts(), before);
 
-      await during();
+      await during(pending);
       assert.deepEqual(await waitingSessions(), [waiting]);
       assert.equal(receivedHeaders, false);
       if (terminate) {
@@ -169,7 +172,7 @@ export async function proveAuditRecallFaults(t) {
   const closed = once(child, "close");
   child.kill("SIGTERM");
   assert.deepEqual(await closed, [0, null]);
-  await fixture.start(auditedEnv);
+  const restarted = await fixture.start(auditedEnv);
   await until(async () => (await request(service, "/ready")).status === 200, "readiness after service restart");
 
   assert.deepEqual(await receipts(), committed);
@@ -194,6 +197,37 @@ export async function proveAuditRecallFaults(t) {
   const latest = await receipts();
   assert.equal(latest.length, 4);
   assert.deepEqual(latest.filter(({ request_id }) => request_id !== fresh.requestId), recovered);
-  assertReceipt(fresh, latest.find(({ request_id }) => request_id === fresh.requestId), userId,
-    [second.id, replacement.revision]);
+  const current = [second.id, replacement.revision];
+  assertReceipt(fresh, latest.find(({ request_id }) => request_id === fresh.requestId), userId, current);
+
+  // PostgreSQL has already received COMMIT. Keep it blocked until the service and client socket are gone.
+  const crash = withBlockedReceipt(latest, async (pending) => {
+    const killed = once(restarted, "close", { signal: AbortSignal.timeout(2_000) });
+    assert.ok(restarted.kill("SIGKILL"));
+    assert.deepEqual(await killed, [null, "SIGKILL"]);
+    await assert.rejects(pending);
+    assert.deepEqual(await receipts(), latest);
+  });
+  await assert.rejects(crash, (error) =>
+    error instanceof TypeError && ["UND_ERR_SOCKET", "ECONNRESET"].includes(error.cause?.code));
+
+  await until(async () => (await receipts()).length > latest.length, "receipt commit after the service crash");
+  const afterCrash = await receipts();
+  assert.equal(afterCrash.length, latest.length + 1);
+  const extra = afterCrash.filter(({ request_id }) => !requestIds.includes(request_id));
+  assert.equal(extra.length, 1);
+  const crashId = extra[0].request_id;
+  assert.ok(schemas.RequestId.safeParse(crashId).success);
+  assertStored(extra[0], crashId, userId, current);
+  assert.deepEqual(afterCrash.filter(({ request_id }) => request_id !== crashId), latest);
+
+  await fixture.start(auditedEnv);
+  await until(async () => (await request(service, "/ready")).status === 200, "readiness after service crash");
+  assert.deepEqual(await receipts(), afterCrash);
+  const resumed = await readResponse(await read());
+  assert.ok(!requestIds.includes(resumed.requestId) && resumed.requestId !== crashId);
+  const final = await receipts();
+  assert.equal(final.length, afterCrash.length + 1);
+  assert.deepEqual(final.filter(({ request_id }) => request_id !== resumed.requestId), afterCrash);
+  assertReceipt(resumed, final.find(({ request_id }) => request_id === resumed.requestId), userId, current);
 }
