@@ -1,6 +1,6 @@
 # Memory Assistant · Local MCP search
 
-A trusted local host starts one Python process for one authorized user. Its single MCP tool, `search_memories`, searches current memories by keyword using the [public Python SDK](../../docs/sdk-python.md). There is no network listener, model call or write tool. This example runs separately from the dashboard.
+A trusted local host starts one Python process for one authorized user. Its single MCP tool, `search_memories`, searches current memories by keyword using the [public Python SDK](../../docs/sdk-python.md). There is no network listener, model call or write tool. Run it on its own or through the [optional dashboard assistant](../../docs/demo.md#enable-the-dashboard-assistant).
 
 ## Check the installation
 
@@ -47,3 +47,5 @@ uv run --project examples/mcp --locked --group graph python examples/mcp/assista
 The graph launches the local MCP server, calls `search_memories` with the keyword `deployment` and a limit of one, and closes the transport on exit. Expect `Matches: 1` for that decision or `Matches: 0` for an empty scope. Errors exit nonzero with a fixed code. For `configuration_error`, check the host environment. The graph gives the read 20 seconds before cancellation. A timeout or disconnected server reports `unavailable`.
 
 In a trusted Python process, import `recall` from `assistant_graph` in this directory. Use `await recall({"query": "deployment", "limit": 5})` to receive the ordered `{"items": [...]}` projection described above or `{"error": "…"}` on failure. The example binds one identity per host process. Never switch environment variables between concurrent requests. Keep results private and out of logs. The graph disables automatic LangSmith tracing, has no checkpointer and calls no model. It exposes only lexical recall. The default MCP installation remains independent of the optional graph group.
+
+The dashboard host uses `assistant_graph.py --stdio` over private pipes for one JSON request and one JSON result. The result can contain memory text. Keep this mode out of terminal output and logs. The ordinary command above still prints only a count or a fixed error code.

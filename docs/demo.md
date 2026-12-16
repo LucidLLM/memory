@@ -2,7 +2,7 @@
 
 Run the Phase 1C dashboard with Node.js 24, npm, PostgreSQL 16 and synthetic input. The browser calls a dedicated application host, which uses the public TypeScript SDK to reach Memory.
 
-For a local assistant using the same service, try the [read-only MCP search example](../examples/mcp/README.md) or [run its LangGraph workflow](../examples/mcp/README.md#run-the-langgraph-example). Both run in a separate trusted host.
+For a local assistant using the same service, try the [read-only MCP search example](../examples/mcp/README.md) or [run its LangGraph workflow](../examples/mcp/README.md#run-the-langgraph-example). Run either example on its own or [enable the dashboard assistant](#enable-the-dashboard-assistant).
 
 ## Host, service and storage
 
@@ -75,6 +75,25 @@ The demo host also serves the [exact-duplicate preview route](api.md#preview-exa
 For a standalone host example that correlates an audited lexical recall with a model invocation and checks an erased revision, see the [Node receipt walkthrough](../examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation).
 
 The [reviewed extraction walkthrough](../examples/plain/README.md#review-an-extracted-fact) saves a synthetic proposal with evidence and model provenance after explicit approval. It also demonstrates denial of a proposal whose source was withdrawn before the save. The [restart walkthrough](../examples/plain/README.md#resume-a-saved-proposal-in-a-new-process) keeps a fixture or [local Ollama proposal](../examples/plain/README.md#review-a-proposal-from-local-ollama) in a private host file so a later process can display the same payload and request approval without running inference. The [offline fixture evaluation](../examples/plain/README.md#evaluate-the-fixture-extractor-offline) reports precision and recall on labeled synthetic sources. The [Ollama evaluation](../examples/plain/README.md#evaluate-a-local-ollama-model) scores the same corpus using a selected local model.
+
+## Enable the dashboard assistant
+
+The optional **Memory Assistant** panel runs a local LangGraph search through MCP and the installed Python SDK. It searches saved text by keyword and never calls a model. The default dashboard needs neither Python nor assistant settings.
+
+1. Use the standalone Linux service with a [credential file](operations.md#rotate-bearers-with-a-credential-file). Provision a separate credential with role `read` in the **same synthetic workspace** as the dashboard writer. The host trusts this mapping. A credential from another workspace would search that workspace instead.
+2. In the demo backend terminal only, keep the regular host settings and supply the reader through `DEMO_ASSISTANT_API_KEY` using private environment injection. Never put either credential in frontend settings. From the repository root, use uv and Python 3.12 to install the [locked graph](../examples/mcp/README.md#run-the-langgraph-example) and start the host.
+
+```sh
+uv sync --project examples/mcp --locked --group graph --python 3.12
+export DEMO_ASSISTANT_PYTHON="$PWD/examples/mcp/.venv/bin/python"
+npm run demo:dev:server
+```
+
+Use only a trusted interpreter and checkout. With the frontend running, sign in as **Mira** and save “Use Azure for deployment” with source reference `Project.1`. Enter `deployment` in **Assistant query** and choose **Search with assistant**. After the loading message, expect up to five matches in service order with text, record IDs and available revisions and sources. Switch to a fresh **Riley** scope and repeat the query to see **No assistant matches.** Return to Mira and submit again to recall her saved decision. The panel clears after a successful dashboard change or session switch. Search again after an external edit.
+
+Each search starts a fresh graph with the active session's user ID, the configured Memory URL and the reader credential. The host accepts only a nonblank query of up to 1,024 UTF-8 bytes. It allows two concurrent graph runs and stops each after 25 seconds. An unavailable interpreter, a failed read or a busy host shows an error. Restore service readiness, check the interpreter and reader, then resubmit. [Lexical receipts](operations.md#enable-lexical-recall-receipts) may be recorded for successful reads.
+
+Stop the local processes with Ctrl+C. To return to the regular dashboard, unset both assistant settings and restart the host.
 
 ## Walkthrough
 

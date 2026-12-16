@@ -25,6 +25,7 @@ type Event = { route: string; method: string; status: number; request_id: string
 export type DemoOptions = {
   client: MemoryClient<SearchMode>;
   origin: string;
+  assistant?: (userId: string, query: string) => Promise<unknown>;
   sessionTtlMs?: number;
   now?: () => number;
   log?: (event: Event) => void;
@@ -145,8 +146,9 @@ function wire(item: Memory, userId: string) {
   };
 }
 
-function actor(state: Session) {
-  return { alias: state.alias, userId: state.userId, csrf: state.csrf, generation: state.generation };
+function actor(state: Session, assistant: DemoOptions["assistant"]) {
+  return { alias: state.alias, userId: state.userId, csrf: state.csrf, generation: state.generation,
+    ...(assistant ? { assistant: true } : {}) };
 }
 
 function sessionToken(request: Request): string | undefined {
@@ -233,7 +235,7 @@ export function createDemoApp(options: DemoOptions) {
   endpoint("get", "/api/demo/session", (request, response) => {
     noQuery(request);
     const hit = find(request);
-    response.json({ session: hit ? actor(hit.state) : null });
+    response.json({ session: hit ? actor(hit.state, options.assistant) : null });
   });
   endpoint("post", "/api/demo/session", async (request, response) => {
     noQuery(request);
@@ -253,7 +255,7 @@ export function createDemoApp(options: DemoOptions) {
     const state = { alias, userId: identities[alias], csrf: randomBytes(32).toString("hex"),
       generation: randomUUID(), expires: now + sessionTtl } satisfies Session;
     sessions.set(token, state);
-    response.cookie(cookie, token, { ...cookiePolicy, maxAge: sessionTtl }).json({ session: actor(state) });
+    response.cookie(cookie, token, { ...cookiePolicy, maxAge: sessionTtl }).json({ session: actor(state, options.assistant) });
   });
   endpoint("delete", "/api/demo/session", (request, response) => {
     noQuery(request);
@@ -262,6 +264,24 @@ export function createDemoApp(options: DemoOptions) {
     sameOrigin(request, hit.state);
     sessions.delete(hit.token);
     response.clearCookie(cookie, cookiePolicy).status(204).end();
+  });
+
+  endpoint("post", "/api/demo/assistant", async (request, response) => {
+    if (!options.assistant) throw missing();
+    const hit = find(request);
+    if (!hit) throw noSession();
+    sameOrigin(request, hit.state);
+    noQuery(request);
+    const body = await readProtectedJson(request, response, hit.state);
+    const { query } = validate(schemas.Search.pick({ query: true }), body);
+    let result;
+    try {
+      result = await options.assistant(hit.state.userId, query);
+    } catch {
+      throw new HostError(503, "unavailable");
+    }
+    if (find(request)?.state !== hit.state) throw noSession();
+    response.json(result);
   });
 
   app.use("/api/memory", (request: Request, response: Response, next: NextFunction) => {

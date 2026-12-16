@@ -2,6 +2,7 @@
 
 import asyncio
 from contextvars import Context
+import json
 import os
 from pathlib import Path
 import sys
@@ -86,6 +87,11 @@ async def recall(arguments: dict) -> dict:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--stdio"]:
+        # A private pipe from the demo host, one search per process.
+        result = asyncio.run(recall(json.load(sys.stdin.buffer)))
+        print(json.dumps(result))
+        raise SystemExit
     result = asyncio.run(recall({"query": "deployment", "limit": 1}))
     if "error" in result:
         raise SystemExit(result["error"])

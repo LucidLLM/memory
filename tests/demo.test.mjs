@@ -1481,3 +1481,88 @@ test("demo retention preview enforces the session and maps optional filters", as
   client.previewRetention = undefined;
   assert.equal((await call(path, { ...headers, body })).status, 503);
 });
+
+test("assistant binds the active session, refuses scope overrides and drops late reads", async (t) => {
+  const route = "/api/demo/assistant";
+  const disabled = await serveDemo(t, {}, "private");
+  assert.equal((await disabled(route, { method: "POST" })).status, 404);
+  const started = Promise.withResolvers();
+  const late = Promise.withResolvers();
+  const calls = [];
+  const request = await serveDemo(t, { assistant: async (user, query) => {
+    calls.push([user, query]);
+    if (query === "outage") throw new Error("private");
+    if (query === "slow") {
+      started.resolve();
+      await late.promise;
+      return { items: [{ text: "private" }] };
+    }
+    return { items: [] };
+  } }, "private");
+  const open = { method: "POST", from: origin, body: { alias: "Mira" } };
+  const first = await request(sessionUrl, open);
+  const token = first.cookie.split(";")[0];
+  assert.equal(first.data.session.assistant, true);
+  assert.equal((await request(sessionUrl, { token })).data.session.assistant, true);
+  const auth = { method: "POST", token, from: origin, csrf: first.data.session.csrf };
+  const ask = (body, options) => request(route, { ...auth, body, ...options });
+  const query = { query: "deployment" };
+  assert.equal((await ask(query, { token: undefined })).status, 401);
+  assert.equal((await ask(query, { from: "https://wrong.test" })).status, 403);
+  assert.equal((await ask(query, { csrf: undefined })).status, 403);
+  for (const body of [null, {}, { query: " " }, { query: "é".repeat(513) }, { ...query, user_id: actor },
+    { ...query, limit: 5 }, { ...query, workspace_id: "other" }]) assert.equal((await ask(body)).status, 400);
+  assert.equal((await request(route + "?user_id=other", { ...auth, body: query })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await ask(query)).data, { items: [] });
+  assert.deepEqual(calls, [[actor, query.query]]);
+  assert.equal((await ask({ query: "outage" })).status, 503);
+  const pending = ask({ query: "slow" });
+  await started.promise;
+  const next = await request(sessionUrl, { ...auth, body: { alias: "Riley" } });
+  late.resolve();
+  assert.equal((await pending).status, 401);
+  assert.equal((await ask(query, { token: next.cookie.split(";")[0], csrf: next.data.session.csrf })).status, 200);
+  assert.deepEqual(calls.at(-1), ["demo-riley", query.query]);
+});
+
+test("assistant process uses private pipes, validates projections and bounds simultaneous reads", async (t) => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "demo-graph-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const python = join(dir, "fixture");
+  const reader = "synthetic-demo-reader";
+  const settings = { ...syntheticDemoEnv, DEMO_ASSISTANT_PYTHON: python, DEMO_ASSISTANT_API_KEY: reader };
+  for (const changes of [{ DEMO_ASSISTANT_PYTHON: undefined }, { DEMO_ASSISTANT_PYTHON: "python" },
+    { DEMO_ASSISTANT_API_KEY: undefined }, { DEMO_ASSISTANT_API_KEY: " " }]) {
+    assert.throws(() => demoConfig({ ...settings, ...changes }), /Set DEMO_ASSISTANT/);
+  }
+  const { assistant } = demoConfig(settings);
+  await assert.rejects(assistant(actor, "missing"), { code: "ENOENT" });
+  await writeFile(python, `#!${process.execPath}
+    const fs = require("node:fs");
+    const args = process.argv.slice(2);
+    if (args.length !== 3 || args[0] !== "-I" || !args[1].endsWith("/examples/mcp/assistant_graph.py") ||
+        args[2] !== "--stdio" || process.env.MEMORY_API_KEY !== "${reader}" ||
+        process.env.MEMORY_BASE_URL !== "${settings.DEMO_MEMORY_BASE_URL}" || process.env.MEMORY_USER_ID !== "${actor}" ||
+        process.env.PATH || process.env.DEMO_MEMORY_API_KEY) process.exit(1);
+    const input = JSON.parse(fs.readFileSync(0, "utf8"));
+    if (Object.keys(input).length !== 1) process.exit(2);
+    process.stdout.write(input.query);
+  `, { mode: 0o700 });
+  const item = { id, text: "Synthetic", revision: null, source_ref: null };
+  const page = { items: [item, { ...item, id: crypto.randomUUID(), revision: id, source_ref: "Note.1" }] };
+  const read = (result) => assistant(actor, JSON.stringify(result));
+  const first = read(page);
+  const second = read({ items: [] });
+  await assert.rejects(read(page), /busy/);
+  assert.deepEqual(await first, page);
+  assert.deepEqual(await second, { items: [] });
+  for (const invalid of [{ error: "private" }, { items: [], extra: "private" }, { items: Array(6).fill(item) },
+    { items: [{ ...item, user_id: "other" }] }, { items: [{ ...item, revision: "bad" }] }]) {
+    await assert.rejects(read(invalid));
+  }
+  assert.deepEqual(await read(page), page);
+});

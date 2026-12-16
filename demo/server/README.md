@@ -18,6 +18,7 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `GET /api/demo/session` | Return the current display alias and session state |
 | `POST /api/demo/session` | Resolve a fixture alias to a server-owned identity and issue a new session |
 | `DELETE /api/demo/session` | Invalidate the current session and clear its cookie |
+| `POST /api/demo/assistant` | When [enabled](../../docs/demo.md#enable-the-dashboard-assistant), require the session, origin and CSRF token and pass only the query to a fresh scoped graph |
 | `POST /api/memory/v1/memories` | Resolve scope and call add through the TypeScript client |
 | `GET /api/memory/v1/memories` | Resolve scope and call list through the TypeScript client |
 | `POST /api/memory/v1/memories/search` | Resolve scope and call search through the TypeScript client |

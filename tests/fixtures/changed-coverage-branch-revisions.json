@@ -22,6 +22,34 @@
           ]
         }
       ]
+    },
+    "5e0f937f9696402a236ccb949711ec158d53a9b0e8ff5e7510383422226da9f0": {
+      "reviews": [
+        {
+          "owners": [
+            151,
+            238,
+            270,
+            272,
+            278,
+            280,
+            283
+          ],
+          "anchors": {
+            "151": 2,
+            "238": 2,
+            "270": 2,
+            "272": 2,
+            "279": 1,
+            "280": 1,
+            "283": 3
+          },
+          "checks": [
+            "assistant binds the active session, refuses scope overrides and drops late reads",
+            "BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK"
+          ]
+        }
+      ]
     }
   },
   "examples/plain/src/extraction-fixture.ts": {
@@ -7460,6 +7488,104 @@
             "resume reports a withdrawn source and preserves unrelated errors",
             "Ollama preparation only checkpoints a supported proposal and resumes without provider configuration",
             "Ollama resume rejects altered checkpoints and unsupported sealed provenance before preview"
+          ]
+        }
+      ]
+    }
+  },
+  "demo/frontend/src/app.tsx": {
+    "1bc8a6954bb4ac615ed6f983bff5254f5b710c9449e5daf130a114257ad2d390": {
+      "reviews": [
+        {
+          "owners": [
+            143,
+            145,
+            517
+          ],
+          "anchors": {
+            "143": 2,
+            "145": 2,
+            "517": 1
+          },
+          "checks": [
+            "assistant renders ordered results, empty and failure states and ignores stale sessions",
+            "dashboard preserves a committed draft and reuses its key after a failed confirmation read"
+          ]
+        }
+      ]
+    }
+  },
+  "demo/frontend/src/assistant.tsx": {
+    "7cc89e614cc3fe842f8e4e50609549461b93d5c3e7eb96083d79ff00af682529": {
+      "reviews": [
+        {
+          "owners": [
+            11,
+            15,
+            21,
+            27,
+            28,
+            29,
+            30,
+            32,
+            33,
+            34,
+            35,
+            50,
+            53,
+            54,
+            55,
+            59,
+            60
+          ],
+          "anchors": {
+            "11": 3,
+            "15": 3,
+            "27": 2,
+            "28": 2,
+            "29": 2,
+            "30": 2,
+            "31": 1,
+            "32": 2,
+            "33": 1,
+            "34": 1,
+            "35": 1,
+            "36": 2,
+            "50": 1,
+            "53": 1,
+            "54": 1,
+            "55": 3,
+            "56": 1,
+            "59": 1,
+            "60": 1
+          },
+          "checks": [
+            "assistant renders ordered results, empty and failure states and ignores stale sessions",
+            "assistant discards success and failure while decoding a previous session's response"
+          ]
+        }
+      ]
+    }
+  },
+  "demo/server/src/assistant.ts": {
+    "2fad6df0f76c3234748e91a0eae8d6e784e5de5e398f4dbb3ffcfe20a17651f2": {
+      "reviews": [
+        {
+          "owners": [
+            18,
+            19,
+            25,
+            27
+          ],
+          "anchors": {
+            "18": 2,
+            "19": 4,
+            "25": 2,
+            "35": 1,
+            "37": 1
+          },
+          "checks": [
+            "assistant process uses private pipes, validates projections and bounds simultaneous reads"
           ]
         }
       ]

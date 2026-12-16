@@ -1,3 +1,4 @@
+import { assistantConfig } from "./assistant.js";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
 
 export function demoConfig(env: NodeJS.ProcessEnv) {
@@ -20,5 +21,5 @@ export function demoConfig(env: NodeJS.ProcessEnv) {
   }
   const port = env.DEMO_PORT ?? "3001";
   if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65_535) throw new Error("Set DEMO_PORT from 1 to 65535.");
-  return { client, origin, port: Number(port) };
+  return { client, origin, port: Number(port), ...assistantConfig(env, baseUrl) };
 }
