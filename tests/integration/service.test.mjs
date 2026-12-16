@@ -17,12 +17,15 @@ import { createDemoApp } from "../../demo/server/dist/index.js";
 import { exerciseInstalledSdks } from "./installed-sdks.mjs";
 import { exerciseExamples } from "./example-clis.mjs";
 import { exerciseExportUnavailable, exerciseScopedExport } from "./export-example.mjs";
+import { proveFilteredLexical } from "./filtered-lexical.mjs";
+import { proveBoundedLexical } from "./bounded-lexical.mjs";
 import { exerciseLexicalEvaluation } from "./lexical-evaluation.mjs";
 import { exerciseSemanticEvaluation } from "./semantic-evaluation.mjs";
 import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
 import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
+import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
 import { proveLexicalRecallReceipts } from "./lexical-recall-receipts.mjs";
@@ -1271,6 +1274,8 @@ const serviceTimeout = 270_000;
 const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
 
+test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
+
 test("reviewed memory erasure removes active and historical projections and preserves authorized replay", { timeout }, proveMemoryErase);
 
 test("reviewed memory erasure rolls back failed projections, audit or receipt writes", { timeout }, proveMemoryEraseRollback);
@@ -1280,6 +1285,8 @@ test("scoped history pruning batches expired revisions and preserves authorized 
 test("history pruning rolls back incomplete deletes, audit or receipt writes", { timeout }, proveHistoryPruneRollback);
 test("audit conformance joins reviewed withdrawal, durable recall and independently verified export", { timeout }, proveAuditConformance);
 test("audit conformance verifies lexical recall through interrupted commit, outage and response loss", { timeout }, proveAuditRecallFaults);
+test("bounded English lexical evaluation compares a scoped challenge with default search", { timeout }, proveBoundedLexical);
+test("filtered English ranking matches ordered default recall receipts on equivalent terms", { timeout }, proveFilteredLexical);
 test("opt-in lexical recall receipts record exactly the scoped response before success", { timeout }, proveLexicalRecallReceipts);
 
 test("scoped history hold protects destructive writes and survives restart", { timeout }, proveHistoryHold);
@@ -3754,7 +3761,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     return counts;
   };
   assert.deepEqual(await readOnlyCounts(), { memories: 0, receipts: 0, linked: 0 });
-  const writableEnv = { ...adminEnv, MEMORY_DATABASE_URL: writableUrl.href };
+  const writableEnv = { ...adminEnv, MEMORY_DATABASE_URL: writableUrl.href, MEMORY_LEXICAL_RECALL_RECEIPTS: "true" };
   await restartWith(writableEnv);
   status(await request(service, "/ready"), 200, "Status");
   const restartedClient = createMemoryClient({ baseUrl: service, apiKey });
@@ -3786,13 +3793,53 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await readinessStatus(200, "the restricted service to revalidate after restoring the retention validator grant");
   for (const [table, privilege] of [
     ["history_holds", "UPDATE"], ["history_hold_receipts", "INSERT"], ["history_prune_receipts", "INSERT"],
-    ["memory_erase_receipts", "INSERT"], ["lexical_recall_receipts", "INSERT"],
+    ["memory_erase_receipts", "INSERT"],
   ]) {
     await database.query(`REVOKE ${privilege} ON lucid_memory.${table} FROM phase1a_runtime_grants`);
     await runCommand("status", 1, '"status":"unavailable"', writableEnv);
     await database.query(`GRANT ${privilege} ON lucid_memory.${table} TO phase1a_runtime_grants`);
     await runCommand("status", 0, '"status":"ready"', writableEnv);
   }
+  await readinessStatus(200, "the restricted service to revalidate after restoring receipt grants");
+
+  // The runtime can only insert receipts. Inspect them through the separate operator connection.
+  const restrictedSearch = () => search(service, apiKey, pagingUser, tiedText, 2);
+  const recallRows = async () => (await database.query(`
+    SELECT request_id, workspace_id, user_id, principal_id, revision_ids, occurred_at::text
+    FROM lucid_memory.lexical_recall_receipts
+  `)).rows;
+  const verifiedRecall = async (prior) => {
+    const response = await restrictedSearch();
+    const { items } = status(response, 200, "SearchResult");
+    // The tied records are unedited, so their initial revision IDs follow the known page order.
+    const revisions = order.slice(0, 2);
+    assert.deepEqual(items.map(({ revision }) => revision), revisions);
+    const rows = await recallRows();
+    assert.equal(rows.length, prior.length + 1);
+    const receipt = rows.find((row) => row.request_id === response.requestId);
+    assert.ok(receipt?.occurred_at && Number.isFinite(Date.parse(receipt.occurred_at)));
+    const { occurred_at, ...identity } = receipt;
+    assert.deepEqual(identity, {
+      request_id: response.requestId, workspace_id: workspace, user_id: pagingUser,
+      principal_id: "legacy", revision_ids: revisions,
+    });
+    assert.deepEqual(rows.filter((row) => row.request_id !== response.requestId), prior);
+    return receipt;
+  };
+  const firstRecall = await verifiedRecall([]);
+  await database.query("REVOKE INSERT ON lucid_memory.lexical_recall_receipts FROM phase1a_runtime_grants");
+  await runCommand("status", 1, '"status":"unavailable"', writableEnv);
+  await readinessStatus(503, "background validation to detect the revoked recall receipt grant");
+  const failedRecall = await restrictedSearch();
+  assertUnavailable(failedRecall);
+  assert.deepEqual(await recallRows(), [firstRecall]);
+  await database.query("GRANT INSERT ON lucid_memory.lexical_recall_receipts TO phase1a_runtime_grants");
+  await runCommand("status", 0, '"status":"ready"', writableEnv);
+  await readinessStatus(200, "the restricted service to revalidate after restoring the recall receipt grant");
+  const retriedRecall = await verifiedRecall([firstRecall]);
+  assert.equal(new Set([firstRecall.request_id, failedRecall.requestId, retriedRecall.request_id]).size, 3);
+  console.log("Lexical recall verified: insert-only access committed ordered receipts before and after grant recovery.");
+
   await database.query("REVOKE EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) FROM phase1a_runtime_grants");
   await runCommand("status", 1, '"status":"unavailable"', writableEnv);
   await readinessStatus(503, "the restricted service to observe the revoked history pruning validator grant");
@@ -4083,7 +4130,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     ...unicodeUsers.map((owner) => new URLSearchParams({ user_id: owner }).toString()),
     startEdit.revision, winner.revision, edited.revision, historyId, lockEdit.text,
     "historyone", "historycleared", "historyrollback", "fixture-key", "syntheticlostresponse", page1.next_cursor,
-    continuationOwner, continuationText, drainOwner, drainKey, drainText, drainedReceipt.id,
+    pagingUser, tiedText, ...order, continuationOwner, continuationText, drainOwner, drainKey, drainText, drainedReceipt.id,
     interruptedOwner, interruptedKey, interruptedText, recoveredReceipt.id,
     readOnlyOwner, readOnlyKey, readOnlyText, readOnlyUrl.href, writableUrl.href, writableReceipt.id, ...paginationCursors]) {
     assert.ok(!logged.includes(privateValue), "operational logs must omit fixture data and secrets");

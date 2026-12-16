@@ -1,0 +1,15 @@
+# Development log
+
+## Memory Assistant installation checks
+
+The [browser verification workflow](.github/workflows/lucid-memory-phase-zero.yml) now checks the read-only MCP server and the optional LangGraph example in separate locked environments. It rejects a default installation that includes LangGraph. Both checks use the installed Python SDK against a loopback fixture.
+
+## Assistant write limits
+
+The [write decision](docs/decisions/0002-assistant-writes.md) records the limits of metadata keys, guarded correction retries and direct deletion. A PostgreSQL 16 fixture checks the resulting records, permissions and audit events. The assistant keeps its read-only credential and HTTP v1 stays unchanged.
+
+## Dashboard search receipts
+
+The optional assistant now carries the Memory service request ID with the ordered results of one lexical search. The [operator walkthrough](docs/demo.md#check-an-assistant-search-receipt) checks the exact revision array under separate database authority. The dashboard remains read-only for this workflow. The standalone MCP tool, LangGraph example and HTTP v1 contracts keep their existing public shapes.
+
+The graph fixture covers service ID validation and ordinary result compatibility. Demo tests cover concurrent searches, empty and incomplete results, failed retries and session changes.

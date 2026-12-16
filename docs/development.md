@@ -35,6 +35,8 @@ The gate copies tracked and unignored source files into a temporary directory an
 
 Run the [changed-source coverage check](testing.md#changed-source-coverage) against the comparison commit before accepting a behavior change. The browser verification workflow enforces the source thresholds against GitHub's tested pull request merge result. It runs the 1C gate for pull requests and for pushes to `main`, `automation/lucid-memory-subscription` or `roadmap/auditable-memory`. For changes to guarded service writes or SDK response handling, run the [bounded mutation gate](testing.md#bounded-mutation-checks) with the appropriate scope.
 
+On the same events, the separate `assistant` job tests the [default MCP installation](../examples/mcp/README.md#check-the-installation) and the [optional LangGraph example](../examples/mcp/README.md#run-the-langgraph-example) in separate Python 3.12 environments. The default check fails if LangGraph is importable. Both suites use a synthetic loopback HTTP server and need no Memory credentials or database.
+
 Individual commands for development in the working tree are:
 
 ```sh

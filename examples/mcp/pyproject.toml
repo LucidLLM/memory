@@ -1,0 +1,14 @@
+[project]
+name = "lucidllm-memory-mcp-example"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = ["httpx==0.28.1", "lucidllm-memory==1.2.0", "mcp==1.30.0"]
+
+[tool.uv.sources]
+lucidllm-memory = { path = "../../packages/python", editable = false }
+
+[dependency-groups]
+graph = [
+    "langgraph==1.3.3",
+    "langsmith==0.17.0",
+]

@@ -21,7 +21,7 @@ const unavailable = () => Response.json({
 }, { status: 503, headers });
 const record = () => Response.json({ ...draft, id, user_id: scope, created_at: time, updated_at: time }, { headers });
 
-async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false } = {}) {
+async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false } = {}) {
   let renderer;
   const requests = [];
   const dispatches = [];
@@ -32,7 +32,7 @@ async function mountDashboard(t, initialRecords = [], { holdInitialSession = fal
     dispatches.push({ ...options, url: url.href });
     const addressedReply = addressed.get(url.href);
     if (!addressedReply && options.method === "GET" && url.pathname === sessionPath) {
-      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture" } });
+      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant } });
     }
     if (!addressedReply && options.method === "GET" && url.pathname === memoryPath) {
       return Response.json({ items: initialRecords, next_cursor: null }, { headers });
@@ -101,6 +101,8 @@ async function mountDashboard(t, initialRecords = [], { holdInitialSession = fal
     submit: (count = 1) => submit("remember", count),
     submitEdit: (count = 1) => submit("details", count),
     submitSearch: () => submit("recall", 1),
+    submitAssistant: (count = 1) => submit("assistant", count),
+    assistant: () => section("assistant"),
     notice: () => renderer.root.findByProps({ role: "alert" }).findAllByType("p").map((p) => [p.props.children].flat().join("")),
     feedback: (message) => renderer.root.findAllByProps({ role: "status" }).some((item) => item.props.children === message),
     details: () => section("details"),
@@ -1829,4 +1831,184 @@ test("dashboard clears the workspace when the current recall session expires", a
     ["GET", sessionUrl], ["GET", listUrl], ["POST", searchUrl], ["POST", searchUrl],
     ["POST", sessionUrl], ["GET", listUrl],
   ]);
+});
+
+test("assistant renders ordered results, empty and failure states and ignores stale sessions", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  const label = "Search with assistant";
+  const query = "deployment";
+  assert.equal(ui.button(label).props.disabled, true);
+  await ui.submitAssistant();
+  assert.equal(ui.requests.length, 0);
+  await ui.set("assistant-query", query, "assistant");
+  const finish = ui.stage();
+  await ui.submitAssistant(2);
+  assert.equal(ui.feedback("Searching with assistant…"), true);
+  assert.equal(ui.button(label).props.disabled, true);
+  assert.deepEqual(ui.requests, [{ method: "POST", url: "https://fixture.invalid/api/demo/assistant",
+    mode: "same-origin", credentials: "same-origin", key: null, csrf, body: { query } }]);
+  const items = [
+    { id, text: "<b>First</b>", revision: requestId, source_ref: "Page.2" },
+    { id: requestId, text: "Second", revision: null, source_ref: null },
+  ];
+  await finish(Response.json({ items }));
+  assert.deepEqual(ui.assistant().findAllByType("li").map((li) => li.findByType("p").props.children),
+    items.map((item) => item.text));
+  assert.deepEqual(ui.assistant().findAllByType("code").map((node) => node.props.children),
+    [id, requestId, "Page.2", requestId]);
+  const empty = ui.stage();
+  await ui.submitAssistant();
+  assert.equal(ui.assistant().findAllByType("li").length, 0);
+  await empty(Response.json({ items: [] }));
+  assert.equal(ui.feedback("No assistant matches."), true);
+  for (const response of [unavailable(), Response.json({ items: null }), new Response(null, { status: 400 })]) {
+    const complete = ui.stage();
+    await ui.submitAssistant();
+    await complete(response);
+    assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children,
+      response.status === 400 ? "Enter a search up to 1,024 UTF-8 bytes." : "Assistant unavailable. Try the search again.");
+    assert.equal(ui.button(label).props.disabled, false);
+  }
+  const delayed = ui.stage();
+  await ui.submitAssistant();
+  const signal = ui.dispatches.at(-1).signal;
+  const change = ui.stage();
+  await ui.press("Switch to Riley");
+  assert.equal(signal.aborted, true);
+  await change(Response.json({ session: { alias: "Riley", userId: "demo-riley", csrf, generation: "next", assistant: true } }));
+  await delayed(new Response(null, { status: 401 }));
+  assert.equal(ui.field("assistant-query", "assistant").props.value, "");
+  const expired = ui.stage();
+  await ui.set("assistant-query", query, "assistant");
+  await ui.submitAssistant();
+  await expired(new Response(null, { status: 403 }));
+  assert.equal(ui.button(label), undefined);
+  assert.ok(ui.button("Sign in as Mira"));
+});
+
+test("assistant keeps request IDs with the ordered revisions from a single successful search", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  const codes = () => ui.assistant().findAllByType("code").map((node) => node.props.children);
+  const messages = () => ui.assistant().findAllByType("p").map((node) => node.props.children);
+  const items = [
+    { id, text: "First", revision: requestId, source_ref: null },
+    { id: requestId, text: "Second", revision: id, source_ref: null },
+  ];
+  await ui.set("assistant-query", "deployment", "assistant");
+  async function search(response) {
+    const finish = ui.stage();
+    await ui.submitAssistant();
+    assert.deepEqual(codes(), []);
+    await finish(response);
+  }
+  const serviceId = crypto.randomUUID();
+  await search(Response.json({ request_id: serviceId, items }));
+  assert.deepEqual(codes(), [serviceId, `{${requestId},${id}}`, id, requestId, requestId, id]);
+  assert.ok(messages().includes("Only the operator can verify a receipt."));
+  await search(Response.json({ request_id: id, items: [] }));
+  assert.deepEqual(codes(), [id, "{}"]);
+  await search(unavailable());
+  assert.deepEqual(codes(), []);
+  await search(Response.json({ request_id: serviceId, items: [items[0], { ...items[1], revision: null }] }));
+  assert.deepEqual(codes(), [serviceId, id, requestId, requestId]);
+  assert.ok(messages().includes("Receipt comparison unavailable."));
+  await ui.set("assistant-query", "another", "assistant");
+  assert.deepEqual(codes(), []);
+});
+
+test("assistant discards success and failure while decoding a previous session's response", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  for (const alias of ["Riley", "Mira"]) {
+    const finish = ui.stage();
+    const body = Promise.withResolvers();
+    await ui.set("assistant-query", "deployment", "assistant");
+    await ui.submitAssistant();
+    await finish({ ok: true, status: 200, json: () => body.promise });
+    const switchSession = ui.stage();
+    await ui.press("Switch to " + alias);
+    await switchSession(Response.json({ session: {
+      alias, userId: "demo-" + alias.toLowerCase(), csrf, generation: alias, assistant: true,
+    } }));
+    await act(async () => {
+      if (alias === "Riley") body.resolve({ request_id: requestId, items: [{ id, text: "First", revision: null, source_ref: null }] });
+      else body.reject(new Error("interrupted read"));
+    });
+    assert.equal(ui.assistant().findAllByType("li").length, 0);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+    assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
+    assert.equal(ui.field("assistant-query", "assistant").props.value, "");
+  }
+});
+
+test("assistant inspects only revisioned matches and handles missing, stale and unavailable evidence", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  const label = "Inspect evidence";
+  const search = ui.stage();
+  await ui.set("assistant-query", "deployment", "assistant");
+  await ui.submitAssistant();
+  await search(Response.json({ items: [
+    { id, revision: requestId, text: "First", source_ref: null },
+    { id: requestId, revision: null, text: "Second", source_ref: null },
+  ] }));
+  const rows = ui.assistant().findAllByType("li");
+  assert.equal(rows[1].findAllByType("button").length, 0);
+  const populated = ui.stage();
+  await ui.press(label);
+  await ui.press(label);
+  assert.equal(ui.feedback("Loading evidence…"), true);
+  assert.equal(ui.button(label).props.disabled, true);
+  assert.equal(ui.requests.length, 2);
+  assert.deepEqual(ui.requests[1], { method: "POST", url: "https://fixture.invalid/api/demo/assistant/inspect",
+    mode: "same-origin", credentials: "same-origin", key: null, csrf, body: { id, revision: requestId } });
+  const current = { revision: requestId, evidence_refs: ["Page.2", "Page.1"] };
+  await populated(Response.json({ current, retained: [{ revision: id, evidence_refs: ["Page.3"] }] }));
+  const group = () => ui.assistant().findByProps({ "aria-label": "Revision evidence" });
+  assert.deepEqual(group().findAllByType("code").map((node) => node.props.children),
+    [requestId, "Page.2", "Page.1", id, "Page.3"]);
+  for (const reply of [unavailable(), Response.json({ current: { ...current, revision: id }, retained: [] }),
+    Response.json({ current, retained: null }), Response.json({ current, retained: [{ revision: null }] }),
+    Response.json({ current, retained: [{ revision: id }] }),
+    Response.json({ current, retained: [{ revision: id, evidence_refs: [{}] }] }), new Response(null, { status: 404 })]) {
+    const finish = ui.stage();
+    await ui.press(label);
+    assert.equal(ui.assistant().findAllByProps({ role: "group" }).length, 0);
+    await finish(reply);
+    assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children,
+      reply.status === 404 ? "This match is no longer current. Search again." : "Evidence unavailable. Try again.");
+  }
+  const empty = ui.stage();
+  await ui.press(label);
+  await empty(Response.json({ current: { revision: requestId, evidence_refs: [] }, retained: [] }));
+  assert.equal(group().findByType("p").props.children, "No retained revisions.");
+  assert.ok(group().findAllByType("div").some((node) => node.props.children === "No evidence IDs."));
+  const expired = ui.stage();
+  await ui.press(label);
+  await expired(new Response(null, { status: 401 }));
+  assert.equal(ui.button(label), undefined);
+  assert.ok(ui.button("Sign in as Mira"));
+});
+
+test("assistant cancels inspection on query change and ignores a late response or decode failure", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  for (const phase of ["fetch", "decode", "failure"]) {
+    const search = ui.stage();
+    await ui.set("assistant-query", "deployment", "assistant");
+    await ui.submitAssistant();
+    await search(Response.json({ items: [{ id, revision: requestId, text: "First", source_ref: null }] }));
+    const finish = ui.stage();
+    await ui.press("Inspect evidence");
+    const signal = ui.dispatches.at(-1).signal;
+    const body = Promise.withResolvers();
+    if (phase !== "fetch") await finish({ ok: true, status: 200, json: () => body.promise });
+    await ui.set("assistant-query", "other", "assistant");
+    assert.equal(signal.aborted, true);
+    if (phase === "fetch") await finish(new Response(null, { status: 403 }));
+    else await act(async () => {
+      if (phase === "decode") body.resolve({ current: { revision: requestId, evidence_refs: [] }, retained: [] });
+      else body.reject(new Error("interrupted read"));
+    });
+    assert.equal(ui.assistant().findAllByType("li").length, 0);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+    assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
+  }
 });

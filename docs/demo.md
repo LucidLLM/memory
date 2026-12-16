@@ -2,6 +2,8 @@
 
 Run the Phase 1C dashboard with Node.js 24, npm, PostgreSQL 16 and synthetic input. The browser calls a dedicated application host, which uses the public TypeScript SDK to reach Memory.
 
+For a local assistant using the same service, try the [read-only MCP search example](../examples/mcp/README.md) or [run its LangGraph workflow](../examples/mcp/README.md#run-the-langgraph-example). Run either example on its own or [enable the dashboard assistant](#enable-the-dashboard-assistant).
+
 ## Host, service and storage
 
 ```mermaid
@@ -73,6 +75,58 @@ The demo host also serves the [exact-duplicate preview route](api.md#preview-exa
 For a standalone host example that correlates an audited lexical recall with a model invocation and checks an erased revision, see the [Node receipt walkthrough](../examples/plain/README.md#correlate-a-lexical-recall-receipt-with-a-model-invocation).
 
 The [reviewed extraction walkthrough](../examples/plain/README.md#review-an-extracted-fact) saves a synthetic proposal with evidence and model provenance after explicit approval. It also demonstrates denial of a proposal whose source was withdrawn before the save. The [restart walkthrough](../examples/plain/README.md#resume-a-saved-proposal-in-a-new-process) keeps a fixture or [local Ollama proposal](../examples/plain/README.md#review-a-proposal-from-local-ollama) in a private host file so a later process can display the same payload and request approval without running inference. The [offline fixture evaluation](../examples/plain/README.md#evaluate-the-fixture-extractor-offline) reports precision and recall on labeled synthetic sources. The [Ollama evaluation](../examples/plain/README.md#evaluate-a-local-ollama-model) scores the same corpus using a selected local model.
+
+## Enable the dashboard assistant
+
+The optional **Memory Assistant** panel runs a local LangGraph search through MCP and the installed Python SDK. It searches saved text by keyword and never calls a model. The default dashboard needs neither Python nor assistant settings. For corrections, use the dashboard edit form. See [why the assistant stays read-only](decisions/0002-assistant-writes.md).
+
+1. Use the standalone Linux service with a [credential file](operations.md#rotate-bearers-with-a-credential-file). Provision a separate credential with role `read` in the **same synthetic workspace** as the dashboard writer. The host trusts this mapping. A credential from another workspace would search that workspace instead.
+2. In the demo backend terminal only, keep the regular host settings and supply the reader through `DEMO_ASSISTANT_API_KEY` using private environment injection. Never put either credential in frontend settings. From the repository root, use uv and Python 3.12 to install the [locked graph](../examples/mcp/README.md#run-the-langgraph-example) and start the host.
+
+```sh
+uv sync --project examples/mcp --locked --group graph --python 3.12
+export DEMO_ASSISTANT_PYTHON="$PWD/examples/mcp/.venv/bin/python"
+npm run demo:dev:server
+```
+
+Use only a trusted interpreter and checkout. With the frontend running, sign in as **Mira** and save “Use Azure for deployment” with source reference `Project.1`. Enter `deployment` in **Assistant query** and choose **Search with assistant**. After the loading message, expect up to five matches in service order with text, record IDs and available revisions and sources. Switch to a fresh **Riley** scope and repeat the query to see **No assistant matches.** Return to Mira and submit again to recall her saved decision. The panel clears after a successful dashboard change or session switch. Search again after an external edit.
+
+Each search starts a fresh graph with the active session's user ID, the configured Memory URL and the reader credential. The host accepts only a nonblank query of up to 1,024 UTF-8 bytes. It allows two concurrent graph runs and stops each after 25 seconds. An unavailable interpreter, a failed read or a busy host shows an error. Restore service readiness, check the interpreter and reader, then resubmit. [Lexical receipts](operations.md#enable-lexical-recall-receipts) may be recorded for successful searches.
+
+Stop the local processes with Ctrl+C. To return to the regular dashboard, unset both assistant settings and restart the host.
+
+### Inspect a match
+
+Choose **Inspect evidence** beside Mira’s deployment decision. The host uses the assistant reader and the TypeScript SDK to check the live revision and fetch its [bounded history](api.md#bounded-revision-history). A result without a revision has no inspection button. Expect **No evidence IDs.** for the decision above. The source reference `Project.1` is separate from the [evidence IDs](api.md#revision-evidence) attached to each revision.
+
+To see evidence on a retained revision, use a separate [Python SDK writer](sdk-python.md#trace-a-revision-to-its-evidence) in the same synthetic workspace. Save another decision for `demo-mira` with text “Schedule deployment on Friday” and `evidence_refs=["Ticket.42", "Message.13"]`. Open that record on the dashboard, change Friday to Monday, check **Keep the current text and metadata as the previous version** and save. Search for `deployment` again and inspect the edited result. The current revision has no evidence IDs. Its predecessor shows both IDs in order.
+
+The panel shows up to five available predecessors in service order. **No retained revisions.** means the history read returned none. Inspection displays only revision and evidence IDs. It does not open sources, show older text or retrieve audit receipts. The results describe the time of inspection. If another session changes or removes the match before inspection, search again. For an unavailable read, restore service access and choose **Inspect evidence** again.
+
+### Check an assistant search receipt
+
+After any successful assistant search, **Memory request ID** identifies the Memory service response. **Ordered revisions** lists the returned revision IDs in result order, including `{}` for an empty search. A request ID appears even with auditing off. The dashboard has no access to receipts. If a legacy result lacks a revision or the graph omits the request ID, **Receipt comparison unavailable.** means the operator cannot compare the full result.
+
+To try the check, [enable lexical recall receipts](operations.md#enable-lexical-recall-receipts) on the synthetic service, restart it and repeat Mira’s search. In a separate operator terminal, use a private libpq service profile named `memory_recall_operator` with read access to the receipt table. Keep this connection out of the demo host and assistant.
+
+Set `RECALL_WORKSPACE_ID` and `RECALL_PRINCIPAL_ID` from the assistant reader’s credential configuration and `RECALL_USER_ID` to `demo-mira`. Copy **Memory request ID** and **Ordered revisions** from the same search into `RECALL_REQUEST_ID` and `RECALL_REVISION_IDS`. Quote the complete array, including its braces. Use the search revisions, even if an inspection shows older revisions.
+
+```sh
+psql -X 'service=memory_recall_operator' -v ON_ERROR_STOP=1 \
+  -v workspace_id="$RECALL_WORKSPACE_ID" -v user_id="$RECALL_USER_ID" \
+  -v principal_id="$RECALL_PRINCIPAL_ID" -v request_id="$RECALL_REQUEST_ID" \
+  -v revision_ids="$RECALL_REVISION_IDS" <<'SQL'
+SELECT occurred_at, revision_ids
+FROM lucid_memory.lexical_recall_receipts
+WHERE workspace_id = :'workspace_id'
+  AND user_id = :'user_id'
+  AND principal_id = :'principal_id'
+  AND request_id = :'request_id'::uuid
+  AND revision_ids = :'revision_ids'::uuid[];
+SQL
+```
+
+One row confirms the exact scoped receipt and revision order. Repeat with Riley’s empty search, `demo-riley` and `{}`. Using Mira’s user ID for Riley’s request returns zero rows. Treat zero rows or a failed check as unverified. The receipt identifies results by revision ID. It omits record IDs, query text and model input. If a search response is lost, its receipt may already exist. Retry as a new search with its own request ID.
 
 ## Walkthrough
 

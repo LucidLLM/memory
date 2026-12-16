@@ -42,3 +42,36 @@ jobs:
       - name: Verify fast quality checks and browser acceptance
         run: bash scripts/autodev-verify 1C
       - run: git diff --exit-code && git diff --cached --exit-code && test -z "$(git status --porcelain)"
+
+  assistant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - name: Test the default MCP installation without LangGraph
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/mcp-default
+        run: |
+          uv sync --project examples/mcp --python 3.12 --locked
+          "$UV_PROJECT_ENVIRONMENT/bin/python" - <<'PY'
+          from importlib.util import find_spec
+          if find_spec("langgraph") is not None:
+              raise SystemExit("LangGraph must remain optional for MCP")
+          PY
+          "$UV_PROJECT_ENVIRONMENT/bin/python" examples/mcp/test_server.py
+      - name: Test the optional LangGraph installation
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/mcp-graph
+        run: |
+          uv sync --project examples/mcp --python 3.12 --locked --group graph
+          "$UV_PROJECT_ENVIRONMENT/bin/python" examples/mcp/test_graph.py
+      - run: git diff --exit-code && git diff --cached --exit-code && test -z "$(git status --porcelain)"

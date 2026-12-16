@@ -357,6 +357,163 @@ async function reconcileRetentionRestore(restoredClient, { client: sourceClient,
   report("source retention replay, atomic stale rejection on restore, and scoped reconciliation preserved the held record and original create receipts");
 }
 
+function erasureEvidence(project, userId) {
+  assert.ok(["fixture-archived-erasure", "fixture-post-backup-erasure"].includes(userId));
+  const scope = `workspace_id = 'fixture-workspace' AND user_id = '${userId}'`;
+  return JSON.parse(sql(project, `
+    SELECT jsonb_build_object(
+      'held', (SELECT held FROM lucid_memory.history_holds WHERE ${scope}),
+      'holdReceipts', coalesce((SELECT jsonb_object_agg(key_hash, held)
+        FROM lucid_memory.history_hold_receipts WHERE ${scope}), '{}'::jsonb),
+      'receipts', coalesce((SELECT jsonb_agg(to_jsonb(receipt) ORDER BY key_hash)
+        FROM lucid_memory.memory_erase_receipts AS receipt WHERE ${scope}), '[]'::jsonb),
+      'events', coalesce((SELECT jsonb_agg(to_jsonb(event) ORDER BY sequence)
+        FROM lucid_memory.withdrawal_audit_events AS event WHERE ${scope}), '[]'::jsonb)
+    );
+  `, true));
+}
+
+const retainedErasureRef = "Fixture.ErasureRetained";
+const sharedErasureRef = "Fixture.ErasureShared";
+
+async function prepareErasure(client, userId) {
+  const { id } = await client.add({
+    userId, text: "archived erasure original fixture", evidenceRefs: [retainedErasureRef],
+  }, { idempotencyKey: `${userId}-create` });
+  const sibling = await client.add({
+    userId, text: "archived erasure surviving fixture", evidenceRefs: [sharedErasureRef],
+  }, { idempotencyKey: `${userId}-sibling` });
+  const siblingBefore = await client.get({ userId, id: sibling.id });
+  const target = { userId, id };
+  const initial = await client.get(target);
+  const reviewed = await client.update({ ...target, patch: {
+    ifRevision: initial.revision, text: "archived erasure reviewed fixture", retainHistory: true,
+    evidenceRefs: [sharedErasureRef],
+  } });
+  const history = await client.history(target);
+  assert.deepEqual(history.items.map(({ revision }) => revision), [initial.revision]);
+  const erasure = { ...target, ifRevision: reviewed.revision, idempotencyKey: random() };
+  const before = erasureEvidence(baseName, userId);
+  assert.deepEqual(before.receipts, []);
+  assert.deepEqual(before.events.map(({ operation }) => operation), ["memory.created", "memory.created", "memory.patched"]);
+  const fixture = { target, siblingBefore, originalRevision: initial.revision, reviewed, history, erasure, before };
+  await verifyErasureReads(client, fixture, false);
+  return fixture;
+}
+
+function verifyErasureTransition(before, evidence, operation, effects) {
+  assert.deepEqual(evidence.events.slice(0, -1), before.events);
+  const event = evidence.events.at(-1);
+  assert.equal(event.operation, operation);
+  assert.equal(event.sequence, before.events.at(-1).sequence + 1);
+  assert.equal(event.previous_hash, before.events.at(-1).event_hash);
+  assert.deepEqual(event.effects, effects);
+  assert.equal(event.principal_id, "legacy");
+}
+
+async function applyErasureHold(project, client, before, instruction) {
+  const { userId, held, idempotencyKey } = instruction;
+  assert.deepEqual(await client.setHistoryHold(instruction), { held });
+  const evidence = erasureEvidence(project, userId);
+  assert.equal(evidence.held, held);
+  const hash = createHash("sha256").update(idempotencyKey).digest("hex");
+  assert.deepEqual(evidence.holdReceipts, { ...before.holdReceipts, [hash]: held });
+  assert.deepEqual(evidence.receipts, []);
+  verifyErasureTransition(before, evidence, held ? "history.hold_set" : "history.hold_released", []);
+  return evidence;
+}
+
+function committedErasureEvidence(project, { target: { userId, id }, reviewed, erasure, before }) {
+  const evidence = erasureEvidence(project, userId);
+  assert.equal(evidence.held, before.held);
+  assert.deepEqual(evidence.holdReceipts, before.holdReceipts);
+  assert.deepEqual(evidence.receipts, [{ workspace_id: "fixture-workspace", user_id: userId, memory_id: id,
+    revision: reviewed.revision, key_hash: createHash("sha256").update(erasure.idempotencyKey).digest("hex") }]);
+  verifyErasureTransition(before, evidence, "memory.erased", [[id, reviewed.revision]]);
+  return evidence;
+}
+
+async function verifyErasureReads(client, { target, siblingBefore, reviewed, history }, erased) {
+  const { userId } = target;
+  if (erased) {
+    const absent = { status: 404, code: "not_found" };
+    await assert.rejects(client.get(target), absent);
+    await assert.rejects(client.previous(target), absent);
+    await assert.rejects(client.history(target), absent);
+  } else {
+    assert.ok(isDeepStrictEqual(await client.get(target), reviewed), "Restore preserves the reviewed record.");
+    assert.ok(isDeepStrictEqual(await client.history(target), history), "Restore preserves the retained predecessor.");
+    assert.equal((await client.previous(target)).previous?.revision, history.items[0].revision);
+  }
+  const sibling = await client.get({ userId, id: siblingBefore.id });
+  assert.ok(isDeepStrictEqual(sibling, siblingBefore), "The sibling stays readable and unchanged.");
+  const expected = erased ? [sibling.id] : memoryIds([target, sibling]);
+  assert.deepEqual(memoryIds((await client.list({ userId })).items), expected);
+  assert.deepEqual(memoryIds((await client.search({ userId, query: "erasure" })).items), expected);
+
+  const retained = await client.lookupEvidence({ userId, evidenceRef: retainedErasureRef });
+  assert.deepEqual(retained, {
+    items: erased ? [] : [{ id: target.id, currentRevision: reviewed.revision, live: false, retained: true }],
+    nextCursor: null,
+  });
+  const shared = await client.lookupEvidence({ userId, evidenceRef: sharedErasureRef });
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  const live = erased ? [siblingBefore] : [siblingBefore, reviewed];
+  assert.equal(shared.nextCursor, null);
+  assert.deepEqual(shared.items.toSorted(byId), live.sort(byId).map(({ id, revision }) => ({
+    id, currentRevision: revision, live: true, retained: false,
+  })));
+}
+
+async function verifyRestoredErasures(clientFor, restoreUrl, archived, pending) {
+  const client = clientFor(restoreUrl);
+  const verifyState = async (reader, fixture, evidence) => {
+    await verifyErasureReads(reader, fixture, true);
+    assert.deepEqual(erasureEvidence(restored, fixture.target.userId), evidence, "Replay preserves the receipt and scoped audit chain.");
+  };
+  const { erasure, originalRevision, evidence } = archived;
+  await verifyState(client, archived, evidence);
+  await assert.rejects(client.eraseMemory({ ...erasure, ifRevision: originalRevision }),
+    { status: 409, code: "idempotency_conflict" });
+  await assert.rejects(client.eraseMemory({ ...erasure, idempotencyKey: "fixture-archived-erasure-unbound" }),
+    { status: 404, code: "not_found" });
+  await verifyState(client, archived, evidence);
+  await Promise.all([client.eraseMemory(erasure), client.eraseMemory(erasure)]);
+  await verifyState(client, archived, evidence);
+
+  const verifyUnreconciled = async (expected) => {
+    await verifyErasureReads(client, pending, false);
+    assert.deepEqual(erasureEvidence(restored, pending.target.userId), expected);
+  };
+  await request(restoreUrl, "/ready", 200);
+  await verifyUnreconciled(pending.before);
+  await assert.rejects(client.eraseMemory(pending.erasure), { status: 409, code: "history_hold" });
+  await verifyUnreconciled(pending.before);
+  const released = await applyErasureHold(restored, client, pending.before, pending.release);
+  // The archived receipt still describes the original hold instruction after release.
+  assert.deepEqual(await client.setHistoryHold(pending.hold), { held: true });
+  await verifyUnreconciled(released);
+  report("the restored hold blocked erasure until the confirmed release replayed and the earlier receipt left it released");
+  await assert.rejects(client.eraseMemory({ ...pending.erasure, ifRevision: pending.originalRevision }),
+    { status: 409, code: "revision_conflict" });
+  await verifyUnreconciled(released);
+  await Promise.all([client.eraseMemory(pending.erasure), client.eraseMemory(pending.erasure)]);
+  const reconciled = committedErasureEvidence(restored, { ...pending, before: released });
+  await verifyState(client, pending, reconciled);
+
+  compose(restored, ["restart", "service"], { show: true });
+  const restartedUrl = serviceUrl(restored);
+  await waitFor(restartedUrl, "/ready", 200);
+  const restartedClient = clientFor(restartedUrl);
+  await restartedClient.eraseMemory(erasure);
+  await verifyState(restartedClient, archived, evidence);
+  report("the archived erasure receipt replayed concurrently and after service restart with its original audit chain and surviving sibling");
+  await restartedClient.eraseMemory(pending.erasure);
+  await verifyState(restartedClient, pending, reconciled);
+  report("both restored erasures removed retained-only evidence and preserved the shared reference on each scoped sibling after restart");
+  return restartedUrl;
+}
+
 async function prepareProfileRestore(client) {
   const userId = "fixture-post-backup-profile";
   const addContributor = async (name, profile) => {
@@ -884,6 +1041,13 @@ async function verifyRelease() {
   const sourceClient = clientFor(url);
   const retention = await prepareRetentionRestore(sourceClient);
   const profile = await prepareProfileRestore(sourceClient);
+  const archived = await prepareErasure(sourceClient, "fixture-archived-erasure");
+  await sourceClient.eraseMemory(archived.erasure);
+  archived.evidence = committedErasureEvidence(baseName, archived);
+  await verifyErasureReads(sourceClient, archived, true);
+  const pending = await prepareErasure(sourceClient, "fixture-post-backup-erasure");
+  pending.hold = { userId: pending.target.userId, held: true, idempotencyKey: random() };
+  pending.before = await applyErasureHold(baseName, sourceClient, pending.before, pending.hold);
   const backup = join(scratch, "memory.dump");
   const dump = compose(baseName, dumpArgs, { binary: true, show: true });
   assert.equal(dump.subarray(0, 5).toString(), "PGDMP");
@@ -891,6 +1055,11 @@ async function verifyRelease() {
   const digest = createHash("sha256").update(dump).digest("hex");
   await request(url, deletionPath, 204, { method: "DELETE" });
   await request(url, deletionPath, 404);
+  pending.release = { userId: pending.target.userId, held: false, idempotencyKey: random() };
+  const released = await applyErasureHold(baseName, sourceClient, pending.before, pending.release);
+  await sourceClient.eraseMemory(pending.erasure);
+  const sourceEvidence = committedErasureEvidence(baseName, { ...pending, before: released });
+  await verifyErasureReads(sourceClient, pending, true);
   const confirmedRetention = await confirmRetentionAfterBackup(retention);
   await sourceClient.delete(profile.winner.target);
   await assert.rejects(sourceClient.get(profile.winner.target), { status: 404, code: "not_found" });
@@ -914,7 +1083,7 @@ async function verifyRelease() {
   assertRuntimePrivileges(restored);
   assert.equal(sql(restored, "SELECT version, checksum, applied_at FROM lucid_memory.schema_migrations;"), applied);
   compose(restored, ["up", "-d", "--no-build", "--wait", "--wait-timeout", "75", "service"], { show: true });
-  const restoreUrl = serviceUrl(restored);
+  let restoreUrl = serviceUrl(restored);
   assert.notEqual(restoreUrl, url);
   assert.notEqual(serviceKeys.get(restoreUrl), serviceKeys.get(url));
   await request(restoreUrl, byId(records.active.id), 401, { userKey: serviceKeys.get(url) });
@@ -949,6 +1118,10 @@ async function verifyRelease() {
   const restoredClient = clientFor(restoreUrl);
   await reconcileRetentionRestore(restoredClient, retention, confirmedRetention);
   await reconcileProfileRestore(restoredClient, profile);
+  restoreUrl = await verifyRestoredErasures(clientFor, restoreUrl, archived, pending);
+  await verifyErasureReads(sourceClient, pending, true);
+  assert.deepEqual(erasureEvidence(baseName, pending.target.userId), sourceEvidence);
+  report("post-backup erasure rejected a stale revision and reconciled once across concurrent requests and restart without changing the source");
   await assertLiveState(restoreUrl, records);
   assertDatabaseState(restored, records);
   await assertLiveState(url, records);

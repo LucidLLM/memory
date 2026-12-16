@@ -281,6 +281,16 @@ The standalone test compares opt-in and default-off lexical search, with filtere
 node --test --test-name-pattern='opt-in lexical recall receipts' tests/integration/service.test.mjs
 ```
 
+After recording successful searches, the fixture restarts the standalone service on the same database with `MEMORY_LEXICAL_RECALL_RECEIPTS=false`. Searches with and without matches must succeed without writing receipts, even when a trigger rejects inserts. With the trigger still active, the fixture restarts the service with receipts enabled and expects a correlated `503 unavailable` for the matching query. All earlier receipts, including their timestamps, must stay unchanged. After the trigger is removed, the retry must add exactly one receipt.
+
+The embedded app also uses a local embedding stub to index one of two matching revisions. The same query returns both revisions in lexical mode and only the indexed revision in semantic mode. A trigger then rejects receipt inserts. Lexical search must return a correlated `503 unavailable`, while semantic search still succeeds. Both semantic searches and the failed lexical search leave all earlier receipts unchanged. Removing the trigger lets the lexical retry commit exactly one new receipt.
+
+The compiled service test enables receipts for a restricted PostgreSQL role with only `INSERT` on the receipt table. A separate operator connection checks the server request ID, scope, `legacy` principal, timestamp and two ordered revisions. After revoking `INSERT`, the test waits for readiness to return 503 and checks that the same search returns a correlated `503 unavailable` without a new receipt. Restoring the grant brings the same service back to readiness. Retrying creates a separate receipt and leaves the original unchanged. All three searches have distinct request IDs. Starting with phase 1A, the live report checker requires the compiled service test to pass and exactly one `Lexical recall verified` result confirming receipt persistence before and after grant recovery.
+
+```sh
+node --test --test-name-pattern='compiled service and migration commands' tests/integration/service.test.mjs
+```
+
 ## Executable Gherkin
 
 Run the [service feature](../tests/acceptance/service.feature) after the locked npm install and workspace build. Use Node 24 and a local Docker Unix socket. Set `LUCID_TEST_DOCKER_SOCKET` to `/run/user/<uid>/docker.sock` for rootless Docker or `/var/run/docker.sock` for system Docker.
@@ -396,6 +406,14 @@ E12 also rejects one synthetic HTTP create through a temporary database constrai
 
 The Compose fixture also checks the runtime role's status before migration, before runtime grants, and after readiness. Its post-backup deletion drill creates and edits a synthetic record before the dump, deletes it on the source afterward, and confirms that the isolated restore still contains the archived record and predecessor. It reapplies the scoped deletion, then verifies HTTP absence, persisted scrubbing and an unchanged replay receipt on both databases.
 
+The same disposable dump includes an already committed [reviewed erasure](operations.md#reconcile-reviewed-erasures-after-a-logical-restore) in a separate user scope. The restored service accepts concurrent exact replays and a replay after restart. It rejects a mismatched revision with the original key and returns `404 not_found` for a fresh key. The archived receipt and every scoped audit event stay unchanged, including the original principal, sequence and hash. The erased record and its history stay absent, and the sibling record stays readable and unchanged.
+
+In another scope, the source sets a [history hold](operations.md#set-or-release-a-scoped-history-hold) before the dump, then confirms its release and the reviewed erasure afterward. The isolated restore passes `/ready` while the reviewed record and its predecessor are still readable. The original erasure returns `409 history_hold` and leaves the records, receipts and audit chain unchanged. The drill replays the confirmed release with its original key and verifies one linked release event. Replaying the earlier hold request returns its historical receipt and leaves the scope released.
+
+A stale revision then returns `409 revision_conflict` without consuming the erasure key or changing the released state. Concurrent requests with the original key and reviewed revision commit one receipt and one new target audit event. A retry after restart preserves both. Current and historical reads return `404`, lists and lexical search return only the surviving sibling, and the source evidence stays unchanged. Keep application and worker traffic closed until reconciliation is verified.
+
+Both erasure scopes use the same two [evidence references](api.md#find-records-that-reference-a-revoked-evidence-id). Before erasure, one matches only the retained predecessor and the other matches the live target and its sibling. The restored hold and stale revision rejections preserve those matches. After erasure on the source and after replay and restart on the restore, the first lookup is empty and the second returns only that user's unchanged sibling. The drill checks the current revisions, live and retained flags, and terminal cursor on each lookup.
+
 The [post-backup retention drill](quality-qa.md#post-backup-retention-reconciliation) uses the public TypeScript SDK to check atomic rejection of a source approval on an older restore, then reconciles the exact confirmed IDs through scoped DELETE. The held control stays live and the original create receipts replay on both databases.
 
 The [post-backup profile drill](quality-qa.md#post-backup-profile-reconciliation) uses the built public Node SDK to show an archived winner before scoped reconciliation. The next refresh returns the surviving value with its current revision and evidence. An in-process session model replaces the cached projection and verifies that a key omitted by refresh is absent when reads reopen.
@@ -510,6 +528,68 @@ The service must return the exact ordered labels at a limit of three in every ro
 
 Latency is a local observation from one warm-up round and five measured rounds over the full stable case sequence, with one request in flight at a time. A monotonic timer measures loopback HTTP through response decoding, including the service and PostgreSQL. The report gives nearest-rank p50 and p95, measured sample count, Node and PostgreSQL versions and coarse hardware context. No time threshold determines acceptance. Interpret the result for this synthetic corpus and runtime configuration. There are no model calls or provider costs in the exercise. The stricter gate requires the report and the actual fixture assertions before packaging. The JavaScript harness and SQL fixtures stay outside product coverage totals.
 
+### Bounded English lexical evaluation
+
+After the [workspace build](development.md#install-and-build), configure the [local Docker socket](#service-and-postgresql-tests) and run this separate PostgreSQL 16 experiment from the repository root.
+
+```sh
+node --test --test-name-pattern='bounded English lexical evaluation' tests/integration/service.test.mjs
+```
+
+The [labelled challenge](../tests/fixtures/retrieval/lexical-challenge-v1.json) compares default HTTP search with two [test-only English queries](../tests/integration/bounded-lexical.mjs) on 30 synthetic records. English search requires either all or any of the remaining terms after stemming and stop-word removal. Both experiments rank matches with `ts_rank_cd`. The eight natural-language and inflection cases each have one relevant record. Recall and reciprocal rank are macro averages. Off-target results count all other records returned in the top five across those eight searches.
+
+| Search | Recall@5 | MRR@5 | Off-target results |
+| --- | ---: | ---: | ---: |
+| Default HTTP, all terms | 0.125 | 0.125 | 0 |
+| English, all terms | 0.625 | 0.625 | 0 |
+| English, any term | 1.000 | 0.552 | 19 |
+| English, any term only after an all-term miss | 1.000 | 0.760 | 10 |
+
+The fallback simulation uses the any-term list only when an admitted all-term search returns no results. It never fills a short list or treats a capacity refusal as a miss. It reuses the two measured lists on a fixed corpus and does not measure latency or consistency under concurrent writes.
+
+Any-term search found every target but ranked six below first place. Fallback preserved five first-place hits and recovered the other three targets at ranks 2, 4 and 3. It returned nine fewer unrelated results than always using any-term search.
+
+Of the 15 separate controls, seven triggered fallback. Five stayed empty. An expected-empty query returned two unrelated records, and a paraphrase returned two unrelated records while still missing its target. Fallback avoided the four extra results that any-term search added across two exact queries. User and workspace isolation, edits, deletion, source and time filters retained the expected results. The E08 fixture and its scores remain separate. Hybrid weighting would require a combined lexical and semantic evaluation.
+
+The experiment checks up to 65 live rows after applying workspace, user, exact source and inclusive creation filters. At 64 it ranks the full eligible set and returns no hits for a stop-word-only query. At 65 it reports capacity without vectorizing documents or returning partial hits. A narrower filter restores eligibility. This cap bounds document vectorization only. Scanning and filtering may still cost more. The service keeps its existing search configuration and schema. A public option would need representative scale, deadline and compatibility checks.
+
+#### Separate test of the fallback rule
+
+The same command evaluates a [second synthetic corpus](../tests/fixtures/retrieval/lexical-holdout-v1.json) under a separate user. The 16 records, questions and relevance labels were fixed before scoring. Each of eight questions has one answer. A record that repeats the question without answering it counts as unrelated. Four further questions have no answer despite sharing terms with the records. Only the last column counts results for those four questions.
+
+| Search | Recall@5 | MRR@5 | Off-target results on answerable questions | Results on unanswerable questions |
+| --- | ---: | ---: | ---: | ---: |
+| Default HTTP, all terms | 0.250 | 0.250 | 2 | 0 |
+| English, all terms | 0.500 | 0.500 | 2 | 0 |
+| English, any term | 1.000 | 0.875 | 10 | 10 |
+| English, any term only after an empty all-term result | 0.750 | 0.750 | 6 | 10 |
+
+Fallback recovered two answers at rank one. It missed two more because all-term search returned an unanswered question about kiln gloves or the rehearsal hall. Any-term search ranked the answer second in both cases. All four unanswerable questions triggered fallback and returned unrelated records. The rank advantage over always using any term on the first corpus did not carry over to this one. These small synthetic sets do not establish which rule works best for application traffic.
+
+### Filtered English ranking and default recall receipts
+
+Run this [separate comparison](../tests/integration/filtered-lexical.mjs) with the same build and Docker setup.
+
+```sh
+node --test --test-name-pattern='filtered English ranking' tests/integration/service.test.mjs
+```
+
+The test seeds 64 eligible records with 32,768 ASCII bytes and over 3,000 distinct tokens each. It compares the first five current revisions from test-only English SQL with an independently expected order, the default HTTP response and its stored lexical receipt. The query term matches both configurations. A retained edit, an inclusive creation boundary, case-sensitive source, literal metadata key and string value, a boolean lookalike and neighboring scopes exercise filtering before the 65-row probe limit. A separate control counts live rows without source or metadata filters to detect a deleted row entering the probe.
+
+Adding a 65th eligible record that does not match the term leaves the default response and receipt order unchanged. The English experiment reports capacity and skips document vectorization even for stop words. Only the default HTTP search writes receipts here. This fixture makes no general claim that the two ranking methods agree.
+
+### Bounded English concurrency benchmark
+
+Use the same build and local Docker setup on an idle host. Repeat the [benchmark](../tests/integration/bounded-lexical-benchmark.mjs) with a separate output file for each run. Keep the source revision, PostgreSQL image, host and query hashes with the results.
+
+```sh
+node tests/integration/bounded-lexical-benchmark.mjs > /tmp/lucid-bounded-lexical.json
+```
+
+The disposable PostgreSQL 16 fixture seeds three users through HTTP. At 64 records of 32,768 ASCII bytes each, the queries match all records, one record or no records after stop-word removal. At 65 records, both matching and stop-word-only queries must report capacity. A case-sensitive source filter selects one of 512 records. Each attempt checks the probe count, vectorized count and exact ordered IDs at a limit of five. The experimental `skipEmpty` variant skips document vectorization when the English query has no remaining terms. It still checks capacity.
+
+Each workload alternates variant order across three rounds. Four concurrent clients run one warm-up batch and two measured batches per variant per round. Each report separates warm-up and measured results. Nearest-rank p50, p95 and maximum include all attempts from pool submission through result decoding or failure. Throughput counts correct results per wall-clock second. The benchmark exits nonzero for mismatches, database errors or timeouts, including during warm-up. The statement and client query timeouts are 3,000 and 3,500 ms. These loopback SQL measurements exclude HTTP and service overhead. Repetitive text and small sample counts limit generalization. No latency threshold qualifies a public search mode.
+
 ## E09 inclusive creation-time cutoff acceptance
 
 Search uses the persisted creation timestamp and combines the optional inclusive cutoff with scope, exact source and live text before ranking and limiting. A PostgreSQL fixture sets adjacent creation times around the cutoff. It verifies the exact boundary, a higher ranked older record edited after the cutoff, separate user and workspace positives, and excluded predecessors and tombstones.
@@ -542,18 +622,39 @@ Use the disposable PostgreSQL integration gate to check the write and replay bou
 
 ## Audit conformance
 
+The [offline audit tests](../tests/withdrawal-audit-verifier.test.mjs) check the 32 MiB input limit for the withdrawal verifier and bundle creation. They pad a valid event array with trailing spaces and use multibyte scope identifiers. At exactly 32 MiB, both commands must produce the same output as for the compact array. One more space must cause each command to exit 1 with empty standard output and its fixed error message. This check covers the event file supplied to both commands. The resulting bundle is small.
+
 The 1C gate includes [audit conformance](../tests/integration/audit-conformance.mjs) on a disposable PostgreSQL 16 database. The fixture uses the compiled standalone service and public TypeScript SDK. Build the workspace and set the local Docker socket before running the focused check.
 
 ```sh
 node --test --test-name-pattern 'audit conformance' tests/integration/service.test.mjs
 ```
 
+- Send the same lexical query and caller-supplied request ID concurrently for three scopes across two users and two workspaces, plus an auditor in the withdrawal subject’s scope. Check the two original records in each scope and match the exact returned revision order, principal, workspace and user to each receipt by server request ID.
+- Request events 1 and 2 concurrently for the withdrawal subject, another user in the same workspace and the same user in another workspace. Compare each auditor’s response with its own PostgreSQL capture. After shutdown, verify each export against its own checkpoint and reject both other checkpoints with only the fixed verification error. All three checkpoints use the same signing key.
 - Submit a reviewed withdrawal concurrently and compare the two receipts and the single ledger event. Verify that recall drops the withdrawn-only fact and retains the independently supported fact.
+- Repeat the concurrent searches with the same caller ID after withdrawal. Only the surviving record’s new revision should match in the affected scope. Compare it with a direct read and check that only independent evidence remains. Both other scopes must still return their original revisions. Require eight distinct server IDs across both rounds, all different from the caller’s ID. Both auditor requests must receive a correlated `403 forbidden`. Verify exactly six successful search receipts and check that the first three, including their timestamps, remain unchanged.
+- Run the [genesis capture queries](operations.md#verify-a-withdrawal-against-an-independently-held-checkpoint) and the [bounded capture query](operations.md#continue-from-a-trusted-checkpoint) in the fixture’s PostgreSQL container. Compare the full ledger and the continuation after sequence 2 with the independently captured events and checkpoint. Reusing the start under another user or workspace must return `start_mismatch` and produce only the observation file.
+- Start the bounded capture at sequence 0 with a 64-zero hash and verify all four events in order and the checkpoint at 4. In the same scope, try sequence 2 with the hash from 4, a sequence beyond the head, and a nonzero genesis hash. Each attempt must produce only `observation.json` with `start_mismatch`, the attempted sequence, the unchanged head and hash, and a null pending count.
+- Repeat the continuation with a one-event limit. Sign and verify the withdrawal at 3 before resuming from that checkpoint to verify the creation at 4. Each supplied batch has zero pending events in the offline verifier. The observed database head is 4, so one event remains after the first batch. A final capture from 4 must report `unchanged` with zero pending and produce only the observation file.
+- After catch-up and shutdown, verify the SDK receipt and host-computed approval digest against the archived signed range after 2 through 3. Confirm sequence 3 and the authenticated principal. The same receipt must fail with only the fixed verification error when the next range starts after 3.
+- Retrieve all four events with the scoped auditor and compare them with the database capture. Verify the same HTTP export offline against two signed checkpoints. At sequence 2 the verifier must report two pending events and reject the withdrawal receipt with only the fixed error. At sequence 4 it must report zero pending events and confirm the receipt at sequence 3 with the authenticated principal.
+- Remove event 2 from the withdrawal subject’s disposable ledger. Requesting events 1 through 4 must return a request-correlated `404 not_found` without partial data. Event 1 and events 3 through 4 must remain available as separate ranges. Both control scopes must still return their original first two events. After shutdown, verify that the signed checkpoint at 4 accepts the original HTTP export and rejects the incomplete database capture.
+- Extend the other user’s ledger from 2 to 1,002 events with SDK creates. Requesting the 1,001 events after sequence 1 must return only a correlated `400 validation_error`. Requesting the 1,000 events after sequence 2 must match the independent PostgreSQL capture in numeric order. After shutdown, create and verify a bundle from the HTTP response against signed checkpoints at 2 and 1,002. Check the scope, both boundary hashes and gap-free coverage of all 1,000 events.
 - Run the consumer walkthrough and match the exact ordered returned revision IDs and principal to the stored receipt by request ID. Compare the application's model input with its separate invocation record and confirm erased content is unavailable.
+- Edit the other search result and read its predecessor at the receipt timestamp. The fixture shortens that snapshot’s one-day deadline in disposable PostgreSQL. Check that the historical read returns `404 not_found` both after expiry and after the admin prunes the snapshot. The replacement remains readable and the original ordered receipt stays unchanged.
 - Capture and sign the sequence boundaries independently of the HTTP export. Verify the exact scoped range offline after removing the disposable service and database. Reject wrong-role, wrong-user and wrong-workspace requests, modified data, missing events and a mismatched signing key.
-- In the [recall fault fixture](../tests/integration/audit-recall-faults.mjs), block the receipt commit and check that the service withholds the response. Terminate that PostgreSQL session and verify a correlated 503 with no receipt. Drop the next successful response at a loopback HTTP relay and compare the durable receipt with the ordered upstream revisions. Kill the fixture's PostgreSQL process and verify search fails closed during the outage. Recover PostgreSQL and restart the service, then verify the committed receipt survives and a fresh request creates its own receipt.
+- Compare the entire version 1 bundle with the canonical JSON built from the independent PostgreSQL capture, including the final newline. Require exactly events 3 and 4, the scoped sequence and time ranges, and the coverage summary. The verifier must return only that metadata as compact JSON followed by one line feed (LF), without the events or any extra fields.
+- For the export after sequence 2 through 4, flip one bit in the starting checkpoint’s signature, then repeat with only the ending signature changed. Keep both original public keys. In each case, bundle creation and verification must exit 1 with empty standard output and only the fixed error on standard error.
+- In the [recall fault fixture](../tests/integration/audit-recall-faults.mjs), block one user’s receipt commit. Repeat the query with the same credential for a second user with no memories. Verify that the second search returns an empty result and commits its own empty revision list while the first session still waits in `COMMIT` and the first client has no headers. Terminate the waiting PostgreSQL session and verify a correlated 503 with no receipt for that request. The second user’s receipt must remain unchanged.
+- Drop the next successful response at a loopback HTTP relay and compare the durable receipt with the ordered upstream revisions. Kill the fixture's PostgreSQL process and verify search fails closed during the outage. Recover PostgreSQL and restart the service, then verify both committed receipts survive.
+- Pause the retry in `COMMIT` and use the SDK to edit one matching record with its current revision. Check before and after the edit that the same session is waiting, the client has no response headers and no new receipt is visible. Release the lock and verify the response and receipt both list the two revisions selected before the edit, in order. A fresh search must return the replacement revision in the same position and create a distinct receipt without changing the earlier ones.
+- Kill the standalone service with `SIGKILL` while PostgreSQL waits in the next receipt’s `COMMIT`. Confirm that the connection closes before the client receives headers and that no new receipt is visible until the lock is released. In this controlled case PostgreSQL completes the commit after the service dies. Verify the new receipt’s scope, principal, timestamp and ordered revisions, then restart the service and repeat the search. Require a separate receipt with a fresh request ID and all earlier receipts unchanged. A disconnect alone does not establish whether a commit succeeded.
+- Restart with [two overlapping read credentials](operations.md#rotate-bearers-with-a-credential-file) for one named principal. Read the same revision with both, then pause a lexical search with the original credential in `COMMIT`. Retire that credential and wait for the service to confirm the reload. A new search with the retired credential must receive a correlated `401 unauthenticated` while the first request still has no headers and the receipts remain unchanged. Release the lock and repeat the search with the replacement. Both successful searches must have separate receipts for the same principal, scope and ordered revisions. The denied request must have none.
 
-The PostgreSQL suite separately covers [receipt persistence failures](../tests/integration/lexical-recall-receipts.mjs), expired history, and withdrawal rollback and replay. These fixtures cover LucidLLM Memory behavior through HTTP v1. A cross-vendor suite requires a shared contract and a participating second implementation.
+The separate [lexical receipt fixture](../tests/integration/lexical-recall-receipts.mjs) ranks 101 matches by distinct term frequencies. At the maximum limit of 100, the HTTP response and stored receipt must list the same 100 revisions in the expected order, ending with an edited revision and excluding the lowest-ranked match. A limit of 101 must return a correlated `400 validation_error` without creating a receipt or changing the previous one.
+
+The PostgreSQL suite also covers receipt persistence failures, expired history, and withdrawal rollback and replay. These fixtures cover LucidLLM Memory behavior through HTTP v1. A cross-vendor suite requires a shared contract and a participating second implementation.
 
 ## Root commands and CI
 

@@ -243,6 +243,7 @@ def check_live(tap_path, phase):
         raise SystemExit("The live PostgreSQL suite must execute every Phase 1A acceptance group.")
     print("Verified all 10 live PostgreSQL and HTTP acceptance groups.")
     for case in (
+        "compiled service and migration commands use a real isolated PostgreSQL 16 database",
         "audit conformance joins reviewed withdrawal, durable recall and independently verified export",
         "audit conformance verifies lexical recall through interrupted commit, outage and response loss",
         "opt-in lexical recall receipts record exactly the scoped response before success",
@@ -250,6 +251,9 @@ def check_live(tap_path, phase):
     ):
         if len(re.findall(rf"^ok [1-9][0-9]* - {re.escape(case)}$", report, re.MULTILINE)) != 1:
             raise SystemExit(f"The live PostgreSQL suite must pass the required audit case: {case}.")
+    require_milestone(report, "Lexical recall", {
+        "insert-only access committed ordered receipts before and after grant recovery.",
+    })
     print("Verified audit conformance, receipt persistence and history expiry.")
     if phase in ("1B", "1C", "1D", "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11", "E12"):
         if len(re.findall(r"^# Phase 1B verified:", report, re.MULTILINE)) != 2:

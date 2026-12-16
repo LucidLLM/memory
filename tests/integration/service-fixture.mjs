@@ -88,7 +88,7 @@ export async function request(base, path, options = {}) {
     assert.ok(schemas.Error.safeParse(body).success, "response error envelope");
     assert.equal(body.error.request_id, correlation);
   }
-  return { status: response.status, body, raw };
+  return { status: response.status, requestId: correlation, body, raw };
 }
 
 export function status(response, expected, schema) {
