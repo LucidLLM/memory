@@ -71,16 +71,35 @@ export async function proveLexicalRecallReceipts(t) {
   await verify(await read({ mode: "lexical", limit: 1 }), expected.slice(0, 1));
   await verify(await read({ query: "syntheticemptyrecall" }), []);
 
+  // Distinct term frequencies rank all 101 matches independently of timestamps and UUIDs.
+  const query = "recallboundary";
+  const ranked = [];
+  for (let count = 101; count >= 1; count--) {
+    const { id } = await admin.add({ userId, sourceRef, text: (query + " ").repeat(count).trim() });
+    ranked.push(id);
+  }
+  const lastId = ranked[99];
+  const last = await admin.update({
+    id: lastId, userId, patch: { ifRevision: lastId, text: `${query} ${query} edited` },
+  });
+  assert.notEqual(last.revision, lastId);
+  const full = await read({ query, limit: 100 });
+  await verify(full, [...ranked.slice(0, 99), last.revision]);
+  const saved = await receipt(full.requestId);
+
   for (const [result, status, code] of [
+    [await read({ query, limit: 101 }), 400, "validation_error"],
     [await read({}, { key: "invalid-fixture-token" }), 401, "unauthenticated"],
     [await read({ user_id: null }), 400, "validation_error"],
     [await read({ mode: "semantic" }), 503, "semantic_unavailable"],
   ]) {
     assert.equal(result.status, status);
     assert.equal(result.body.error.code, code);
+    assert.ok(result.requestId);
     assert.equal(result.body.error.request_id, result.requestId);
     assert.equal(await receipt(result.requestId), undefined);
   }
+  assert.deepEqual(await receipt(full.requestId), saved);
 
   const assertFault = async (base, action, trigger) => {
     await database.query(`
