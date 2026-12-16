@@ -91,9 +91,17 @@ npm run demo:dev:server
 
 Use only a trusted interpreter and checkout. With the frontend running, sign in as **Mira** and save “Use Azure for deployment” with source reference `Project.1`. Enter `deployment` in **Assistant query** and choose **Search with assistant**. After the loading message, expect up to five matches in service order with text, record IDs and available revisions and sources. Switch to a fresh **Riley** scope and repeat the query to see **No assistant matches.** Return to Mira and submit again to recall her saved decision. The panel clears after a successful dashboard change or session switch. Search again after an external edit.
 
-Each search starts a fresh graph with the active session's user ID, the configured Memory URL and the reader credential. The host accepts only a nonblank query of up to 1,024 UTF-8 bytes. It allows two concurrent graph runs and stops each after 25 seconds. An unavailable interpreter, a failed read or a busy host shows an error. Restore service readiness, check the interpreter and reader, then resubmit. [Lexical receipts](operations.md#enable-lexical-recall-receipts) may be recorded for successful reads.
+Each search starts a fresh graph with the active session's user ID, the configured Memory URL and the reader credential. The host accepts only a nonblank query of up to 1,024 UTF-8 bytes. It allows two concurrent graph runs and stops each after 25 seconds. An unavailable interpreter, a failed read or a busy host shows an error. Restore service readiness, check the interpreter and reader, then resubmit. [Lexical receipts](operations.md#enable-lexical-recall-receipts) may be recorded for successful searches.
 
 Stop the local processes with Ctrl+C. To return to the regular dashboard, unset both assistant settings and restart the host.
+
+### Inspect a match
+
+Choose **Inspect evidence** beside Mira’s deployment decision. The host uses the assistant reader and the TypeScript SDK to check the live revision and fetch its [bounded history](api.md#bounded-revision-history). A result without a revision has no inspection button. Expect **No evidence IDs.** for the decision above. The source reference `Project.1` is separate from the [evidence IDs](api.md#revision-evidence) attached to each revision.
+
+To see evidence on a retained revision, use a separate [Python SDK writer](sdk-python.md#trace-a-revision-to-its-evidence) in the same synthetic workspace. Save another decision for `demo-mira` with text “Schedule deployment on Friday” and `evidence_refs=["Ticket.42", "Message.13"]`. Open that record on the dashboard, change Friday to Monday, check **Keep the current text and metadata as the previous version** and save. Search for `deployment` again and inspect the edited result. The current revision has no evidence IDs. Its predecessor shows both IDs in order.
+
+The panel shows up to five available predecessors in service order. **No retained revisions.** means the history read returned none. Inspection displays only revision and evidence IDs. It does not open sources, show older text or retrieve audit receipts. The results describe the time of inspection. If another session changes or removes the match before inspection, search again. For an unavailable read, restore service access and choose **Inspect evidence** again.
 
 ## Walkthrough
 

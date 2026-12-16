@@ -2,7 +2,69 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 type Match = { id: string; text: string; revision: string | null; source_ref: string | null };
 
-export function Assistant({ csrf, onExpired }: { csrf: string; onExpired: () => void }) {
+type Session = { csrf: string; onExpired: () => void };
+type Evidence = { revision: string; evidence_refs: string[] };
+type Inspection = { current: Evidence; retained: Evidence[] };
+
+function EvidenceRow({ item }: { item: Evidence }) {
+  return <div>
+    <code>{item.revision}</code>
+    <div>{item.evidence_refs.length ? item.evidence_refs.map((ref) => <span key={ref}><code>{ref}</code>{" "}</span>) : "No evidence IDs."}</div>
+  </div>;
+}
+
+function Inspect({ id, revision, csrf, onExpired }: Session & { id: string; revision: string }) {
+  const [details, setDetails] = useState<Inspection>();
+  const [pending, setPending] = useState(false);
+  const [issue, setIssue] = useState("");
+  const active = useRef<AbortController>();
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function inspect() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setDetails(undefined);
+    setIssue("");
+    setPending(true);
+    try {
+      const response = await fetch("/api/demo/assistant/inspect", {
+        method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Memory-CSRF": csrf },
+        body: JSON.stringify({ id, revision }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      });
+      if (controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) return onExpired();
+      if (response.status === 404) return setIssue("This match is no longer current. Search again.");
+      if (!response.ok) throw new Error();
+      const result = await response.json() as Inspection;
+      if (result.current.revision !== revision || !Array.isArray(result.retained) ||
+          ![result.current, ...result.retained].every((row) => typeof row.revision === "string" &&
+            Array.isArray(row.evidence_refs) && row.evidence_refs.every((ref) => typeof ref === "string"))) throw new Error();
+      if (!controller.signal.aborted) setDetails(result);
+    } catch {
+      if (!controller.signal.aborted) setIssue("Evidence unavailable. Try again.");
+    } finally {
+      active.current = undefined;
+      setPending(false);
+    }
+  }
+
+  return <>
+    <button type="button" disabled={pending} onClick={() => void inspect()}>Inspect evidence</button>
+    {pending && <p role="status">Loading evidence…</p>}
+    {issue && <p className="notice" role="alert">{issue}</p>}
+    {details && <div aria-label="Revision evidence" role="group">
+      <h3>Current revision</h3>
+      <EvidenceRow item={details.current} />
+      <h3>Retained revisions</h3>
+      {details.retained.length ? details.retained.map((item) => <EvidenceRow key={item.revision} item={item} />) :
+        <p>No retained revisions.</p>}
+    </div>}
+  </>;
+}
+
+export function Assistant({ csrf, onExpired }: Session) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
@@ -58,6 +120,7 @@ export function Assistant({ csrf, onExpired }: { csrf: string; onExpired: () => 
         <div>ID <code>{item.id}</code></div>
         {item.revision && <div>Revision <code>{item.revision}</code></div>}
         {item.source_ref && <div>Source <code>{item.source_ref}</code></div>}
+        {item.revision && <Inspect id={item.id} revision={item.revision} csrf={csrf} onExpired={onExpired} />}
       </li>)}</ol>)}
   </section>;
 }

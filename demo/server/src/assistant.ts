@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createMemoryClient } from "@lucidllm/memory";
 import { schemas } from "@lucidllm/memory-contracts";
 
 const run = promisify(execFile);
@@ -38,5 +39,5 @@ export function assistantConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
       pending--;
     }
   }
-  return { assistant };
+  return { assistant, assistantReader: createMemoryClient({ baseUrl, apiKey, timeoutMs: 3_000 }) };
 }

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import { errorCodes, limits, operations, schemas } from "@lucidllm/memory-contracts";
-import { MemoryApiError, type Memory, type MemoryClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
+import { MemoryApiError, type Memory, type MemoryClient, type MemoryRevisionClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
 
 function wireEvidence({ sourceRef, evidenceRefs }: { sourceRef?: string; evidenceRefs?: string[] }) {
   return {
@@ -26,6 +26,7 @@ export type DemoOptions = {
   client: MemoryClient<SearchMode>;
   origin: string;
   assistant?: (userId: string, query: string) => Promise<unknown>;
+  assistantReader?: Pick<MemoryRevisionClient, "get" | "history">;
   sessionTtlMs?: number;
   now?: () => number;
   log?: (event: Event) => void;
@@ -282,6 +283,34 @@ export function createDemoApp(options: DemoOptions) {
     }
     if (find(request)?.state !== hit.state) throw noSession();
     response.json(result);
+  });
+
+  endpoint("post", "/api/demo/assistant/inspect", async (request, response) => {
+    const reader = options.assistantReader;
+    if (!options.assistant || !reader) throw missing();
+    const hit = find(request);
+    if (!hit) throw noSession();
+    sameOrigin(request, hit.state);
+    noQuery(request);
+    const body = await readProtectedJson(request, response, hit.state);
+    const { id, revision } = validate(schemas.Memory.pick({ id: true, revision: true }).required().strict(), body);
+    const scope = { id, userId: hit.state.userId };
+    try {
+      const current = await reader.get(scope);
+      if (find(request)?.state !== hit.state) throw noSession();
+      if (current.id !== id || current.userId !== scope.userId || current.revision !== revision) throw missing();
+      const history = await reader.history(scope);
+      if (find(request)?.state !== hit.state) throw noSession();
+      if (history.currentRevision !== revision) throw missing();
+      response.json({
+        current: { revision, evidence_refs: current.evidenceRefs ?? [] },
+        retained: history.items.map((item) => ({ revision: item.revision, evidence_refs: item.evidenceRefs ?? [] })),
+      });
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      if (error instanceof MemoryApiError && error.kind === "http" && error.status === 404) throw missing();
+      throw new HostError(503, "unavailable");
+    }
   });
 
   app.use("/api/memory", (request: Request, response: Response, next: NextFunction) => {

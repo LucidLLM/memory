@@ -1908,3 +1908,75 @@ test("assistant discards success and failure while decoding a previous session's
     assert.equal(ui.field("assistant-query", "assistant").props.value, "");
   }
 });
+
+test("assistant inspects only revisioned matches and handles missing, stale and unavailable evidence", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  const label = "Inspect evidence";
+  const search = ui.stage();
+  await ui.set("assistant-query", "deployment", "assistant");
+  await ui.submitAssistant();
+  await search(Response.json({ items: [
+    { id, revision: requestId, text: "First", source_ref: null },
+    { id: requestId, revision: null, text: "Second", source_ref: null },
+  ] }));
+  const rows = ui.assistant().findAllByType("li");
+  assert.equal(rows[1].findAllByType("button").length, 0);
+  const populated = ui.stage();
+  await ui.press(label);
+  await ui.press(label);
+  assert.equal(ui.feedback("Loading evidence…"), true);
+  assert.equal(ui.button(label).props.disabled, true);
+  assert.equal(ui.requests.length, 2);
+  assert.deepEqual(ui.requests[1], { method: "POST", url: "https://fixture.invalid/api/demo/assistant/inspect",
+    mode: "same-origin", credentials: "same-origin", key: null, csrf, body: { id, revision: requestId } });
+  const current = { revision: requestId, evidence_refs: ["Page.2", "Page.1"] };
+  await populated(Response.json({ current, retained: [{ revision: id, evidence_refs: ["Page.3"] }] }));
+  const group = () => ui.assistant().findByProps({ "aria-label": "Revision evidence" });
+  assert.deepEqual(group().findAllByType("code").map((node) => node.props.children),
+    [requestId, "Page.2", "Page.1", id, "Page.3"]);
+  for (const reply of [unavailable(), Response.json({ current: { ...current, revision: id }, retained: [] }),
+    Response.json({ current, retained: null }), Response.json({ current, retained: [{ revision: null }] }),
+    Response.json({ current, retained: [{ revision: id }] }),
+    Response.json({ current, retained: [{ revision: id, evidence_refs: [{}] }] }), new Response(null, { status: 404 })]) {
+    const finish = ui.stage();
+    await ui.press(label);
+    assert.equal(ui.assistant().findAllByProps({ role: "group" }).length, 0);
+    await finish(reply);
+    assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children,
+      reply.status === 404 ? "This match is no longer current. Search again." : "Evidence unavailable. Try again.");
+  }
+  const empty = ui.stage();
+  await ui.press(label);
+  await empty(Response.json({ current: { revision: requestId, evidence_refs: [] }, retained: [] }));
+  assert.equal(group().findByType("p").props.children, "No retained revisions.");
+  assert.ok(group().findAllByType("div").some((node) => node.props.children === "No evidence IDs."));
+  const expired = ui.stage();
+  await ui.press(label);
+  await expired(new Response(null, { status: 401 }));
+  assert.equal(ui.button(label), undefined);
+  assert.ok(ui.button("Sign in as Mira"));
+});
+
+test("assistant cancels inspection on query change and ignores a late response or decode failure", async (t) => {
+  const ui = await mountDashboard(t, [], { assistant: true });
+  for (const phase of ["fetch", "decode", "failure"]) {
+    const search = ui.stage();
+    await ui.set("assistant-query", "deployment", "assistant");
+    await ui.submitAssistant();
+    await search(Response.json({ items: [{ id, revision: requestId, text: "First", source_ref: null }] }));
+    const finish = ui.stage();
+    await ui.press("Inspect evidence");
+    const signal = ui.dispatches.at(-1).signal;
+    const body = Promise.withResolvers();
+    if (phase !== "fetch") await finish({ ok: true, status: 200, json: () => body.promise });
+    await ui.set("assistant-query", "other", "assistant");
+    assert.equal(signal.aborted, true);
+    if (phase === "fetch") await finish(new Response(null, { status: 403 }));
+    else await act(async () => {
+      if (phase === "decode") body.resolve({ current: { revision: requestId, evidence_refs: [] }, retained: [] });
+      else body.reject(new Error("interrupted read"));
+    });
+    assert.equal(ui.assistant().findAllByType("li").length, 0);
+    assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
+  }
+});

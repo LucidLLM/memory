@@ -19,6 +19,7 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `POST /api/demo/session` | Resolve a fixture alias to a server-owned identity and issue a new session |
 | `DELETE /api/demo/session` | Invalidate the current session and clear its cookie |
 | `POST /api/demo/assistant` | When [enabled](../../docs/demo.md#enable-the-dashboard-assistant), require the session, origin and CSRF token and pass only the query to a fresh scoped graph |
+| `POST /api/demo/assistant/inspect` | Require the same assistant session, origin and CSRF checks. Accept only `{id, revision}` and use the dedicated reader for scoped get and history calls. Return only current and retained revisions with evidence IDs. |
 | `POST /api/memory/v1/memories` | Resolve scope and call add through the TypeScript client |
 | `GET /api/memory/v1/memories` | Resolve scope and call list through the TypeScript client |
 | `POST /api/memory/v1/memories/search` | Resolve scope and call search through the TypeScript client |
@@ -27,6 +28,8 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `GET /api/memory/v1/memories/{id}` | Resolve scope and call get through the TypeScript client |
 | `PATCH /api/memory/v1/memories/{id}` | Resolve scope and call update through the TypeScript client |
 | `DELETE /api/memory/v1/memories/{id}` | Resolve scope and call delete through the TypeScript client |
+
+Inspection rechecks the active session after each read and compares both results to the requested revision. Missing or changed records return `404`. A reader failure returns `503`. The host never falls back to the dashboard writer. The response contains `current` and an ordered `retained` array of up to five predecessors. Each entry contains only `revision` and `evidence_refs`, with an empty array for absent evidence. See the [inspection walkthrough](../../docs/demo.md#inspect-a-match).
 
 The host paths are demo integration routes. Keep the public Memory service routes as specified in the [API reference](../../docs/api.md). A host status request can call the SDK's health and ready methods without granting access to memory operations.
 
