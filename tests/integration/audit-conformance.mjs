@@ -164,8 +164,8 @@ function verifyScopedExports(exports, publicKey) {
   }
 }
 
-async function proveScopedRecall(database, service, scopes, auditor) {
-  const callerId = randomUUID();
+async function proveScopedRecall(database, service, scopes, auditor, previous) {
+  const callerId = previous?.callerId ?? randomUUID();
   const search = (key, userId) => request(service, endpoint + "/search", {
     method: "POST", key, headers: { "x-request-id": callerId },
     body: { user_id: userId, query: "auditparallel", mode: "lexical" },
@@ -175,26 +175,35 @@ async function proveScopedRecall(database, service, scopes, auditor) {
     ...scopes.map(({ key, userId }) => search(key, userId)),
   ]);
   error(denied, 403, "forbidden");
-  const requestIds = responses.map(({ requestId }) => requestId);
-  assert.equal(new Set([callerId, denied.requestId, ...requestIds]).size, scopes.length + 2);
+  const requestIds = [...(previous?.requestIds ?? []), denied.requestId, ...responses.map(({ requestId }) => requestId)];
+  assert.equal(new Set([callerId, ...requestIds]).size, requestIds.length + 1);
 
-  // These are the first searches in the disposable database. Account for every receipt.
+  // Account for every receipt across both rounds, preserving PostgreSQL timestamp precision.
   const { rows } = await database.query(`
-    SELECT request_id, workspace_id, user_id, principal_id, revision_ids
+    SELECT request_id, workspace_id, user_id, principal_id, revision_ids, occurred_at::text
     FROM lucid_memory.lexical_recall_receipts
   `);
-  assert.equal(rows.length, scopes.length);
+  const prior = previous?.rows ?? [];
+  assert.equal(rows.length, prior.length + scopes.length);
+  for (const receipt of prior) {
+    assert.deepEqual(rows.find((row) => row.request_id === receipt.request_id), receipt);
+  }
   for (const [index, response] of responses.entries()) {
-    const { workspace, userId, principal, revisions } = scopes[index];
+    const { workspace, userId, principal, records } = scopes[index];
     const { items } = status(response, 200, "SearchResult");
     assert.ok(items.every((item) => item.user_id === userId), "Search returned a different subject");
-    const returned = items.map(({ revision }) => revision);
-    assert.deepEqual(returned.toSorted(), revisions.toSorted());
-    assert.deepEqual(rows.find((row) => row.request_id === response.requestId), {
+    // A create receipt's ID is also its initial revision.
+    assert.deepEqual(items.map(({ id, revision }) => [id, revision]).toSorted(),
+      records.map(({ id, revision = id }) => [id, revision]).toSorted());
+    const receipt = rows.find((row) => row.request_id === response.requestId);
+    assert.ok(receipt?.occurred_at, "Missing timestamped search receipt");
+    const { occurred_at, ...identity } = receipt;
+    assert.deepEqual(identity, {
       request_id: response.requestId, workspace_id: workspace, user_id: userId,
-      principal_id: principal, revision_ids: returned,
+      principal_id: principal, revision_ids: items.map(({ revision }) => revision),
     });
   }
+  return { callerId, requestIds, rows };
 }
 
 async function proveConsumer(database, base, workspace, writer, administrator) {
@@ -324,17 +333,18 @@ export async function proveAuditConformance(t) {
 
   // Match sequence numbers and the deployment signing key across three independently populated scopes.
   const remote = createMemoryClient({ baseUrl: service, apiKey: otherWriter });
-  const otherUserRevisions = [];
-  const otherWorkspaceRevisions = [];
+  const otherUserRecords = [];
+  const otherWorkspaceRecords = [];
   for (const text of ["Synthetic first auditparallel", "Synthetic second auditparallel"]) {
-    otherUserRevisions.push((await client.add({ userId: otherUser, text })).id);
-    otherWorkspaceRevisions.push((await remote.add({ userId, text })).id);
+    otherUserRecords.push(await client.add({ userId: otherUser, text }));
+    otherWorkspaceRecords.push(await remote.add({ userId, text }));
   }
-  await proveScopedRecall(database, service, [
-    { workspace, userId, key: writer, principal: "conformance-writer", revisions: [removed.id, kept.id] },
-    { workspace, userId: otherUser, key: administrator, principal: "conformance-admin", revisions: otherUserRevisions },
-    { workspace: otherWorkspace, userId, key: otherWriter, principal: "conformance-other-writer", revisions: otherWorkspaceRevisions },
-  ], auditor);
+  const recallScopes = [
+    { workspace, userId, key: writer, principal: "conformance-writer", records: [removed, kept] },
+    { workspace, userId: otherUser, key: administrator, principal: "conformance-admin", records: otherUserRecords },
+    { workspace: otherWorkspace, userId, key: otherWriter, principal: "conformance-other-writer", records: otherWorkspaceRecords },
+  ];
+  const before = await proveScopedRecall(database, service, recallScopes, auditor);
   const sharedKey = signingKey();
   const scopes = [
     { label: "start", workspace, userId, auditor },
@@ -372,6 +382,12 @@ export async function proveAuditConformance(t) {
     approval_digest: approvalDigest, deleted_ids: receipts[0].deletedIds, kept_ids: receipts[0].keptIds,
   });
   await assert.rejects(client.get({ userId, id: removed.id }), { status: 404, code: "not_found" });
+  const survivor = await client.get({ userId, id: kept.id });
+  assert.equal(survivor.id, kept.id);
+  assert.notEqual(survivor.revision, kept.id);
+  assert.deepEqual(survivor.evidenceRefs, [stableRef]);
+  recallScopes[0].records = [survivor];
+  await proveScopedRecall(database, service, recallScopes, auditor, before);
   const recall = await client.search({ userId, query: "auditconformance", mode: "lexical" });
   assert.deepEqual(recall.items.map(({ id, evidenceRefs }) => ({ id, evidenceRefs })), [{ id: kept.id, evidenceRefs: [stableRef] }]);
   const absent = await client.search({ userId, query: "auditremovable", mode: "lexical" });
