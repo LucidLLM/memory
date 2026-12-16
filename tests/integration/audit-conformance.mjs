@@ -4,6 +4,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:c
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createMemoryClient } from "@lucidllm/memory";
 import { verifyRecallReceipts } from "../../examples/plain/dist/recall-receipts.js";
 import { createServiceFixture, endpoint, error, request, sandboxDocker, status } from "./service-fixture.mjs";
@@ -164,6 +165,43 @@ function verifyScopedExports(exports, publicKey) {
       if (other !== current) offline("verify-withdrawal-audit", args(other.boundary.signed), 1);
     }
   }
+}
+
+async function captureMaximumRange(client, database, scope, range, anchor, save) {
+  const { workspace, userId, auditor, boundary } = scope;
+  // Extend the two-event control scope without relying on the completion order of concurrent creates.
+  for (let offset = 0; offset < 1_000; offset += 8) {
+    await Promise.all(Array.from({ length: 8 }, (_, i) =>
+      client.add({ userId, text: `Synthetic range entry ${offset + i}` })));
+  }
+  const events = await captureRange(database, workspace, userId, "2");
+  assert.equal(events.length, 1_000);
+  assert.ok(events.every((event, index) => event.sequence === String(index + 3)), "Expected sequences 3 through 1002");
+  const fromArgs = ["--from", boundary.signed, "--from-public-key", boundary.publicKey];
+  const end = await anchor("maximum", events, { fromArgs });
+
+  const oversized = await range(auditor, userId, "1", "1002");
+  status(oversized, 400, "Error");
+  const expected = { code: "validation_error", message: "Check the request fields.", request_id: oversized.requestId };
+  assert.ok(oversized.raw === JSON.stringify({ error: expected }), "Oversized range must return only the validation error");
+  const response = await range(auditor, userId, "2", "1002");
+  assert.ok(isDeepStrictEqual(status(response, 200, "AuditEventRange"), events), "Maximum range must match the capture");
+  const file = await save("maximum-export.json", response.raw);
+  const args = [...fromArgs, "--public-key", end.publicKey, end.signed];
+
+  return async function verifyMaximumRange() {
+    const bundle = offline("withdrawal-audit-bundle", ["create", ...args, file]);
+    const path = await save("maximum-bundle.json", bundle);
+    const report = JSON.parse(offline("withdrawal-audit-bundle", ["verify", ...args, path]));
+    assert.deepEqual(report.scope, { workspace_id: workspace, user_id: userId });
+    assert.deepEqual(report.sequence_range, {
+      from_exclusive: "2", through_inclusive: "1002", start_event_hash: events[0].previous_hash,
+      end_event_hash: events.at(-1).event_hash,
+    });
+    assert.deepEqual(report.coverage, {
+      event_count: 1_000, anchored_through: "1002", gaps_in_range: [], omitted_prefix_count: "2", after_range: "unverified",
+    });
+  };
 }
 
 async function proveScopedRecall(database, service, scopes, auditor, previous) {
@@ -436,8 +474,10 @@ export async function proveAuditConformance(t) {
     const response = await range(control.auditor, control.userId, "0", "2");
     assert.deepEqual(status(response, 200, "AuditEventRange"), control.events);
   }
+  const verifyMaximumRange = await captureMaximumRange(client, database, captures[1], range, anchor, save);
   await fixture.close();
 
+  await verifyMaximumRange();
   verifyScopedExports(scopedExports, start.publicKey);
   const proof = JSON.parse(offline("verify-withdrawal-audit", [...withdrawalRange, receiptFile]));
   assert.deepEqual(proof.receipt, { sequence: "3", principal_id: "conformance-admin" });
