@@ -1554,6 +1554,30 @@
           ]
         }
       ]
+    },
+    "81c2a53fe0b53e7e6004e3af5559c26560a30ebe62d7495692df0e9db8ae7abe": {
+      "reviews": [
+        {
+          "owners": [
+            280,
+            466,
+            467,
+            468,
+            469
+          ],
+          "anchors": {
+            "280": 2,
+            "466": 3,
+            "467": 2,
+            "468": 3,
+            "469": 1
+          },
+          "checks": [
+            "shared vectors agree with runtime and generated JSON schemas",
+            "reviewed assistant receipts match the requested action, target and revision"
+          ]
+        }
+      ]
     }
   },
   "packages/server/src/app.ts": {
@@ -3423,6 +3447,75 @@
             "every protected operation enforces its role before parsing inputs or accessing dependencies",
             "assistant resolution checks the user and namespace before readiness and sends one scoped query",
             "assistant storage upgrades schema 26 and enforces scoped bindings and receipts"
+          ]
+        }
+      ]
+    },
+    "a58da9e5f38a6a480208ce3750e69ff9f33f536ae1fe4c0d731c0574b409928f": {
+      "reviews": [
+        {
+          "owners": [
+            218,
+            263,
+            275,
+            280,
+            283
+          ],
+          "anchors": {
+            "218": 1,
+            "272": 1,
+            "274": 1,
+            "275": 4,
+            "276": 1,
+            "277": 1,
+            "280": 3,
+            "282": 2,
+            "283": 1,
+            "290": 1
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "assistant apply validates before readiness and binds the original authority across reloads",
+            "assistant apply binds reviewed HTTP writes and replay to current authority"
+          ]
+        },
+        {
+          "owners": [
+            206,
+            218,
+            244,
+            247,
+            263,
+            266,
+            275,
+            280,
+            283
+          ],
+          "anchors": {
+            "206": 1,
+            "218": 1,
+            "244": 1,
+            "247": 2,
+            "248": 3,
+            "249": 1,
+            "264": 1,
+            "266": 4,
+            "272": 1,
+            "274": 1,
+            "275": 4,
+            "276": 1,
+            "277": 1,
+            "280": 3,
+            "282": 2,
+            "283": 1,
+            "290": 1
+          },
+          "checks": [
+            "every protected operation enforces its role before parsing inputs or accessing dependencies",
+            "assistant resolution checks the user and namespace before readiness and sends one scoped query",
+            "assistant storage upgrades schema 26 and enforces scoped bindings and receipts",
+            "assistant apply validates before readiness and binds the original authority across reloads",
+            "assistant apply binds reviewed HTTP writes and replay to current authority"
           ]
         }
       ]

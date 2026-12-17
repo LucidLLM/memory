@@ -73,7 +73,7 @@ test("every protected operation enforces its role before parsing inputs or acces
     ],
     write: ["addMemory", "indexMemory", "patchMemory", "deleteMemory"],
     admin: ["decideConsolidation", "applyRetention", "applyEvidenceWithdrawal", "setHistoryHold", "pruneHistory", "eraseMemory"],
-    assistant_writer: ["resolveAssistantKey"],
+    assistant_writer: ["resolveAssistantKey", "applyAssistantWrite"],
     auditor: ["getAuditEventHeader", "getAuditEventRange"],
   };
   const roles = ["read", "write", "admin"];
@@ -180,6 +180,57 @@ test("assistant resolution checks the user and namespace before readiness and se
     assert.deepEqual(params, [workspace, input.user_id, input.namespace, input.key]);
     for (const value of params) assert.ok(!sql.includes(value));
   }
+});
+
+test("assistant apply validates before readiness and binds the original authority across reloads", async (t) => {
+  const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/assistant.json", "utf8"));
+  const input = schemas.find(({ name }) => name === "create").input;
+  const cursorSecret = "synthetic-permission-cursor-secret";
+  const key = "synthetic-assistant-" + "a".repeat(32);
+  const writer = {
+    key_sha256: createHash("sha256").update(key).digest("hex"), principal_id: "synthetic-host",
+    workspace_id: "synthetic-workspace", role: "assistant_writer", user_id: input.user_id, namespace: input.namespace,
+  };
+  const credentialRegistry = createCredentialRegistry([writer], cursorSecret);
+  let checks = 0;
+  let connections = 0;
+  let replacement;
+  const server = createServer(createMemoryApp({
+    credentialRegistry, cursorSecret,
+    pool: { connect() { connections++; throw new Error("Unexpected transaction"); } },
+    readiness: { isReady() {
+      checks++;
+      if (!replacement) return false;
+      credentialRegistry.replace(replacement);
+      return true;
+    } },
+  }));
+  const base = `http://127.0.0.1:${await listen(server)}`;
+  t.after(() => closeServer(server));
+  const route = "/v1/assistant/apply";
+  const apply = (body, options) => request(base, route, { method: "POST", key, replay: "create", body, ...options });
+  for (const vector of schemas.filter(({ schema, valid }) => schema === "AssistantApplyInput" && !valid)) {
+    error(await apply(vector.input), 400, "validation_error");
+  }
+  for (const replay of [undefined, "invalid key", "x".repeat(129)]) {
+    error(await apply(input, { replay }), 400, "validation_error");
+  }
+  error(await request(base, route + "?limit=1", { method: "POST", key, replay: "create", body: input }), 400, "validation_error");
+  error(await apply(input, { headers: { "content-type": "text/plain" } }), 415, "unsupported_media_type");
+  error(await apply({ ...input, text: "x".repeat(65_536) }), 413, "payload_too_large");
+  error(await apply({ ...input, user_id: "Demo" }), 403, "forbidden");
+  error(await apply({ ...input, namespace: "settings" }), 403, "forbidden");
+  assert.equal(checks, 0);
+  error(await apply(input), 503, "unavailable");
+  for (const change of [{ workspace_id: "other" }, { principal_id: "other" }, { user_id: "other" }, { namespace: "other" }]) {
+    replacement = [{ ...writer, ...change }];
+    error(await apply(input), 403, "forbidden");
+    credentialRegistry.replace([writer]);
+  }
+  replacement = [];
+  error(await apply(input), 401, "unauthenticated");
+  assert.equal(checks, 6);
+  assert.equal(connections, 0);
 });
 
 test("auditor requests bind the explicit subject before readiness and validate bigint sequences", async (t) => {

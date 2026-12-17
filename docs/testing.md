@@ -175,7 +175,9 @@ The [native engine eligibility tests](../tests/transaction.test.mjs) use query d
 
 For an eligible engine, the native status test checks the ordered migration ledger and runtime read probes. Invalid ledger rows are incompatible, a valid partial ledger is unmigrated and a read-only session is unavailable. A current ledger and writable session must pass all schema read probes before status reports ready.
 
-The [assistant storage fixture](../tests/integration/assistant-storage.mjs) upgrades populated schema 26 with duplicate metadata, forces a failure during table creation, retries the migration and replays the original HTTP create receipts. It checks the runtime grant script, readiness on missing grants and columns, scope and namespace constraints, event uniqueness and key retention after deletion. It inserts synthetic bindings and receipts directly. Assistant writes remain unavailable over HTTP.
+The [assistant storage fixture](../tests/integration/assistant-storage.mjs) upgrades populated schema 26 with duplicate metadata, forces a failure during table creation, retries the migration and replays the original HTTP create receipts. It checks the runtime grant script, readiness on missing grants and columns, scope and namespace constraints, event uniqueness and key retention after deletion. It inserts synthetic bindings and receipts directly.
+
+The [assistant apply fixture](../tests/integration/assistant-apply.mjs) sends shared write vectors through HTTP v1, revokes the bearer during an audit lock wait and verifies rollback. It checks concurrent replay, scoped denials, corrections, source and hold conflicts, deletion, log redaction and replay after expiry and rotation.
 
 The [internal assistant create fixture](../tests/integration/assistant-create.mjs) races logical keys and request keys, checks ordinary recall and point-in-time reads, and verifies the event and receipt together. It injects failures at receipt insertion and commit, revokes a credential during an audit lock wait, and recovers a lost result through a new connection pool after expiry, rotation and ordinary deletion. The [transaction tests](../tests/transaction.test.mjs) also change the request and authorization during dispatch and suppress individual inserts.
 
@@ -187,7 +189,7 @@ After the [locked build](development.md#install-and-build), run the focused chec
 
 ```sh
 LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
-  node --test --test-name-pattern='assistant storage|assistant create|assistant correction|assistant deletion|assistant write limits' tests/integration/service.test.mjs
+  node --test --test-name-pattern='assistant storage|assistant create|assistant correction|assistant deletion|assistant apply|assistant write limits' tests/integration/service.test.mjs
 ```
 
 The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.

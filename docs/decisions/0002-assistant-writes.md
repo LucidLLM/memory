@@ -18,7 +18,7 @@ The trusted host must derive the user and allowed namespace from the session. Th
 
 A separate service contract and migration must enforce uniqueness by workspace, user, namespace and key. Check the guard and mutate atomically, including for deletion. Define when a deleted key can be reused and prevent an old approval from affecting a replacement. Commit a content-free receipt and one attributed audit event with each change. Keep caller assertions distinct from the principal. Reauthorize retries, replay the original result for identical input and reject changed input under the same request key. Test concurrent requests, rollback, restart and lost responses before enabling writes.
 
-The [proposed keyed write contract](0003-reviewed-assistant-writes.md) describes how a future host could meet these requirements. The assistant remains read-only.
+The [development service’s keyed write contract](0003-reviewed-assistant-writes.md) describes how a future host could meet these requirements. The assistant remains read-only.
 
 ## Reproduce the current limits
 

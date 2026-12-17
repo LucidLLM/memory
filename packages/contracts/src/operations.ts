@@ -21,6 +21,7 @@ export const operations = [
   { id: "health", method: "get", path: "/health", protected: false, success: 200, response: "Status", errors: [400, 500] },
   { id: "ready", method: "get", path: "/ready", protected: false, success: 200, response: "Status", errors: [400, 500, 503] },
   { id: "resolveAssistantKey", method: "post", path: "/v1/assistant/resolve", protected: true, permission: "assistant_writer", success: 200, response: "AssistantResolveResult", body: "AssistantResolveInput", errors: [400, 401, 403, 413, 415, 500, 503] },
+  { id: "applyAssistantWrite", method: "post", path: "/v1/assistant/apply", protected: true, permission: "assistant_writer", success: 200, response: "AssistantApplyReceipt", body: "AssistantApplyInput", idempotency: true, errors: [400, 401, 403, 404, 409, 413, 415, 500, 503] },
   { id: "getAuditEventRange", method: "get", path: "/v1/audit/events", protected: true, permission: "auditor", success: 200, response: "AuditEventRange", query: "AuditEventRangeQuery", errors: [400, 401, 403, 404, 500, 503] },
   { id: "getAuditEventHeader", method: "get", path: "/v1/audit/events/{sequence}", protected: true, permission: "auditor", success: 200, response: "AuditEventHeader", params: "AuditSequencePath", query: "UserQuery", errors: [400, 401, 403, 404, 500, 503] },
   { id: "addMemory", method: "post", path: "/v1/memories", protected: true, permission: "write", success: 201, response: "Receipt", body: "Add", idempotency: true, errors: [400, 401, 403, 409, 413, 415, 500, 503] },

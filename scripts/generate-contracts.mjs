@@ -33,6 +33,7 @@ function parameters(name, location) {
 }
 
 const conflictDescriptions = {
+  applyAssistantWrite: "Review expired, key allocated, stale revision, source review required, unchanged text, history hold or idempotency conflict",
   applyEvidenceWithdrawal: "Withdrawal review conflict, scope too large or active history hold",
   applyRetention: "Retention review conflict or active history hold",
   decideConsolidation: "Consolidation review conflict or active history hold",

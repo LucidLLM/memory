@@ -231,7 +231,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "Proposed reviewed preference change. No HTTP route is enabled."
+      "description": "Reviewed preference change with a required absence or live revision guard."
     },
     "AssistantApplyReceipt": {
       "type": "object",
@@ -267,7 +267,7 @@
         "sequence"
       ],
       "additionalProperties": false,
-      "description": "Proposed content-free result. A created record starts with its ID as its revision."
+      "description": "Content-free receipt for the committed change. A created record starts with its ID as its revision."
     },
     "Add": {
       "type": "object",

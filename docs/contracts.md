@@ -59,17 +59,17 @@ The generated files are release artifacts checked into source after generation e
 
 Give fixtures stable semantic names such as `add-explicit-fact`, `idempotency-conflict`, and `list-next-page`. Keep contract vectors deterministic and runnable offline. Live state checks use independent test workspaces and synthetic users so ordering and existence results stay meaningful.
 
-## Proposed assistant payloads
+## Assistant payloads
 
-The development service and both server-side SDKs support [assistant key resolution](api.md#resolve-an-assistant-key) on schema 27. The [reviewed write proposal](decisions/0003-reviewed-assistant-writes.md) has offline validators only for applying a change and checking its receipt. All four definitions appear in the generated references.
+The development service and both server-side SDKs support [assistant key resolution](api.md#resolve-an-assistant-key) on schema 27. The service also supports [applying a reviewed change](api.md#apply-a-reviewed-preference) with a required `Idempotency-Key`. This additive HTTP v1 route uses the existing schema 27 transaction. All four definitions appear in the generated references.
 
 - `AssistantResolveInput` requires a user, namespace and lowercase UUIDv4 key. Only a live `AssistantResolveResult` carries a record ID and revision. A retired key cannot be reused.
 - `AssistantApplyInput` adds the host’s actor assertion and UTC expiry. A put requires text and either an absence guard or an exact ID and revision. A delete requires the pair and forbids text. All four payloads reject extra fields, including workspace and principal assertions.
 - Parse the request and `AssistantApplyReceipt` before calling `matchesAssistantApplyReceipt(request, receipt)`. The helper compares record UUIDs case-insensitively. A create starts at the record ID, a correction changes the reviewed revision on the same record and a deletion returns the removed revision.
 
-The [shared vectors](../tests/fixtures/contracts/assistant.json) distinguish shape checks from request and receipt comparisons. Runtime validation also enforces UTF-8 limits, nonblank strings, the signed 64-bit sequence ceiling and equality of the initial revision and ID. Expiry validation checks syntax only. The proposed service must authorize the scope, check replay and enforce the time window after locking.
+The [shared vectors](../tests/fixtures/contracts/assistant.json) distinguish shape checks from request and receipt comparisons. Runtime validation also enforces UTF-8 limits, nonblank strings, the signed 64-bit sequence ceiling and equality of the initial revision and ID. Expiry validation checks syntax only. The service authorizes the scope, checks replay and enforces the time window after locking.
 
-The contracts package reserves four conflict codes for [proposed apply](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). This expands the TypeScript `ErrorCode` union. Update exhaustive mappings when upgrading the package. The generated `x-knownCodes` list is descriptive. HTTP v1 still accepts unfamiliar error strings. [Shared SDK fixtures](../tests/fixtures/contracts/sdk-http.json) exercise these responses through mock transports, including correlation, message redaction and a single attempt. No apply route or SDK method is available.
+The contracts package includes four conflict codes for [reviewed preference changes](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). This expands the TypeScript `ErrorCode` union. Update exhaustive mappings when upgrading the package. The generated `x-knownCodes` list is descriptive. HTTP v1 still accepts unfamiliar error strings. [Shared SDK fixtures](../tests/fixtures/contracts/sdk-http.json) exercise these responses through mock transports, including correlation, message redaction and a single attempt. Neither SDK exposes an apply method yet.
 
 ## Compatibility
 

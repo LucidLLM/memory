@@ -1,5 +1,9 @@
 # Development log
 
+## Reviewed preference changes over HTTP
+
+The development service now accepts [reviewed preferences](docs/api.md#apply-a-reviewed-preference) on schema 27. [Review existing writer credentials before upgrade](docs/operations.md#upgrade-and-rollback). [HTTP and PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover authority changes during dispatch, atomic rollback, conflicts, concurrent replay and recovery after rotation. SDK writes and dashboard confirmation remain pending.
+
 ## Guarded preference deletion in storage
 
 The [internal write transaction](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout) now deletes a reviewed live revision unless a history hold applies. It clears content and retained history, retires the key and commits one attributed deletion event with a replayable receipt. [PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover rollback, concurrent requests, sibling isolation and removal from recall. HTTP, SDK and dashboard writes remain pending.
@@ -26,7 +30,7 @@ The [credential file](docs/operations.md#rotate-bearers-with-a-credential-file) 
 
 ## Reviewed preference payloads
 
-The contracts package now validates [proposed assistant requests and results](docs/contracts.md#proposed-assistant-payloads) offline. Shared fixtures cover scoped lookups, guarded changes and mismatched receipts. The HTTP routes, credential roles and SDK methods stay unchanged.
+The contracts package now validates [proposed assistant requests and results](docs/contracts.md#assistant-payloads) offline. Shared fixtures cover scoped lookups, guarded changes and mismatched receipts. The HTTP routes, credential roles and SDK methods stay unchanged.
 
 ## Assistant storage
 

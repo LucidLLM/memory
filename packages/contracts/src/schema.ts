@@ -274,11 +274,11 @@ export const schemas = {
   AssistantApplyInput: z.discriminatedUnion("action", [
     z.strictObject({ ...assistantReview, action: z.literal("put"), expected: z.union([z.literal("absent"), assistantGuard]), text }),
     z.strictObject({ ...assistantReview, action: z.literal("delete"), expected: assistantGuard }),
-  ]).meta({ description: "Proposed reviewed preference change. No HTTP route is enabled." }),
+  ]).meta({ description: "Reviewed preference change with a required absence or live revision guard." }),
   AssistantApplyReceipt: z.strictObject({
     outcome: z.enum(["created", "corrected", "deleted"]), ...assistantTarget, sequence: auditSequence,
   }).refine(({ outcome, id, revision }) => outcome !== "created" || sameUuid(id, revision)).meta({
-    description: "Proposed content-free result. A created record starts with its ID as its revision.",
+    description: "Content-free receipt for the committed change. A created record starts with its ID as its revision.",
   }),
   Add: z.strictObject({
     user_id: userId, text, metadata: metadata.optional(), source_ref: sourceReference.optional(),

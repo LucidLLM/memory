@@ -269,6 +269,28 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
             response.status(200).json(result);
             return;
           }
+          case "applyAssistantWrite": {
+            const key = idempotencyKey(request);
+            const body = parse(schemas.AssistantApplyInput, await readJson(request, response));
+            if (body.user_id !== authenticated?.user || body.namespace !== authenticated.namespace) throw forbidden();
+            await requireReady();
+            const result = await store.applyAssistantWrite(() => {
+              // A reload during body parsing or readiness must not reassign this request.
+              const current = principal(request);
+              if (current.workspace !== authority || current.id !== principalId) throw forbidden();
+              return current;
+            }, key, body);
+            if (typeof result === "string") {
+              const statuses = {
+                validation_error: 400, unauthenticated: 401, forbidden: 403, not_found: 404,
+                idempotency_conflict: 409, review_expired: 409, key_taken: 409, revision_conflict: 409,
+                source_review_required: 409, unchanged: 409, history_hold: 409,
+              };
+              throw new HttpError(statuses[result], result);
+            }
+            response.status(200).json(result);
+            return;
+          }
           case "getAuditEventRange": {
             const { user_id } = parse(schemas.UserQuery, { user_id: query.user_id });
             if (user_id !== authenticated?.user) throw forbidden();

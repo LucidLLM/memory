@@ -29,6 +29,7 @@ import { proveAssistantStorage } from "./assistant-storage.mjs";
 import { proveAssistantCreate } from "./assistant-create.mjs";
 import { proveAssistantCorrection } from "./assistant-correction.mjs";
 import { proveAssistantDeletion } from "./assistant-deletion.mjs";
+import { proveAssistantApply } from "./assistant-apply.mjs";
 import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
@@ -1284,6 +1285,8 @@ test("assistant create serializes scoped claims and commits one replayable audit
 
 test("assistant correction guards one live revision and replays its attributed result", { timeout }, proveAssistantCorrection);
 test("assistant deletion retires one bound revision and replays its attributed result", { timeout }, proveAssistantDeletion);
+
+test("assistant apply binds reviewed HTTP writes and replay to current authority", { timeout }, proveAssistantApply);
 
 test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
 

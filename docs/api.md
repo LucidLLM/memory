@@ -18,7 +18,7 @@ File-mode credentials can select a role with the [standalone configuration](oper
 | `write` | All reads plus create, patch, delete and semantic indexing |
 | `admin` | All writes plus consolidation decisions, retention apply, evidence withdrawal apply, history hold changes, expired history pruning and reviewed memory erasure |
 | `auditor` | Read an audit event header or a bounded mutation range for the credential's configured workspace and user |
-| `assistant_writer` | [Resolve one preference key](#resolve-an-assistant-key) for the configured workspace, user and namespace in the development version. |
+| `assistant_writer` | [Resolve a preference key](#resolve-an-assistant-key) and [apply a reviewed change](#apply-a-reviewed-preference) for the configured workspace, user and namespace in the development version. |
 
 For an authenticated request, malformed percent-encoding in a path parameter returns `400 validation_error` during routing. After routing, a bearer without the required role receives `403 forbidden` before the service validates operation inputs, looks up resources or replays receipts. The same role and scope checks apply to a new mutation and a replay. Rotation preserves an existing receipt for a replacement credential with the required access in the original workspace and user scope.
 
@@ -29,6 +29,7 @@ For an authenticated request, malformed percent-encoding in a path parameter ret
 | `GET /health` | None | `200`, liveness status |
 | `GET /ready` | None | `200`, readiness status |
 | `POST /v1/assistant/resolve` | Body `{user_id,namespace,key}` | `200`, key state and, only if live, record ID and revision |
+| `POST /v1/assistant/apply` | [Reviewed preference](#apply-a-reviewed-preference), header `Idempotency-Key` required | `200`, `{outcome,id,revision,sequence}` receipt |
 | `GET /v1/audit/events` | Required query `user_id`, `start_sequence` and `end_sequence` | `200`, complete scoped array of audit events |
 | `GET /v1/audit/events/{sequence}` | Required query `user_id` | `200`, scoped audit event header |
 | `POST /v1/memories` | Body `{user_id,text,metadata?,source_ref?,evidence_refs?}`, header `Idempotency-Key` required | `201`, `{id,created_at}` receipt |
@@ -79,7 +80,29 @@ The service reads the binding and record together. A successful response contain
 | `{"state":"live","id":"b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae","revision":"dd375c47-7965-4946-89c3-b1d530f168ff"}` | The binding identifies a live record at the returned revision. A subsequent edit or deletion can invalidate this snapshot. |
 | `{"state":"retired"}` | The bound record was deleted. The key remains allocated. |
 
-Resolution returns no memory content and creates no binding, receipt or audit event. Existing deployments start with empty bindings after migration. The [proposed write operation](decisions/0003-reviewed-assistant-writes.md) remains unavailable. An older service can return `404 not_found` for the route. Treat any failure as an unknown state. Never infer absence or fall back to a memory mutation.
+Resolution returns no memory content and creates no binding, receipt or audit event. Existing deployments start with empty bindings after migration. An older service can return `404 not_found` for the route. Treat any failure as an unknown state. Never infer absence or fall back to a memory mutation.
+
+## Apply a reviewed preference
+
+In the development service on schema 27, a trusted host can send `POST /v1/assistant/apply` after [explicit review](decisions/0003-reviewed-assistant-writes.md#who-can-approve-a-change). Use the same `assistant_writer` scope as [resolution](#resolve-an-assistant-key), no query parameters and one fresh `Idempotency-Key` with the [add key syntax](#add-replay). The host must authorize the session and supply the exact reviewed JSON. The service authenticates the host. It cannot verify human approval from the required [actor assertion](#preview-and-apply-an-evidence-withdrawal).
+
+```json
+{"user_id":"demo","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42","actor":"reviewer:17","expires_at":"2026-12-16T12:05:00.000Z","action":"put","expected":"absent","text":"Use compact tables."}
+```
+
+Replace the example `expires_at` with the review deadline in UTC with milliseconds. The database checks that more than zero and at most five minutes remain after locking and checks again before completing a new change.
+
+| Action | Guard and effect |
+| --- | --- |
+| `put` with `text` | `"expected":"absent"` creates a record with empty metadata under an unallocated key. |
+| `put` with `text` | `"expected":{"id":"…","revision":"…"}` corrects that live revision, preserves metadata, retains history under the current policy and clears the embedding. |
+| `delete` without `text` | The same live ID and revision guard removes content and retained history and permanently retires the key. A history hold blocks deletion. |
+
+A successful change commits one [attributed event](operations.md#mutation-audit-coverage) and a receipt together. HTTP 200 returns only `{outcome,id,revision,sequence}`. The outcome is `created`, `corrected` or `deleted`. The revision is the resulting revision for a put or the removed revision for a delete. The sequence is the scoped event number as a decimal string. See the [correction and receipt example](decisions/0003-reviewed-assistant-writes.md#http-v1-resolution-and-apply).
+
+After a timeout, lost response or 5xx, the outcome is unknown. Retry only the saved request and key with current authority in the same session. A committed receipt replays after expiry, deletion or bearer rotation for the same principal and scope. Request keys span actions and namespaces within a workspace and user, separately from ordinary add receipts. Changing the principal or namespace returns `403 forbidden`. Changing other input under the same key returns `409 idempotency_conflict`. Equivalent UUID case in the guard is accepted.
+
+A missing, retired or mismatched target ID returns `404 not_found`, and an outdated revision returns `409 revision_conflict`. See the other [conflict codes](#errors-and-request-correlation). Older services may return 404 for the route itself. Never fall back to ordinary create, PATCH or DELETE. SDK write methods and dashboard confirmation are still pending.
 
 ## Read one memory at a point in time
 
@@ -450,10 +473,14 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | --- | --- | --- |
 | `400` | `validation_error`, `invalid_cursor` | Malformed JSON, malformed inputs or invalid pagination state |
 | `401` | `unauthenticated` | Missing or invalid Memory bearer |
-| `403` | `forbidden` | Authenticated credential lacks the required role or audit subject authority |
+| `403` | `forbidden` | Authenticated credential lacks the required role, scope or receipt authority |
 | `404` | `not_found` | Unknown route or inaccessible record |
 | `409` | `idempotency_conflict` | Previously accepted key with changed input |
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |
+| `409` | `key_taken` | A reviewed create names an allocated or retired preference key |
+| `409` | `review_expired` | A new preference change falls outside the allowed review window |
+| `409` | `source_review_required` | A correction targets a record with a source or live evidence. Review it in the ordinary editor. |
+| `409` | `unchanged` | The reviewed correction repeats the current text byte for byte |
 | `409` | `history_hold` | An active scoped history hold prevents a new destructive write |
 | `409` | `retention_conflict` | A reviewed live record falls outside the submitted retention selector |
 | `409` | `consolidation_conflict` | Two scoped records fail the comparison, or the reviewed pair already has the opposite decision |
@@ -466,7 +493,5 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | `500` | `internal_error` | Unexpected service failure with safe response |
 | `503` | `unavailable` | Dependency or readiness failure |
 | `503` | `semantic_unavailable` | Semantic provider unavailable or incompatible |
-
-The generated error list also reserves four HTTP 409 codes for [proposed assistant writes](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). No current route returns `key_taken`, `review_expired`, `source_review_required` or `unchanged`. Assistant key resolution remains read-only.
 
 Add versioned contract and parity cases when new statuses are introduced. Enforce deadlines and cancellation at transport boundaries. Any optional GET retry stays inside the original deadline. Update, deletion and default add use one attempt. See the [TypeScript SDK](sdk-typescript.md) and [Python SDK](sdk-python.md) for caller behavior.

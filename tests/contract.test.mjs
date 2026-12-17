@@ -74,7 +74,13 @@ test("assistant conflicts extend the known codes while v1 accepts unfamiliar err
   }
   assert.ok(!errorCodes.includes("future_safe_code"));
   assert.ok(conflicts.some(({ code }) => code === "future_safe_code"));
-  assert.equal(api.paths["/v1/assistant/apply"], undefined);
+  const apply = api.paths["/v1/assistant/apply"].post;
+  assert.equal(apply.operationId, "applyAssistantWrite");
+  assert.deepEqual(apply.parameters, [{
+    name: "Idempotency-Key", in: "header", required: true, schema: { $ref: "#/components/schemas/IdempotencyKey" },
+  }]);
+  assert.equal(apply.requestBody.content["application/json"].schema.$ref, "#/components/schemas/AssistantApplyInput");
+  assert.equal(apply.responses[200].content["application/json"].schema.$ref, "#/components/schemas/AssistantApplyReceipt");
   const ajv = new Ajv2020({ strictSchema: false });
   addFormats(ajv);
   assert.deepEqual(api.components.schemas.Error, reference.$defs.Error);
