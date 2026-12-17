@@ -1,5 +1,9 @@
 # Development log
 
+## Prepare and cancel a response style deletion review
+
+The [demo host](demo/server/README.md#prepare-and-cancel-a-deletion-review) can hold a proposed deletion for one session after rechecking the live revision. The dashboard preview remains read-only. [Host tests](tests/demo.test.mjs) cover cancellation, expiry, replacement across review types, session isolation and rejection of deletion handles during confirmation and reconciliation.
+
 ## Preview deletion from a checked response style
 
 The [dashboard](docs/demo.md#preview-response-style-deletion) shows the consequences of deletion after the host rechecks the live revision. The preview works with confirmation disabled and offers no delete action. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover older hosts, repeat clicks, invalid replies, pending recovery and session changes.

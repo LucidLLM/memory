@@ -325,6 +325,7 @@ export function createDemoApp(options: DemoOptions) {
   let sequence = 0;
   const preference = "/api/demo/assistant/preference";
   const revisionGuard = schemas.Memory.pick({ id: true, revision: true }).required().strict();
+  const deletionEffect = "Deleting this response style would remove its text, evidence and retained history and permanently retire its key.";
   const proposal = schemas.Memory.pick({ text: true }).strict();
   const reviewHandle = proposal.omit({ text: true }).extend({ handle: schemas.AssistantResolveInput.shape.key });
 
@@ -342,6 +343,8 @@ export function createDemoApp(options: DemoOptions) {
       const retry = action === "/reconcile";
       const saved = retry ? session.dispatch : session.review;
       if (saved?.handle !== handle) throw missing();
+      // Only a put can enter dispatch. A deletion review remains cancellable.
+      if ("input" in saved && saved.input.action !== "put") throw missing();
       const { scope } = saved;
       try {
         const current = preferenceScope(session.userId);
@@ -398,7 +401,7 @@ export function createDemoApp(options: DemoOptions) {
     });
   }
 
-  for (const action of ["", "/prepare", "/cancel", "/preview-delete"]) {
+  for (const action of ["", "/prepare", "/cancel", "/preview-delete", "/prepare-delete"]) {
     endpoint("post", preference + action, async (request, response) => {
       const { assistant, assistantReader, resolvePreference, preferenceScope } = options;
       if (!assistant || !assistantReader || !resolvePreference || (action && !preferenceScope)) throw missing();
@@ -419,20 +422,20 @@ export function createDemoApp(options: DemoOptions) {
         response.status(204).end();
         return;
       }
-      const preview = action === "/preview-delete" ? validate(revisionGuard, body) : undefined;
-      let text: string | undefined;
-      if (action === "/prepare") {
-        text = validate(proposal, body).text;
+      const guard = action === "/preview-delete" || action === "/prepare-delete" ? validate(revisionGuard, body) : undefined;
+      const text = action === "/prepare" ? validate(proposal, body).text : undefined;
+      const preparing = action === "/prepare" || action === "/prepare-delete";
+      if (preparing) {
         if (session.dispatch && session.dispatch.state !== "saved") throw new HostError(409, "preference_pending");
         if (order < (session.preparation ?? 0)) throw missing();
         discard(session);
         session.preparation = order;
-      } else if (!preview && Object.keys(object(body)).length) throw badInput();
+      } else if (!guard && Object.keys(object(body)).length) throw badInput();
 
       const { userId } = session;
       function checkSession() {
         if (find(request)?.state !== session) throw noSession();
-        if (text !== undefined && session.preparation !== order) throw missing();
+        if (preparing && session.preparation !== order) throw missing();
       }
       try {
         const scope = action ? { ...preferenceScope!(userId) } : undefined;
@@ -441,7 +444,7 @@ export function createDemoApp(options: DemoOptions) {
         let current;
         if (target.state === "live") {
           const { id, revision } = target;
-          if (preview && (id !== preview.id || revision !== preview.revision)) throw missing();
+          if (guard && (id !== guard.id || revision !== guard.revision)) throw missing();
           const record = await assistantReader.get({ userId, id });
           checkSession();
           if (record.userId !== userId || record.id !== id || record.revision !== revision) throw missing();
@@ -464,18 +467,21 @@ export function createDemoApp(options: DemoOptions) {
         }
         const now = clock();
         if (now >= session.expires) throw noSession();
-        if (preview) {
+        if (guard) {
           if (current.state !== "live") throw missing();
-          response.json({
-            id: current.id, revision: current.revision, text: current.text,
-            warning: "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This preview does not check holds, reserve the revision or authorize deletion.",
-          });
-          return;
+          if (action === "/preview-delete") {
+            response.json({
+              id: current.id, revision: current.revision, text: current.text,
+              warning: deletionEffect + " This preview does not check holds, reserve the revision or authorize deletion.",
+            });
+            return;
+          }
         }
         const expires = Math.min(now + 300_000, session.expires);
         const input = schemas.AssistantApplyInput.parse({
           user_id: userId, namespace: "preferences", key, actor: session.alias === "Mira" ? "reviewer-1" : "reviewer-2",
-          action: "put", text, expires_at: new Date(expires).toISOString(),
+          ...(guard ? { action: "delete" } : { action: "put", text }),
+          expires_at: new Date(expires).toISOString(),
           expected: target.state === "live" ? { id: target.id, revision: target.revision } : "absent",
         });
         if (Buffer.byteLength(JSON.stringify(input)) > limits.body) throw new HostError(413, "payload_too_large");
@@ -484,7 +490,11 @@ export function createDemoApp(options: DemoOptions) {
           handle, scope, input, expires, requestKey: randomUUID(),
           timer: setTimeout(() => discard(session), expires - now).unref(),
         };
-        response.json({ current, text, handle, expires_at: input.expires_at });
+        const proposalDetails = input.action === "delete" ? {
+          action: input.action,
+          warning: deletionEffect + " This review does not check holds, reserve the revision or authorize deletion.",
+        } : { text };
+        response.json({ current, ...proposalDetails, handle, expires_at: input.expires_at });
       } catch (error) {
         if (error instanceof HostError) throw error;
         if (error instanceof MemoryApiError && error.kind === "http" && error.status === 404) throw missing();

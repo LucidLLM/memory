@@ -111,6 +111,16 @@ The host resolves the session's key again and verifies the record with the separ
 
 A missing, retired or changed target returns 404. Check the preference again. For a 503, verify the pinned mapping and reader and resolver credentials as for [preference reads](#read-the-current-preference).
 
+## Prepare and cancel a deletion review
+
+Use this host API to review a possible deletion in a private demo session. The dashboard offers only the [read-only preview](#preview-response-style-deletion). **A deletion review can only be cancelled.** Even with `DEMO_PREFERENCE_CONFIRM=true`, the host cannot dispatch this deletion.
+
+1. Enable [review preparation](#prepare-and-cancel-a-response-style-review) and check a saved synthetic response style. From the configured origin, send `POST /api/demo/assistant/preference/prepare-delete` with the session cookie, current `X-Memory-CSRF`, no query parameters and only `{"id":"<record UUID>","revision":"<revision UUID>"}` as JSON.
+2. Expect 200 with `action` set to `delete`, the live `current` record (state, ID, revision and text), a `warning`, a private `handle` and the UTC deadline `expires_at`. Compare the text and revision. Deletion would remove the text, evidence and retained history and permanently retire the key. The review neither checks holds nor reserves the revision.
+3. Send `POST /api/demo/assistant/preference/cancel` with the same session protections and only `{"handle":"<returned UUID>"}`. Expect 204, then 404 on a repeat. Check the response style again to verify it remains intact. Keep the handle out of logs, URLs and persistent storage.
+
+A valid request to prepare either kind of review replaces the previous review in that session, even if the lookup fails. A preview leaves it intact. A pending or unresolved confirmation blocks preparation with 409 `preference_pending`. A changed, absent or retired target returns 404. Check the current response style again. For a 503, check the pinned mapping and credentials. Reviews end after five minutes or sooner on session loss or host restart. The confirmation and reconciliation routes return 404 for a deletion handle.
+
 ## Confirm a reviewed response style
 
 This optional host API can **save or correct the synthetic user's response style** on the development service. With all dependencies configured, session creation and refresh include `preferenceConfirm: true` to show [dashboard confirmation](../../docs/demo.md#confirm-and-recover-a-response-style). This flag only controls visibility. The host enforces authorization for both routes. The graph and MCP reader cannot call it. The demo trusts local users to select an alias, so use a private loopback environment and disposable data. Never enable this as production authentication.
