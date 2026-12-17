@@ -1,5 +1,9 @@
 # Development log
 
+## Preview response style deletion
+
+The [demo host](demo/server/README.md#preview-response-style-deletion) checks the current user’s saved response style and explains what deletion would remove. [Host tests](tests/demo.test.mjs) cover stale revisions, changed sessions and scope, denied reads and preservation of an existing review. A preview grants no approval and sends no write.
+
 ## Review sourced preferences before a separate edit
 
 The [service](docs/api.md#review-a-sourced-preference) directs callers to check source and evidence references with separate read access when a reviewed correction returns `409 source_review_required`. [HTTP tests](tests/integration/assistant-apply.mjs) cover scoped inspection and a separately authorized edit that preserves the reviewed evidence IDs.

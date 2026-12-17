@@ -21,6 +21,7 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `POST /api/demo/assistant` | When [enabled](../../docs/demo.md#enable-the-dashboard-assistant), require the session, origin and CSRF token and pass only the query to a fresh scoped graph |
 | `POST /api/demo/assistant/inspect` | Require the same assistant session, origin and CSRF checks. Accept only `{id, revision}` and use the dedicated reader for scoped get and history calls. Return only current and retained revisions with evidence IDs. |
 | `POST /api/demo/assistant/preference` | When [configured](#read-the-current-preference), accept only `{}` from the protected session. Resolve that user's response style and verify any live revision through the assistant reader. |
+| `POST /api/demo/assistant/preference/preview-delete` | [Preview deletion](#preview-response-style-deletion) for the current user's matching live revision. |
 | `POST /api/demo/assistant/preference/prepare` | [Prepare a temporary review](#prepare-and-cancel-a-response-style-review) from the proposed text and a fresh lookup. |
 | `POST /api/demo/assistant/preference/cancel` | Discard the current review by handle in the session that prepared it. |
 | `POST /api/demo/assistant/preference/confirm` | [Confirm one reviewed response style](#confirm-a-reviewed-response-style) by handle when explicitly enabled. |
@@ -101,6 +102,14 @@ The optional host routes prepare one proposed change for the current synthetic u
 One review can exist per session. A valid new preparation supersedes the previous one even if the new lookup fails. The host discards the review on cancellation, sign-out, identity change, restart or expiry after five minutes or at session end, whichever comes first. Restart the host when changing the credential mapping. For synthetic loopback checks, run `npm run test:demo` after building. Stop the host with Ctrl+C and unset both principal settings to disable preparation.
 
 An invalid request returns 400. The full [reviewed payload](../../docs/decisions/0003-reviewed-assistant-writes.md#http-v1-resolution-and-apply) must also fit the service body limit or preparation returns 413. A retired key, stale target, superseded request or unavailable handle returns 404. Check the preference again. For a 409, check the error code. Edit an `unchanged` proposal. For `source_review_required`, check **Source reference at creation** in **Memory details** and use [Inspect evidence](../../docs/demo.md#inspect-a-match) on the matching assistant result for evidence IDs. The ordinary editor can clear those IDs. If you cannot verify the sources, consult the operator before editing. The same guidance applies if confirmation or reconciliation returns this conflict. For `preference_pending`, [resolve the earlier confirmation](#confirm-a-reviewed-response-style) before preparing another review. A failed mapping or service read cannot establish absence. Resolve any 503 as for preference reads before preparing again.
+
+## Preview response style deletion
+
+Configure [review preparation](#prepare-and-cancel-a-response-style-review). Confirmation can stay disabled. Use **Check response style** to obtain a live ID and revision. From the configured origin, send `POST /api/demo/assistant/preference/preview-delete` with the same session cookie, current `X-Memory-CSRF` token, no query parameters and only `{"id":"<record UUID>","revision":"<revision UUID>"}` as JSON.
+
+The host resolves the session's key again and verifies the record with the separate reader. Expect 200 with only `id`, `revision`, `text` and `warning`. Deleting the response style would remove the live text, evidence and retained history and permanently retire the key. A preview leaves existing reviews intact, issues no handle and cannot authorize a deletion. It does not reserve the revision or check history holds. The [service](../../docs/api.md#apply-a-reviewed-preference) enforces those guards at write time.
+
+A missing, retired or changed target returns 404. Check the preference again. For a 503, verify the pinned mapping and reader and resolver credentials as for [preference reads](#read-the-current-preference).
 
 ## Confirm a reviewed response style
 

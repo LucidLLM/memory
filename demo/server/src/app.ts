@@ -324,6 +324,7 @@ export function createDemoApp(options: DemoOptions) {
 
   let sequence = 0;
   const preference = "/api/demo/assistant/preference";
+  const revisionGuard = schemas.Memory.pick({ id: true, revision: true }).required().strict();
   const proposal = schemas.Memory.pick({ text: true }).strict();
   const reviewHandle = proposal.omit({ text: true }).extend({ handle: schemas.AssistantResolveInput.shape.key });
 
@@ -397,7 +398,7 @@ export function createDemoApp(options: DemoOptions) {
     });
   }
 
-  for (const action of ["", "/prepare", "/cancel"]) {
+  for (const action of ["", "/prepare", "/cancel", "/preview-delete"]) {
     endpoint("post", preference + action, async (request, response) => {
       const { assistant, assistantReader, resolvePreference, preferenceScope } = options;
       if (!assistant || !assistantReader || !resolvePreference || (action && !preferenceScope)) throw missing();
@@ -418,6 +419,7 @@ export function createDemoApp(options: DemoOptions) {
         response.status(204).end();
         return;
       }
+      const preview = action === "/preview-delete" ? validate(revisionGuard, body) : undefined;
       let text: string | undefined;
       if (action === "/prepare") {
         text = validate(proposal, body).text;
@@ -425,7 +427,7 @@ export function createDemoApp(options: DemoOptions) {
         if (order < (session.preparation ?? 0)) throw missing();
         discard(session);
         session.preparation = order;
-      } else if (Object.keys(object(body)).length) throw badInput();
+      } else if (!preview && Object.keys(object(body)).length) throw badInput();
 
       const { userId } = session;
       function checkSession() {
@@ -433,17 +435,18 @@ export function createDemoApp(options: DemoOptions) {
         if (text !== undefined && session.preparation !== order) throw missing();
       }
       try {
-        const scope = text === undefined ? undefined : { ...preferenceScope!(userId) };
+        const scope = action ? { ...preferenceScope!(userId) } : undefined;
         const target = schemas.AssistantResolveResult.parse(await resolvePreference(userId));
         checkSession();
         let current;
         if (target.state === "live") {
           const { id, revision } = target;
+          if (preview && (id !== preview.id || revision !== preview.revision)) throw missing();
           const record = await assistantReader.get({ userId, id });
           checkSession();
           if (record.userId !== userId || record.id !== id || record.revision !== revision) throw missing();
           current = { ...target, text: schemas.Memory.shape.text.parse(record.text) };
-          if (scope && (record.sourceRef !== undefined || record.evidenceRefs?.length)) {
+          if (text !== undefined && (record.sourceRef !== undefined || record.evidenceRefs?.length)) {
             throw new HostError(409, "source_review_required");
           }
           if (current.text === text) throw new HostError(409, "unchanged");
@@ -461,6 +464,14 @@ export function createDemoApp(options: DemoOptions) {
         }
         const now = clock();
         if (now >= session.expires) throw noSession();
+        if (preview) {
+          if (current.state !== "live") throw missing();
+          response.json({
+            id: current.id, revision: current.revision, text: current.text,
+            warning: "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This preview does not check holds, reserve the revision or authorize deletion.",
+          });
+          return;
+        }
         const expires = Math.min(now + 300_000, session.expires);
         const input = schemas.AssistantApplyInput.parse({
           user_id: userId, namespace: "preferences", key, actor: session.alias === "Mira" ? "reviewer-1" : "reviewer-2",
@@ -490,7 +501,7 @@ export function createDemoApp(options: DemoOptions) {
     sameOrigin(request, hit.state);
     noQuery(request);
     const body = await readProtectedJson(request, response, hit.state);
-    const { id, revision } = validate(schemas.Memory.pick({ id: true, revision: true }).required().strict(), body);
+    const { id, revision } = validate(revisionGuard, body);
     const scope = { id, userId: hit.state.userId };
     try {
       const current = await reader.get(scope);

@@ -1714,7 +1714,7 @@ test("preference review requires a protected empty request and a matching curren
 });
 
 test("preference review stops on sign-out or expiry during either read", async t => {
-  for (const phase of ["resolve", "get"]) {
+  for (const path of [preferenceRoute, previewDelete]) for (const phase of ["resolve", "get"]) {
     let now = 0;
     const started = Promise.withResolvers();
     const late = Promise.withResolvers();
@@ -1722,12 +1722,12 @@ test("preference review stops on sign-out or expiry during either read", async t
     const target = { state: "live", id, revision: id };
     let reads = 0;
     const request = await serveDemo(t, {
-      assistant: async () => ({}), now: () => now, sessionTtlMs: 100,
+      ...reviewOptions, now: () => now, sessionTtlMs: 100,
       resolvePreference: async () => phase === "resolve" ? wait() : target,
       assistantReader: { get: async () => { reads++; return wait(); } },
     }, "private");
     const auth = await openPreferenceSession(request);
-    const pending = request(preferenceRoute, auth);
+    const pending = request(path, { ...auth, body: path === preferenceRoute ? {} : { id, revision: id } });
     await demoObservation(started.promise, phase);
     if (phase === "resolve") assert.equal((await request(sessionUrl, { ...auth, method: "DELETE", body: undefined })).status, 204);
     else now = 100;
@@ -1806,13 +1806,14 @@ test("preference configuration pins both subjects and keeps resolver credentials
     }
     assert.throws(() => demoConfig({ ...syntheticDemoEnv, [name]: principals[name] }), /Check the demo preference/);
   }
-  for (const route of [preparePreference, cancelPreference]) assert.equal((await request(route, mira)).status, 404);
+  for (const route of [preparePreference, cancelPreference, previewDelete]) assert.equal((await request(route, mira)).status, 404);
   const configured = demoConfig({ ...settings, ...principals });
   const review = await serveDemo(t, { ...configured, log: event => logs.push(event) }, "private");
   const prepare = async alias => review(preparePreference, {
     ...await openPreferenceSession(review, alias), body: { text: "Synthetic proposal" },
   });
   assert.equal((await prepare("Mira")).status, 200);
+  assert.equal((await review(previewDelete, { ...await openPreferenceSession(review), body: { id, revision: id } })).status, 200);
   reply = { state: "absent" };
   assert.equal((await prepare("Riley")).status, 200);
   assert.ok(isDeepStrictEqual(configured.preferenceScope(actor), {
@@ -1848,13 +1849,14 @@ test("preference configuration pins both subjects and keeps resolver credentials
   assert.equal((await prepare("Mira")).status, 503);
   const get = ["GET", "/v1/memories/" + id + "?user_id=" + actor, "Bearer private-reader", ""];
   assert.ok(isDeepStrictEqual(calls, [
-    miraCall, rileyCall, miraCall, miraCall, get, miraCall, get, rileyCall, ...applied,
+    miraCall, rileyCall, miraCall, miraCall, get, miraCall, get, miraCall, get, rileyCall, ...applied,
   ]), "Only the subject writers and scoped reader receive requests");
   for (const value of ["private", "Synthetic preference", "Synthetic proposal", ...keys, pin, miraCall[3].key, rileyCall[3].key]) {
     assert.ok(!JSON.stringify(logs).includes(value));
   }
 });
 
+const previewDelete = preferenceRoute + "/preview-delete";
 const preparePreference = preferenceRoute + "/prepare";
 const cancelPreference = preferenceRoute + "/cancel";
 const reviewOptions = {
@@ -1863,6 +1865,87 @@ const reviewOptions = {
   resolvePreference: async () => ({ state: "absent" }),
   preferenceScope: () => ({ workspace: "Demo.1", principal: "private-principal", key: id }),
 };
+
+test("deletion preview verifies the live response style without approving or replacing a review", async t => {
+  const body = { id, revision: crypto.randomUUID() };
+  const target = { state: "live", ...body };
+  const text = "Synthetic response style";
+  const calls = [];
+  let sources = {};
+  const request = await serveDemo(t, {
+    ...reviewOptions,
+    resolvePreference: async userId => { calls.push(userId); return target; },
+    assistantReader: {
+      get: async input => { calls.push(input); return { ...body, userId: input.userId, text, ...sources }; },
+      history: async () => calls.push("history"),
+    },
+    assistant: async () => calls.push("graph"),
+    applyPreference: async () => calls.push("apply"),
+    client: { delete: async () => calls.push("delete") },
+  }, "private");
+  for (const [alias, userId] of [["Mira", actor], ["Riley", "demo-riley"]]) {
+    const auth = await openPreferenceSession(request, alias);
+    sources = {};
+    const { handle } = (await request(preparePreference, { ...auth, body: { text: "New draft" } })).data;
+    sources = { sourceRef: "private", evidenceRefs: ["private"] };
+    calls.length = 0;
+    const preview = await request(previewDelete, { ...auth, body });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.data, {
+      ...body, text,
+      warning: "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This preview does not check holds, reserve the revision or authorize deletion.",
+    });
+    assert.equal((await request(confirmPreference, { ...auth, body: preview.data })).status, 400);
+    assert.equal((await request(cancelPreference, { ...auth, body: { handle } })).status, 204);
+    assert.deepEqual(calls, [userId, { id, userId }]);
+  }
+});
+
+test("deletion preview rejects stale targets, changed authority and failed reads", async t => {
+  const body = { id, revision: crypto.randomUUID() };
+  const live = { ...body, state: "live" };
+  let target = live;
+  let record;
+  let drift;
+  let resolves = 0;
+  let reads = 0;
+  const scope = reviewOptions.preferenceScope();
+  const request = await serveDemo(t, {
+    ...reviewOptions,
+    preferenceScope: () => scope,
+    resolvePreference: async () => { resolves++; return target; },
+    assistantReader: { get: async () => {
+      reads++;
+      if (drift) scope[drift] = crypto.randomUUID();
+      if (record instanceof Error) throw record;
+      return record;
+    } },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const preview = (input = body) => request(previewDelete, { ...auth, body: input });
+  for (const invalid of [null, [], {}, { id }, { revision: id }, { id, revision: "bad" },
+    ...["key", "user_id", "workspace", "principal", "action", "handle"].map(field => ({ ...body, [field]: id }))]) {
+    assert.equal((await preview(invalid)).status, 400);
+  }
+  assert.equal(resolves, 0);
+  for (target of [{ state: "absent" }, { state: "retired" }, { ...live, revision: id }, { ...live, id: body.revision }]) {
+    assert.equal((await preview()).status, 404);
+  }
+  target = { ...live, extra: "private" };
+  assert.equal((await preview()).status, 503);
+  assert.equal(reads, 0);
+  target = live;
+  const current = { ...body, userId: actor, text: "private" };
+  for (const mismatch of [{ userId: "demo-riley" }, { id: body.revision }, { revision: id }]) {
+    record = { ...current, ...mismatch };
+    assert.equal((await preview()).status, 404);
+  }
+  for (record of [{ ...current, text: null }, new MemoryApiError("http", { status: 403 }), new Error("private")]) {
+    assert.equal((await preview()).status, 503);
+  }
+  record = current;
+  for (drift of ["key", "workspace", "principal"]) assert.equal((await preview()).status, 503);
+});
 
 test("review controls require every host dependency at sign-in and refresh", async t => {
   const enabled = { ...reviewOptions, applyPreference: async () => assert.fail("Session lookup must not write") };
@@ -1891,7 +1974,7 @@ test("preparing and cancelling one response style is private, session-bound and 
   const text = "  Synthetic 🚀\nwith whitespace  ";
   const prepare = session => request(preparePreference, { ...session, body: { text } });
   const cancel = (session, handle) => request(cancelPreference, { ...session, body: { handle } });
-  for (const path of [preparePreference, cancelPreference]) {
+  for (const path of [preparePreference, cancelPreference, previewDelete]) {
     assert.equal((await request(path, { ...a, token: undefined })).status, 401);
     assert.equal((await request(path, { ...a, csrf: undefined })).status, 403);
     assert.equal((await request(path, { ...a, from: "https://other.test" })).status, 403);
