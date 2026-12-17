@@ -50,6 +50,9 @@ importers:
       '@lucidllm/memory':
         specifier: 1.2.0
         version: link:../../packages/client
+      '@lucidllm/memory-contracts':
+        specifier: 1.2.0
+        version: link:../../packages/contracts
       '@lucidllm/memory-react':
         specifier: 1.2.0
         version: link:../../packages/react

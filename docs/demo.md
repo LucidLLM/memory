@@ -93,7 +93,17 @@ Use only a trusted interpreter and checkout. With the frontend running, sign in 
 
 Each search starts a fresh graph with the active session's user ID, the configured Memory URL and the reader credential. The host accepts only a nonblank query of up to 1,024 UTF-8 bytes. It allows two concurrent graph runs and stops each after 25 seconds. An unavailable interpreter, a failed read or a busy host shows an error. Restore service readiness, check the interpreter and reader, then resubmit. [Lexical receipts](operations.md#enable-lexical-recall-receipts) may be recorded for successful searches.
 
-Stop the local processes with Ctrl+C. To return to the regular dashboard, unset both assistant settings and restart the host.
+Stop the local processes with Ctrl+C. To return to the regular dashboard, unset any preference settings and both assistant settings, then restart the host.
+
+### Check response style
+
+For this optional read, follow the [host configuration steps](../demo/server/README.md#read-the-current-preference) on a synthetic workspace. Sign in as **Mira** and choose **Check response style** under **Memory Assistant**. Older hosts and search-only sessions omit this button. The host checks the active user's preference directly without starting the graph.
+
+- On a fresh key, expect **No response style saved.** A regular dashboard save does not assign the key.
+- A live preference shows the saved text, record ID and revision at the time of the check. A retired preference cannot reuse its key. The assistant cannot confirm or apply changes.
+- If the record changed during lookup or the service lacks support, check the service version and try again. For an unavailable read, verify the host configuration and restore service access before retrying. Neither failure establishes that the key is unused.
+
+Switch to **Riley** and check again to read a separate preference. Each check clears the previous result. Switching sessions, signing out or saving a dashboard change also clears it. Check again after an external edit.
 
 ### Inspect a match
 

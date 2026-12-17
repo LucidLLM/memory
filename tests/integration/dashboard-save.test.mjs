@@ -21,7 +21,7 @@ const unavailable = () => Response.json({
 }, { status: 503, headers });
 const record = () => Response.json({ ...draft, id, user_id: scope, created_at: time, updated_at: time }, { headers });
 
-async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false } = {}) {
+async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference } = {}) {
   let renderer;
   const requests = [];
   const dispatches = [];
@@ -32,7 +32,7 @@ async function mountDashboard(t, initialRecords = [], { holdInitialSession = fal
     dispatches.push({ ...options, url: url.href });
     const addressedReply = addressed.get(url.href);
     if (!addressedReply && options.method === "GET" && url.pathname === sessionPath) {
-      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant } });
+      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference } });
     }
     if (!addressedReply && options.method === "GET" && url.pathname === memoryPath) {
       return Response.json({ items: initialRecords, next_cursor: null }, { headers });
@@ -1835,6 +1835,7 @@ test("dashboard clears the workspace when the current recall session expires", a
 
 test("assistant renders ordered results, empty and failure states and ignores stale sessions", async (t) => {
   const ui = await mountDashboard(t, [], { assistant: true });
+  assert.equal(ui.button("Check response style"), undefined);
   const label = "Search with assistant";
   const query = "deployment";
   assert.equal(ui.button(label).props.disabled, true);
@@ -2011,4 +2012,91 @@ test("assistant cancels inspection on query change and ignores a late response o
     assert.equal(ui.assistant().findAllByType("code").length, 0);
     assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
   }
+});
+
+const checkStyle = "Check response style";
+const savedStyle = { state: "live", id, revision: requestId, text: "<b>Synthetic style</b>" };
+
+test("assistant reads a response style on demand and distinguishes absence, retirement and failed reads", async t => {
+  const ui = await mountDashboard(t, [], { assistant: true, preference: true });
+  const group = () => ui.assistant().findByProps({ "aria-label": "Response style" });
+  const codes = () => group().findAllByType("code").map(node => node.props.children);
+  assert.equal(ui.requests.length, 0);
+  const live = ui.stage();
+  await ui.press(checkStyle);
+  await ui.press(checkStyle);
+  assert.ok(ui.feedback("Loading response style…"));
+  assert.equal(ui.button(checkStyle).props.disabled, true);
+  assert.deepEqual(ui.requests, [{ method: "POST", url: "https://fixture.invalid/api/demo/assistant/preference",
+    mode: "same-origin", credentials: "same-origin", key: null, csrf, body: {} }]);
+  const options = ui.dispatches.at(-1);
+  assert.equal(options.cache, "no-store");
+  assert.equal(options.redirect, "error");
+  assert.equal(new Headers(options.headers).get("Content-Type"), "application/json");
+  await live(Response.json(savedStyle));
+  assert.deepEqual(codes(), [id, requestId]);
+  assert.equal(group().findByType("p").props.children, savedStyle.text);
+  for (const reply of [unavailable(), new Response(null, { status: 404 }), new Response("invalid"),
+    Response.json({ state: "absent", text: savedStyle.text }), Response.json({ state: "unknown" }),
+    Response.json({ ...savedStyle, id: "invalid" }), Response.json({ ...savedStyle, revision: 1 }),
+    Response.json({ ...savedStyle, text: " " }), Response.json({ ...savedStyle, key: id })]) {
+    const finish = ui.stage();
+    await ui.press(checkStyle);
+    assert.deepEqual(codes(), []);
+    assert.equal(group().findAllByProps({ role: "alert" }).length, 0);
+    await finish(reply);
+    assert.equal(group().findByProps({ role: "alert" }).props.children, reply.status === 404
+      ? "The response style changed or this service does not support it. Check again." : "Response style unavailable. Try again.");
+    assert.equal(ui.button(checkStyle).props.disabled, false);
+  }
+  for (const [state, message] of [["absent", "No response style saved."],
+    ["retired", "This response style was retired and cannot be reused."]]) {
+    const finish = ui.stage();
+    await ui.press(checkStyle);
+    await finish(Response.json({ state }));
+    assert.ok(ui.feedback(message));
+  }
+  const expired = ui.stage();
+  await ui.press(checkStyle);
+  await expired(new Response(null, { status: 401 }));
+  assert.ok(ui.button("Sign in as Mira"));
+});
+
+test("assistant clears response style on save and ignores late reads after switching sessions", async t => {
+  const ui = await mountDashboard(t, [], { assistant: true, preference: true });
+  const live = ui.stage();
+  await ui.press(checkStyle);
+  await live(Response.json(savedStyle));
+  const saved = ui.stage();
+  const confirmed = ui.stage();
+  await ui.set("memory-text", draft.text);
+  await ui.submit();
+  await saved(receipt());
+  await confirmed(record());
+  assert.ok(ui.feedback("Memory saved."));
+  assert.equal(ui.assistant().findAllByType("code").length, 0);
+  for (const [phase, alias] of [["fetch", "Riley"], ["decode", "Mira"], ["failure", "Riley"]]) {
+    const finish = ui.stage();
+    await ui.press(checkStyle);
+    const signal = ui.dispatches.at(-1).signal;
+    const body = Promise.withResolvers();
+    if (phase !== "fetch") await finish({ status: 200, json: () => body.promise });
+    const change = ui.stage();
+    await ui.press("Switch to " + alias);
+    assert.equal(signal.aborted, true);
+    await change(Response.json({ session: {
+      alias, userId: "demo-" + alias.toLowerCase(), csrf, generation: alias, assistant: true, preference: true,
+    } }));
+    if (phase === "fetch") await finish(new Response(null, { status: 401 }));
+    else await act(async () => {
+      if (phase === "decode") body.resolve(savedStyle);
+      else body.reject(new Error("interrupted read"));
+    });
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+    assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
+  }
+  const expired = ui.stage();
+  await ui.press(checkStyle);
+  await expired(new Response(null, { status: 403 }));
+  assert.ok(ui.button("Sign in as Mira"));
 });

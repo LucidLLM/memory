@@ -148,9 +148,10 @@ function wire(item: Memory, userId: string) {
   };
 }
 
-function actor(state: Session, assistant: DemoOptions["assistant"]) {
+function actor(state: Session, { assistant, assistantReader, resolvePreference }: DemoOptions) {
   return { alias: state.alias, userId: state.userId, csrf: state.csrf, generation: state.generation,
-    ...(assistant ? { assistant: true } : {}) };
+    ...(assistant ? { assistant: true } : {}),
+    ...(assistant && assistantReader && resolvePreference ? { preference: true } : {}) };
 }
 
 function sessionToken(request: Request): string | undefined {
@@ -237,7 +238,7 @@ export function createDemoApp(options: DemoOptions) {
   endpoint("get", "/api/demo/session", (request, response) => {
     noQuery(request);
     const hit = find(request);
-    response.json({ session: hit ? actor(hit.state, options.assistant) : null });
+    response.json({ session: hit ? actor(hit.state, options) : null });
   });
   endpoint("post", "/api/demo/session", async (request, response) => {
     noQuery(request);
@@ -257,7 +258,7 @@ export function createDemoApp(options: DemoOptions) {
     const state = { alias, userId: identities[alias], csrf: randomBytes(32).toString("hex"),
       generation: randomUUID(), expires: now + sessionTtl } satisfies Session;
     sessions.set(token, state);
-    response.cookie(cookie, token, { ...cookiePolicy, maxAge: sessionTtl }).json({ session: actor(state, options.assistant) });
+    response.cookie(cookie, token, { ...cookiePolicy, maxAge: sessionTtl }).json({ session: actor(state, options) });
   });
   endpoint("delete", "/api/demo/session", (request, response) => {
     noQuery(request);

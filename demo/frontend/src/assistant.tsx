@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { schemas } from "@lucidllm/memory-contracts";
 
 type Match = { id: string; text: string; revision: string | null; source_ref: string | null };
 
@@ -76,7 +77,59 @@ function Inspect({ id, revision, csrf, onExpired }: Session & { id: string; revi
   </>;
 }
 
-export function Assistant({ csrf, onExpired }: Session) {
+const [inactive, live] = schemas.AssistantResolveResult.options;
+const preferenceReply = inactive.or(live.extend({ text: schemas.Memory.shape.text }));
+
+function Preference({ csrf, onExpired }: Session) {
+  const [result, setResult] = useState<ReturnType<typeof preferenceReply.parse>>();
+  const [pending, setPending] = useState(false);
+  const [issue, setIssue] = useState("");
+  const active = useRef<AbortController>();
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function read() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setResult(undefined);
+    setIssue("");
+    try {
+      const response = await fetch("/api/demo/assistant/preference", {
+        method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Memory-CSRF": csrf },
+        body: "{}", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      });
+      if (controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) return onExpired();
+      if (response.status === 404) return setIssue("The response style changed or this service does not support it. Check again.");
+      if (response.status !== 200) throw new Error();
+      const current = preferenceReply.parse(await response.json());
+      if (!controller.signal.aborted) setResult(current);
+    } catch {
+      if (!controller.signal.aborted) setIssue("Response style unavailable. Try again.");
+    } finally {
+      active.current = undefined;
+      setPending(false);
+    }
+  }
+
+  return <div role="group" aria-label="Response style">
+    <h3>Response style</h3>
+    <button type="button" className="quiet" disabled={pending} onClick={() => void read()}>Check response style</button>
+    {pending && <p role="status">Loading response style…</p>}
+    {issue && <p className="notice" role="alert">{issue}</p>}
+    {result?.state === "absent" && <p role="status">No response style saved.</p>}
+    {result?.state === "retired" && <p role="status">This response style was retired and cannot be reused.</p>}
+    {result?.state === "live" && <div role="status">
+      <p className="record-text">{result.text}</p>
+      <div>ID <code>{result.id}</code></div>
+      <div>Revision <code>{result.revision}</code></div>
+    </div>}
+  </div>;
+}
+
+export function Assistant({ csrf, onExpired, preference }: Session & { preference: boolean }) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
@@ -136,5 +189,6 @@ export function Assistant({ csrf, onExpired }: Session) {
         {item.source_ref && <div>Source <code>{item.source_ref}</code></div>}
         {item.revision && <Inspect id={item.id} revision={item.revision} csrf={csrf} onExpired={onExpired} />}
       </li>)}</ol>)}
+    {preference && <Preference csrf={csrf} onExpired={onExpired} />}
   </section>;
 }

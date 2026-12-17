@@ -1,5 +1,9 @@
 # Development log
 
+## Check response style in the dashboard
+
+The configured [Memory Assistant](docs/demo.md#check-response-style) now shows the current response style on request. The [host](tests/demo.test.mjs) advertises the control only for configured sessions. [Dashboard checks](tests/integration/dashboard-save.test.mjs) cover literal text, missing and retired preferences, failed reads, session changes and clearing after a save. The control cannot approve or apply changes.
+
 ## Session-scoped preference review
 
 The [demo host](demo/server/README.md#read-the-current-preference) can now resolve a pinned response-style key for the active user and read a matching live revision through a separate reader. [Demo tests](tests/demo.test.mjs) cover absent and retired keys, stale records, credential separation and session loss during either read. The generic dashboard proxy rejects direct assistant resolution and apply requests. Confirmation and dispatch remain disabled.

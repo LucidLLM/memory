@@ -1651,7 +1651,10 @@ const preferenceRoute = "/api/demo/assistant/preference";
 
 async function openPreferenceSession(request, alias = "Mira") {
   const first = await request(sessionUrl, { method: "POST", from: origin, body: { alias } });
-  return { method: "POST", token: first.cookie.split(";")[0], from: origin, csrf: first.data.session.csrf, body: {} };
+  const token = first.cookie.split(";")[0];
+  assert.equal(first.data.session.preference, true);
+  assert.deepEqual((await request(sessionUrl, { token })).data.session, first.data.session);
+  return { method: "POST", token, from: origin, csrf: first.data.session.csrf, body: {} };
 }
 
 test("preference review requires a protected empty request and a matching current revision", async t => {
@@ -1660,6 +1663,10 @@ test("preference review requires a protected empty request and a matching curren
   for (const options of [{}, { assistant }, { assistant, assistantReader }]) {
     const disabled = await serveDemo(t, options, "private");
     assert.equal((await disabled(preferenceRoute, { method: "POST" })).status, 404);
+    const login = await disabled(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+    const token = login.cookie.split(";")[0];
+    assert.equal(Object.hasOwn(login.data.session, "preference"), false);
+    assert.deepEqual((await disabled(sessionUrl, { token })).data.session, login.data.session);
   }
   const revision = crypto.randomUUID();
   const target = { state: "live", id, revision };
