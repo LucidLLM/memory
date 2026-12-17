@@ -2185,7 +2185,7 @@ test("dashboard rejects unsafe review replies, handles cancellation uncertainty 
   const errors = [
     [400, "Check the proposed text and shorten it if needed."],
     [413, "Check the proposed text and shorten it if needed."],
-    [409, "Change identical text or review supporting evidence in the ordinary editor."],
+    [409, "Review unavailable. Check the response style and try again."],
     [404, "The response style changed or this service does not support it. Check again."],
   ];
   for (const patch of [{ handle: id.toUpperCase() }, { expires_at: time }, { expires_at: "bad" },
@@ -2233,6 +2233,53 @@ const reconcileStyle = "Reconcile response style";
 const createdStyle = { outcome: "created", id, revision: id, sequence: "1" };
 const correctedStyle = { outcome: "corrected", id, revision: contextRecords[0].revision, sequence: "2" };
 const styleError = (status, code) => Response.json({ error: { code, message: "Private", request_id: requestId } }, { status });
+
+test("dashboard explains pending confirmation without recovering it from a new page", async t => {
+  const ui = await mountDashboard(t, [], confirmSession);
+  await ui.set("proposed-style", proposal, "assistant");
+  const fallback = "Review unavailable. Check the response style and try again.";
+  const pending = styleError(409, "preference_pending");
+  const conflicts = [
+    [pending, "An earlier confirmation is pending. Wait for it to finish. If needed, reconcile on the original page. If that page was closed or reloaded, consult the operator."],
+    [styleError(409, "unchanged"), "This response style is already saved. Edit the proposal."],
+    [styleError(409, "source_review_required"), "Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator."],
+    [styleError(409, "unknown"), fallback],
+    [Response.json({ error: { code: "preference_pending" }, handle: id }, { status: 409 }), fallback],
+    [new Response(await pending.clone().text(), { status: 409 }), fallback],
+    [new Response(null, { status: 409 }), fallback],
+    [new Response("invalid", { status: 409, headers: { "Content-Type": "application/json" } }), fallback],
+  ];
+  for (const [response, message] of conflicts) {
+    const finish = ui.stage();
+    await ui.press(prepareReview);
+    await finish(response);
+    assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children, message);
+    assert.equal(ui.field("proposed-style", "assistant").props.value, proposal);
+    assert.equal(ui.button(confirmStyle), undefined);
+    assert.equal(ui.button(reconcileStyle), undefined);
+    assert.equal(ui.button(cancelReview), undefined);
+  }
+  assert.equal(ui.requests.length, conflicts.length);
+  for (const call of ui.requests) {
+    assert.ok(call.url.endsWith("/preference/prepare"));
+    assert.deepEqual(call.body, { text: proposal });
+  }
+  const read = ui.stage();
+  await ui.press(checkStyle);
+  await read(styleError(409, "preference_pending"));
+  assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children, "Response style unavailable. Try again.");
+
+  const late = ui.stage();
+  await ui.press(prepareReview);
+  const body = Promise.withResolvers();
+  await late({ status: 409, headers: pending.headers, json: () => body.promise });
+  const change = ui.stage();
+  await ui.press("Switch to Riley");
+  await change(Response.json({ session: { alias: "Riley", userId: "demo-riley", csrf, generation: "other", ...confirmSession } }));
+  await act(async () => body.resolve(await styleError(409, "preference_pending").json()));
+  assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
+  assert.equal(ui.field("proposed-style", "assistant").props.value, "");
+});
 
 async function reviewStyle(ui, current = savedStyle) {
   await ui.set("proposed-style", proposal, "assistant");

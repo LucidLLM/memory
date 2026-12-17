@@ -199,7 +199,17 @@ function Preference({ csrf, onExpired, canReview, confirmation }: Session & { ca
         return setStatus("Review cancelled. No changes saved.");
       }
       if (response.status === 404) return setIssue("The response style changed or this service does not support it. Check again.");
-      if (response.status === 409) return setIssue("Change identical text or review supporting evidence in the ordinary editor.");
+      if (response.status === 409 && action === "/prepare") {
+        if (response.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error();
+        const { error } = schemas.Error.parse(await response.json());
+        if (controller.signal.aborted) return;
+        if (error.code === "preference_pending") {
+          return setIssue("An earlier confirmation is pending. Wait for it to finish. If needed, reconcile on the original page. If that page was closed or reloaded, consult the operator.");
+        }
+        if (error.code === "unchanged") return setIssue("This response style is already saved. Edit the proposal.");
+        if (error.code === "source_review_required") return setIssue("Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.");
+        throw new Error();
+      }
       if (response.status === 400 || response.status === 413) return setIssue("Check the proposed text and shorten it if needed.");
       if (response.status !== 200) throw new Error();
       const value = await response.json();
