@@ -1,5 +1,9 @@
 # Development log
 
+## Review sourced preferences before a separate edit
+
+The [service](docs/api.md#review-a-sourced-preference) directs callers to check source and evidence references with separate read access when a reviewed correction returns `409 source_review_required`. [HTTP tests](tests/integration/assistant-apply.mjs) cover scoped inspection and a separately authorized edit that preserves the reviewed evidence IDs.
+
 ## Locate response style sources before editing
 
 The [demo host](demo/server/README.md#prepare-and-cancel-a-response-style-review) now directs callers to **Memory details** for the creation source and **Inspect evidence** for evidence IDs. [Host tests](tests/demo.test.mjs) verify the 409 response and request ID during preparation, confirmation and reconciliation.

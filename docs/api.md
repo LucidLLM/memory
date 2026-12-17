@@ -104,6 +104,12 @@ After a timeout, lost response or 5xx, the outcome is unknown. Retry only the sa
 
 A missing, retired or mismatched target ID returns `404 not_found`, and an outdated revision returns `409 revision_conflict`. See the other [conflict codes](#errors-and-request-correlation). Older services may return 404 for the route itself. Never fall back to ordinary create, PATCH or DELETE. See the [Node](sdk-typescript.md#apply-a-reviewed-preference) and [Python](sdk-python.md#apply-a-reviewed-preference) SDK methods. The dashboard assistant remains read-only.
 
+### Review a sourced preference
+
+A `409 source_review_required` stops the correction. The `assistant_writer` credential cannot read or patch the memory. Use a separately authorized `GET /v1/memories/{id}?user_id=…` in the same workspace and user scope. Check the ID and revision against the reviewed target. If either changed, start a new review. Verify any [source reference](#source-reference) and [evidence IDs](#revision-evidence) with the systems that issued them. If you cannot verify them, stop and consult the operator.
+
+Only a separately approved edit with memory write access may proceed. For a [guarded PATCH](#conditional-edits), set `if_revision` to the revision you inspected. To keep the supporting IDs, include the complete reviewed `evidence_refs` array with the new text. Omitting the array or sending `[]` clears evidence on the new revision. PATCH preserves `source_ref` and rejects it as input. Never send this edit automatically after a failed assistant request.
+
 ## Read one memory at a point in time
 
 On schema 21 or later with [point-in-time reads enabled](operations.md#enable-point-in-time-reads), send `as_of` alongside `user_id` to `GET /v1/memories/{id}`. The instant must use UTC with exactly three fractional digits, for example `2026-01-02T03:04:05.678Z`. The bearer supplies the workspace and requires the existing read permission. The result uses the ordinary Memory shape with the selected revision's text, metadata, source, evidence and update time. Leave out `as_of` for the ordinary live read.
@@ -479,7 +485,7 @@ Return `X-Request-Id` on each response. Use a service-generated value and preser
 | `409` | `revision_conflict` | A scoped live record changed since the supplied edit, indexing or reviewed consolidation revision |
 | `409` | `key_taken` | A reviewed create names an allocated or retired preference key |
 | `409` | `review_expired` | A new preference change falls outside the allowed review window |
-| `409` | `source_review_required` | A correction targets a record with a source or live evidence. Review it in the ordinary editor. |
+| `409` | `source_review_required` | A correction targets a record with a source or live evidence. [Review the scoped record](#review-a-sourced-preference) before editing. |
 | `409` | `unchanged` | The reviewed correction repeats the current text byte for byte |
 | `409` | `history_hold` | An active scoped history hold prevents a new destructive write |
 | `409` | `retention_conflict` | A reviewed live record falls outside the submitted retention selector |

@@ -21,7 +21,7 @@ const messages: Record<ErrorCode, string> = {
   revision_conflict: "This memory changed before the edit could be applied.",
   key_taken: "This preference key has already been allocated.",
   review_expired: "The review is outside its allowed time window.",
-  source_review_required: "Review this memory and its supporting sources in the editor.",
+  source_review_required: "Use a separately authorized read to review source_ref and evidence_refs on this revision before editing.",
   unchanged: "The proposed text matches the current text.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",

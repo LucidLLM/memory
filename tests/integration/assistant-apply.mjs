@@ -8,7 +8,7 @@ import { byId, closeServer, createServiceFixture, error, listen, request, status
 export async function proveAssistantApply(t) {
   const fixture = createServiceFixture();
   t.after(fixture.close);
-  const { database, workspace, cursorSecret, apiKey } = await fixture.initialize();
+  const { database, workspace, cursorSecret, apiKey, workspaceBKey } = await fixture.initialize();
   await migrate(database);
   const { schemas } = JSON.parse(await readFile("tests/fixtures/contracts/assistant.json", "utf8"));
   const input = (name) => schemas.find((vector) => vector.name === name).input;
@@ -85,11 +85,43 @@ export async function proveAssistantApply(t) {
   error(await apply(correction), 404, "not_found");
   registry.replace([entry(writer)]);
 
-  const { revision } = status(await byId(ordinary, apiKey, user_id, id, "PATCH", {
-    if_revision: corrected.revision, evidence_refs: ["synthetic-support"],
+  const inspectConflict = async (revision, proposal) => {
+    const blocked = await apply({ ...proposal, expected: { id, revision } });
+    assert.equal(error(blocked, 409, "source_review_required"),
+      "Use a separately authorized read to review source_ref and evidence_refs on this revision before editing.");
+    const live = status(await byId(ordinary, apiKey, user_id, id), 200, "Memory");
+    assert.equal(live.id, id);
+    assert.equal(live.revision, revision);
+    return live;
+  };
+  const evidence = ["synthetic-support", "synthetic-second"];
+  const attached = status(await byId(ordinary, apiKey, user_id, id, "PATCH", {
+    if_revision: corrected.revision, evidence_refs: evidence,
   }), 200, "Memory");
+  error(await byId(base, writer, user_id, id), 403, "forbidden");
+  error(await byId(ordinary, workspaceBKey, user_id, id), 404, "not_found");
+  error(await byId(ordinary, apiKey, "other", id), 404, "not_found");
+  // Even identical text requires source review before the unchanged check.
+  const inspected = await inspectConflict(attached.revision, correction);
+  assert.deepEqual(inspected, attached);
+  assert.equal(inspected.source_ref, undefined);
+  assert.deepEqual(inspected.evidence_refs, evidence);
+  const edited = status(await byId(ordinary, apiKey, user_id, id, "PATCH", {
+    if_revision: inspected.revision, text: "Synthetic reviewed tables", evidence_refs: inspected.evidence_refs,
+  }), 200, "Memory");
+  assert.notEqual(edited.revision, inspected.revision);
+  assert.deepEqual(edited.evidence_refs, evidence);
+
+  // Model a legacy binding with a source reference alone.
+  await database.query(`
+    UPDATE lucid_memory.memories SET source_ref = 'synthetic-source', evidence_refs = NULL
+    WHERE workspace_id = $1 AND user_id = $2 AND id = $3
+  `, [workspace, user_id, id]);
+  const { revision } = edited;
+  const sourced = await inspectConflict(revision, correct);
+  assert.equal(sourced.source_ref, "synthetic-source");
+  assert.equal(sourced.evidence_refs, undefined);
   const expected = { id, revision };
-  error(await apply({ ...correction, expected }), 409, "source_review_required");
   const hold = async (held) => status(await request(ordinary, "/v1/memories/history/hold", {
     method: "POST", key: apiKey, replay: randomUUID(), body: { user_id, held },
   }), 200, "HistoryHoldReceipt");
@@ -100,7 +132,7 @@ export async function proveAssistantApply(t) {
   const deleteKey = randomUUID();
   const review = { ...deletion, expires_at: await expiry(2) };
   const deleted = receipt(await apply(review, deleteKey));
-  assert.deepEqual(deleted, { outcome: "deleted", id, revision, sequence: "6" });
+  assert.deepEqual(deleted, { outcome: "deleted", id, revision, sequence: "7" });
   assert.deepEqual(await resolve(), { state: "retired" });
   error(await apply(deletion), 404, "not_found");
   registry.replace([entry(replacement)]);
@@ -119,7 +151,8 @@ export async function proveAssistantApply(t) {
     { principal_id: "review-host", operation: "memory.deleted", outcome: "deleted" },
   ]);
   const recorded = JSON.stringify(logs);
-  for (const value of [writer, replacement, create.key, create.actor, create.text, correction.text, createKey, deleteKey]) {
+  for (const value of [writer, replacement, create.key, create.actor, create.text, correction.text, createKey, deleteKey,
+    ...evidence, sourced.source_ref]) {
     assert.ok(!recorded.includes(value), "assistant request logs must omit private fields");
   }
 }
