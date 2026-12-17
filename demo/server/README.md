@@ -23,6 +23,8 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `POST /api/demo/assistant/preference` | When [configured](#read-the-current-preference), accept only `{}` from the protected session. Resolve that user's response style and verify any live revision through the assistant reader. |
 | `POST /api/demo/assistant/preference/prepare` | [Prepare a temporary review](#prepare-and-cancel-a-response-style-review) from the proposed text and a fresh lookup. |
 | `POST /api/demo/assistant/preference/cancel` | Discard the current review by handle in the session that prepared it. |
+| `POST /api/demo/assistant/preference/confirm` | [Confirm one reviewed response style](#confirm-a-reviewed-response-style) by handle when explicitly enabled. |
+| `POST /api/demo/assistant/preference/reconcile` | Recover the outcome of a confirmed review in the original session. |
 | `POST /api/memory/v1/memories` | Resolve scope and call add through the TypeScript client |
 | `GET /api/memory/v1/memories` | Resolve scope and call list through the TypeScript client |
 | `POST /api/memory/v1/memories/search` | Resolve scope and call search through the TypeScript client |
@@ -78,7 +80,7 @@ A missing file, changed digest, wrong scope or unsafe permissions cause verifica
 
 ## Read the current preference
 
-This optional host route reads the current response style. When the assistant, its reader and the preference resolver are configured, session creation and refresh include `preference: true` to show [Check response style](../../docs/demo.md#check-response-style). The flag controls visibility only. The host authorizes each read and offers no confirmation or write action. The generic dashboard proxy excludes both assistant service routes. An authenticated, CSRF-protected POST to either proxy path returns `404` without calling Memory. Leave all preference settings unset to keep the route disabled. Use only a synthetic workspace on the development service with schema 27.
+This optional host route reads the current response style. When the assistant, its reader and the preference resolver are configured, session creation and refresh include `preference: true` to show [Check response style](../../docs/demo.md#check-response-style). The flag controls visibility only. The host authorizes each read. These settings alone grant no confirmation or write action. The generic dashboard proxy excludes both assistant service routes. An authenticated, CSRF-protected POST to either proxy path returns `404` without calling Memory. Leave all preference settings unset to keep the route disabled. Use only a synthetic workspace on the development service with schema 27.
 
 1. [Enable the dashboard assistant](../../docs/demo.md#enable-the-dashboard-assistant) and [provision local preference keys](#provision-local-preference-keys). Verify the workspace and saved pin before starting the host.
 2. In the service [credential file](../../docs/operations.md#rotate-bearers-with-a-credential-file), configure two separate `assistant_writer` credentials for namespace `preferences`, one bound to `demo-mira` and one to `demo-riley`. These credentials also authorize writes at the service. Keep them private to the backend. Confirm that both, the assistant reader and the dashboard writer belong to the **same workspace**. The host trusts this operator mapping and cannot infer workspace from a bearer.
@@ -89,7 +91,7 @@ The host checks the pinned mapping for each lookup. A changed or missing live re
 
 ## Prepare and cancel a response style review
 
-The optional host routes prepare one proposed change for the current synthetic user. When the host also has both principal settings, session creation and refresh include `preferenceReview: true` to show [Prepare review](../../docs/demo.md#prepare-a-response-style-review). The flag controls visibility only. There is no confirmation route and the host sends no change to Memory.
+The optional host routes prepare one proposed change for the current synthetic user. When the host also has both principal settings, session creation and refresh include `preferenceReview: true` to show [Prepare review](../../docs/demo.md#prepare-a-response-style-review). The flag controls visibility only. Preparation and cancellation never send a change to Memory. Leave `DEMO_PREFERENCE_CONFIRM` unset for this walkthrough.
 
 1. Configure [preference reads](#read-the-current-preference). In the host environment, also set `DEMO_PREFERENCE_MIRA_PRINCIPAL_ID` and `DEMO_PREFERENCE_RILEY_PRINCIPAL_ID` to the respective `principal_id` values from the two service credential entries. Verify both assignments yourself. The resolver returns no principal or workspace, so the host trusts these settings. Supplying only one ID or an invalid ID stops startup. Leave both unset to keep only the read route.
 2. Restart with `npm run demo:dev:server`. Use the configured origin and an active session as above. Send both requests as JSON with the current session cookie and `X-Memory-CSRF` and no query parameters.
@@ -99,6 +101,19 @@ The optional host routes prepare one proposed change for the current synthetic u
 One review can exist per session. A valid new preparation supersedes the previous one even if the new lookup fails. The host discards the review on cancellation, sign-out, identity change, restart or expiry after five minutes or at session end, whichever comes first. Restart the host when changing the credential mapping. For synthetic loopback checks, run `npm run test:demo` after building. Stop the host with Ctrl+C and unset both principal settings to disable preparation.
 
 An invalid request returns 400. The full [reviewed payload](../../docs/decisions/0003-reviewed-assistant-writes.md#http-v1-resolution-and-apply) must also fit the service body limit or preparation returns 413. A retired key, stale target, superseded request or unavailable handle returns 404. Check the preference again. For a 409, use the ordinary editor to review attached evidence or change an identical proposal. A failed mapping or service read cannot establish absence. Resolve any 503 as for preference reads before preparing again.
+
+## Confirm a reviewed response style
+
+This optional host API can **save or correct the synthetic user's response style** on the development service. It has no dashboard button. The graph and MCP reader cannot call it. The demo trusts local users to select an alias, so use a private loopback environment and disposable data. Never enable this as production authentication.
+
+1. Configure [review preparation](#prepare-and-cancel-a-response-style-review), verify the credential assignments and set `DEMO_PREFERENCE_CONFIRM=true` before starting the host. Any other supplied value or missing review configuration stops startup. Leave the setting unset to disable both routes.
+2. In the active session, prepare a proposal as above. Check the user, exact proposed text, current text and revision or verified absence, and deadline. If anything differs, cancel. For explicit approval, send `POST /api/demo/assistant/preference/confirm` with only `{"handle":"<returned UUID>"}`. Use the configured origin, session cookie, current `X-Memory-CSRF` and JSON without query parameters for both routes.
+3. Expect HTTP 200 with the [receipt](../../docs/api.md#apply-a-reviewed-preference) containing `outcome` (`created` or `corrected`), `id`, `revision` and `sequence`. Check the current preference separately. A receipt describes the committed change even if someone edited it later. The host consumes confirmation once. A second confirmation, expired review, cancelled handle or another session's handle returns 404. A stale revision or competing creation returns 409. Read again before preparing a new change.
+4. If the reply is lost or the host returns 503 `outcome_unknown`, keep the handle and use **only** `POST /api/demo/assistant/preference/reconcile` with the same JSON and session. The host returns a cached successful receipt or retries the exact saved request and request key after checking the pinned scope. A retry can still **apply** an uncommitted change before the deadline. After expiry the service can recover a prior receipt but cannot newly apply the review. There is no automatic retry.
+
+While sending or unresolved, the host blocks new preparation with 409 `preference_pending`. Wait for an in-flight request before reconciling. A denied retry or malformed reply leaves the outcome uncertain. Restore access and reconcile in the same session. An authorized `review_expired` conflict ends recovery. The host keeps only the latest dispatch per session. Success drops the submitted text and request key. A later dispatch replaces the cached receipt. A 404 on reconciliation means the result is unavailable and cannot establish whether the change committed.
+
+Signing out, switching users, session expiry or host restart ends recovery. It cannot recall an already dispatched write. If the session or handle is gone, check the current preference and reconcile with the operator before any new approval. Never create a new request to retry an uncertain write. Stop with Ctrl+C and unset `DEMO_PREFERENCE_CONFIRM` to disable dispatch. Run `npm run test:demo` after building to exercise both users and the recovery paths.
 
 ## Acceptance
 

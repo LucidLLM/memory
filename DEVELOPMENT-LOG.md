@@ -1,5 +1,9 @@
 # Development log
 
+## Confirm a reviewed response style through the demo host
+
+The [optional host API](demo/server/README.md#confirm-a-reviewed-response-style) can apply one approved response style and reconcile an uncertain outcome within the same session. [Host tests](tests/demo.test.mjs) cover both subject writers, duplicate confirmation, scope drift, stale revisions, session loss and exact retries after expiry. Dashboard controls still stop at review and cancellation.
+
 ## Review a proposed response style in the dashboard
 
 The [dashboard](docs/demo.md#prepare-a-response-style-review) now lets configured sessions compare a proposed response style with a fresh lookup and cancel the temporary review. [Host checks](tests/demo.test.mjs) verify the additional session flag. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover malformed replies, expiry, edits, cancellation, saves and session switches. Confirmation and dispatch remain disabled.

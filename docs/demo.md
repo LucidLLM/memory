@@ -110,11 +110,11 @@ Switch to **Riley** and check again to read a separate preference. Each check cl
 To try a proposal without saving it, [enable preparation on the host](../demo/server/README.md#prepare-and-cancel-a-response-style-review) and sign in as **Mira**. Read-only sessions omit the proposal controls.
 
 1. Under **Memory Assistant**, enter “Use short paragraphs.” in **Proposed response style** and choose **Prepare review**. The host checks the current preference again. Compare the exact proposal with the saved text, ID and revision, or look for **No response style saved.** on a fresh key.
-2. Check the UTC deadline. Reviews last up to five minutes and end with the session. Choose **Cancel review** and expect **Review cancelled. No changes saved.** Use **Check response style** to verify the original state. There is no approval or apply button.
+2. Check the UTC deadline. Reviews last up to five minutes and end with the session. Choose **Cancel review** and expect **Review cancelled. No changes saved.** Use **Check response style** to verify the original state. There is no approval or apply button. The separate [host confirmation API](../demo/server/README.md#confirm-a-reviewed-response-style) requires explicit configuration. Leave `DEMO_PREFERENCE_CONFIRM` unset for this walkthrough.
 
 Editing the draft, saving another dashboard change or reloading clears the displayed review and drops its handle. Only **Cancel review** explicitly cancels it on the host. If cancellation is unconfirmed or the page closes, the host may retain the review until another valid proposal replaces it, the session ends or the deadline passes. Expiry clears the displayed comparison. Prepare a new review to check the latest revision.
 
-For an unchanged proposal, edit the draft. For a preference with sources, review the evidence in the ordinary editor. If preparation fails, check the current preference and the host configuration before retrying. A failed lookup never establishes absence. To return to read-only access, stop the host with Ctrl+C, unset both principal settings and restart.
+For an unchanged proposal, edit the draft. For a preference with sources, review the evidence in the ordinary editor. If preparation fails, check the current preference and the host configuration before retrying. A failed lookup never establishes absence. To return to read-only access, stop the host with Ctrl+C, unset both principal settings and any confirmation setting, then restart.
 
 ### Inspect a match
 

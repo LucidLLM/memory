@@ -1,7 +1,7 @@
 import { schemas } from "@lucidllm/memory-contracts";
 import { preferenceKey } from "./preference-keys.js";
 import { assistantConfig } from "./assistant.js";
-import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
+import { createMemoryClient, MemoryApiError, type AssistantApplyInput } from "@lucidllm/memory";
 
 function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
   const directory = env.DEMO_PREFERENCE_DIRECTORY;
@@ -11,7 +11,8 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
   const riley = env.DEMO_PREFERENCE_RILEY_API_KEY;
   const miraId = env.DEMO_PREFERENCE_MIRA_PRINCIPAL_ID;
   const rileyId = env.DEMO_PREFERENCE_RILEY_PRINCIPAL_ID;
-  if ([directory, workspace, pin, mira, riley, miraId, rileyId].every((value) => value === undefined)) return {};
+  const confirm = env.DEMO_PREFERENCE_CONFIRM;
+  if ([directory, workspace, pin, mira, riley, miraId, rileyId, confirm].every((value) => value === undefined)) return {};
 
   const invalid = new Error("Check the demo preference mapping, assistant settings and separate credentials.");
   if (!directory || !workspace || !pin || !mira || !riley || !env.DEMO_ASSISTANT_API_KEY ||
@@ -19,9 +20,11 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
   try {
     // Reading either key checks both entries and the independently configured digest.
     preferenceKey(directory, workspace, pin, "demo-mira");
-    const resolveMira = createMemoryClient({ baseUrl, apiKey: mira, timeoutMs: 3_000 }).resolveAssistantKey;
-    const resolveRiley = createMemoryClient({ baseUrl, apiKey: riley, timeoutMs: 3_000 }).resolveAssistantKey;
+    const miraClient = createMemoryClient({ baseUrl, apiKey: mira, timeoutMs: 3_000 });
+    const rileyClient = createMemoryClient({ baseUrl, apiKey: riley, timeoutMs: 3_000 });
+    const writer = (userId: string) => userId === "demo-mira" ? miraClient : rileyClient;
     const review = miraId !== undefined || rileyId !== undefined;
+    if (confirm !== undefined && (confirm !== "true" || !review)) throw invalid;
     if (review) {
       schemas.AuditEventHeader.shape.principal_id.parse(miraId);
       schemas.AuditEventHeader.shape.principal_id.parse(rileyId);
@@ -34,10 +37,14 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
           return { workspace, principal, key };
         },
       } : {}),
+      ...(confirm ? {
+        applyPreference(input: AssistantApplyInput) {
+          return writer(input.userId).applyAssistantWrite(input);
+        },
+      } : {}),
       resolvePreference(userId: string) {
         const key = preferenceKey(directory, workspace, pin, userId);
-        const resolve = userId === "demo-mira" ? resolveMira : resolveRiley;
-        return resolve({ userId, namespace: "preferences", key });
+        return writer(userId).resolveAssistantKey({ userId, namespace: "preferences", key });
       },
     };
   } catch {
