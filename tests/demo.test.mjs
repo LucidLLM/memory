@@ -1940,6 +1940,16 @@ test("preparing and cancelling one response style is private, session-bound and 
   for (const marker of ["private", handle, replacement.handle, id, "Synthetic", actor, a.csrf]) assert.ok(!log.includes(marker));
 });
 
+function assertSourceReviewRequired(response) {
+  assert.equal(response.status, 409);
+  assert.ok(schemas.RequestId.safeParse(response.requestId).success);
+  assert.ok(isDeepStrictEqual(response.data, { error: {
+    code: "source_review_required",
+    message: "Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.",
+    request_id: response.requestId,
+  } }), "The host returns only source review guidance and correlation details");
+}
+
 test("preference preparation stops on stale, retired, unchanged, sourced or unsafe targets", async t => {
   const revision = crypto.randomUUID();
   const target = { state: "live", id, revision };
@@ -1959,9 +1969,7 @@ test("preference preparation stops on stale, retired, unchanged, sourced or unsa
   assert.equal((await request(cancelPreference, { ...auth, body: { handle: saved.data.handle } })).status, 404);
   for (const evidence of [{ sourceRef: "private" }, { evidenceRefs: ["private"] }]) {
     record = { ...current, ...evidence };
-    const response = await prepare();
-    assert.equal(response.status, 409);
-    assert.equal(response.data.error.code, "source_review_required");
+    assertSourceReviewRequired(await prepare());
   }
   record = { ...current, revision: id };
   assert.equal((await prepare()).status, 404);
@@ -2125,6 +2133,30 @@ test("confirmation rechecks expiry and scope and consumes a refused review", asy
   assert.equal((await send(reconcilePreference, handle)).status, 404);
   assert.equal((await send(confirmPreference, handle)).status, 404);
   assert.equal(calls, 1);
+});
+
+test("a service source conflict gives the same guidance on confirmation and reconciliation", async t => {
+  const revision = crypto.randomUUID();
+  for (const retry of [false, true]) {
+    const requestId = crypto.randomUUID();
+    let timeout = retry;
+    const { prepare, send } = await confirmationFixture(t, async () => {
+      if (timeout) {
+        timeout = false;
+        throw new MemoryApiError("timeout");
+      }
+      throw new MemoryApiError("http", { status: 409, code: "source_review_required", requestId });
+    }, {
+      resolvePreference: async () => ({ state: "live", id, revision }),
+      assistantReader: { get: async () => ({ id, revision, userId: actor, text: "Earlier" }) },
+    });
+    const { handle } = (await prepare()).data;
+    if (retry) assert.equal((await send(confirmPreference, handle)).status, 503);
+    const conflict = await send(retry ? reconcilePreference : confirmPreference, handle);
+    assertSourceReviewRequired(conflict);
+    assert.equal(conflict.requestId, requestId);
+    assert.equal((await send(reconcilePreference, handle)).status, 404);
+  }
 });
 
 test("reconciliation preserves one guarded correction through uncertainty, denial and expiry", async t => {

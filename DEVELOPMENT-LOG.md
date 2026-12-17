@@ -1,5 +1,9 @@
 # Development log
 
+## Locate response style sources before editing
+
+The [demo host](demo/server/README.md#prepare-and-cancel-a-response-style-review) now directs callers to **Memory details** for the creation source and **Inspect evidence** for evidence IDs. [Host tests](tests/demo.test.mjs) verify the 409 response and request ID during preparation, confirmation and reconciliation.
+
 ## Explain blocked response style reviews
 
 The [dashboard](docs/demo.md#confirm-and-recover-a-response-style) distinguishes an earlier pending confirmation from an unchanged proposal or a preference with evidence. [Dashboard tests](tests/integration/dashboard-save.test.mjs) check that a blocked page sends no retry, offers no recovery handle and ignores late replies after a session switch.

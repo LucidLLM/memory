@@ -64,7 +64,7 @@ const messages: Record<string, string> = {
   revision_conflict: "This memory changed before the edit could be applied.",
   invalid_cursor: "The page cursor is no longer valid.",
   unavailable: "The Memory service is unavailable.",
-  source_review_required: "Review the supporting evidence in the ordinary editor.",
+  source_review_required: "Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.",
   unchanged: "The proposed text already matches the saved preference.",
   preference_pending: "Wait for the previous confirmation or reconcile its outcome.",
   outcome_unknown: "The change may have been saved. Reconcile the same review in this session.",
