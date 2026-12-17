@@ -21,7 +21,7 @@ const unavailable = () => Response.json({
 }, { status: 503, headers });
 const record = () => Response.json({ ...draft, id, user_id: scope, created_at: time, updated_at: time }, { headers });
 
-async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference, preferenceReview, preferenceConfirm } = {}) {
+async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference, preferenceReview, preferenceDeletePreview, preferenceConfirm } = {}) {
   let renderer;
   const requests = [];
   const dispatches = [];
@@ -32,7 +32,7 @@ async function mountDashboard(t, initialRecords = [], { holdInitialSession = fal
     dispatches.push({ ...options, url: url.href });
     const addressedReply = addressed.get(url.href);
     if (!addressedReply && options.method === "GET" && url.pathname === sessionPath) {
-      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference, preferenceReview, preferenceConfirm } });
+      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference, preferenceReview, preferenceDeletePreview, preferenceConfirm } });
     }
     if (!addressedReply && options.method === "GET" && url.pathname === memoryPath) {
       return Response.json({ items: initialRecords, next_cursor: null }, { headers });
@@ -2112,6 +2112,142 @@ const styleReview = () => ({
   expires_at: new Date(Date.now() + 60_000).toISOString(),
 });
 
+const previewSession = { ...reviewSession, preferenceDeletePreview: true };
+const previewStyle = "Preview response style deletion";
+const stylePreview = {
+  id, revision: requestId, text: savedStyle.text,
+  warning: "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This preview does not check holds, reserve the revision or authorize deletion.",
+};
+
+async function checkSavedStyle(ui, value = savedStyle) {
+  const done = ui.stage();
+  await ui.press(checkStyle);
+  await done(Response.json(value));
+}
+
+test("deletion preview requires an explicit capability and a checked live response style", async t => {
+  const ui = await mountDashboard(t, [], reviewSession);
+  await checkSavedStyle(ui);
+  assert.equal(ui.button(previewStyle), undefined);
+  for (const [alias, flags] of [["Riley", { preferenceDeletePreview: "true" }], ["Mira", { preferenceReview: false }], ["Riley", {}]]) {
+    const change = ui.stage();
+    await ui.press("Switch to " + alias);
+    await change(Response.json({ session: {
+      alias, userId: "demo-" + alias.toLowerCase(), csrf, generation: alias, ...previewSession, ...flags,
+    } }));
+    assert.equal(ui.button(previewStyle), undefined);
+    for (const state of ["absent", "retired"]) {
+      await checkSavedStyle(ui, { state });
+      assert.equal(ui.button(previewStyle), undefined);
+    }
+    await checkSavedStyle(ui);
+    if (Object.keys(flags).length) assert.equal(ui.button(previewStyle), undefined);
+    else assert.ok(ui.button(previewStyle));
+  }
+  await reviewStyle(ui);
+  assert.ok(ui.button(cancelReview));
+  assert.equal(ui.button(previewStyle), undefined);
+});
+
+test("deletion preview sends one protected read, never a review handle or a change", async t => {
+  const ui = await mountDashboard(t, [], previewSession);
+  await checkSavedStyle(ui);
+  const finish = ui.stage();
+  const preview = ui.button(previewStyle);
+  const click = preview.props.onClick;
+  await act(async () => { click(); click(); });
+  assert.ok(ui.feedback("Loading deletion preview…"));
+  assert.equal(preview.props["aria-disabled"], true);
+  assert.equal(ui.button(checkStyle).props.disabled, true);
+  await ui.press(prepareReview);
+  await ui.press(checkStyle);
+  assert.deepEqual(ui.requests.slice(1), [{
+    url: "https://fixture.invalid/api/demo/assistant/preference/preview-delete",
+    method: "POST", mode: "same-origin", credentials: "same-origin", key: null, csrf, body: { id, revision: requestId },
+  }]);
+  const options = ui.dispatches.at(-1);
+  assert.equal(options.cache, "no-store");
+  assert.equal(options.redirect, "error");
+  assert.equal(new Headers(options.headers).get("Content-Type"), "application/json");
+  await finish(Response.json(stylePreview));
+  assert.ok(ui.feedback(stylePreview.warning));
+  assert.equal(preview.props["aria-disabled"], false);
+  assert.equal(ui.assistant().findByProps({ className: "record-text" }).props.children, savedStyle.text);
+  assert.deepEqual(ui.assistant().findAllByType("code").map(el => el.props.children), [id, requestId]);
+  for (const label of [cancelReview, confirmStyle, reconcileStyle]) assert.equal(ui.button(label), undefined);
+  assert.equal(ui.requests.length, 2);
+  await ui.set("proposed-style", proposal, "assistant");
+  assert.equal(ui.feedback(stylePreview.warning), false);
+  const repeat = ui.stage();
+  await ui.press(previewStyle);
+  await repeat(Response.json(stylePreview));
+  assert.ok(ui.feedback(stylePreview.warning));
+  const read = ui.stage();
+  await ui.press(checkStyle);
+  assert.equal(ui.feedback(stylePreview.warning), false);
+  await read(Response.json(savedStyle));
+  const saved = ui.stage();
+  const confirmed = ui.stage();
+  await ui.set("memory-text", draft.text);
+  await ui.submit();
+  await saved(receipt());
+  await confirmed(record());
+  assert.equal(ui.button(previewStyle), undefined);
+});
+
+test("deletion preview rejects stale or malformed replies and requires a fresh check", async t => {
+  const ui = await mountDashboard(t, [], { ...previewSession, preferenceConfirm: true });
+  for (const response of [unavailable(), new Response(null, { status: 404 }), new Response(JSON.stringify(stylePreview)),
+    new Response("invalid", { headers: { "Content-Type": "application/json" } }),
+    ...[{ id: requestId }, { revision: id }, { text: "Other" }, { warning: "Other" }, { handle: id }]
+      .map(patch => Response.json({ ...stylePreview, ...patch }))]) {
+    await checkSavedStyle(ui);
+    const finish = ui.stage();
+    await ui.press(previewStyle);
+    await finish(response);
+    assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children, response.status === 404
+      ? "The response style changed or this service does not support it. Check again."
+      : "Deletion preview unavailable. Check the response style and try again.");
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+    assert.equal(ui.button(previewStyle), undefined);
+    assert.equal(ui.button(confirmStyle), undefined);
+  }
+  await checkSavedStyle(ui);
+  const finish = ui.stage();
+  await ui.press(previewStyle);
+  await finish(Response.json(stylePreview));
+  assert.ok(ui.feedback(stylePreview.warning));
+  assert.equal(ui.button(confirmStyle), undefined);
+  const expired = ui.stage();
+  await ui.press(previewStyle);
+  await expired(new Response(null, { status: 403 }));
+  assert.ok(ui.button("Sign in as Mira"));
+  assert.equal(ui.feedback(stylePreview.warning), false);
+});
+
+test("switching sessions drops a deletion preview during fetch or response decoding", async t => {
+  const ui = await mountDashboard(t, [], previewSession);
+  for (const alias of ["Riley", "Mira"]) {
+    await checkSavedStyle(ui);
+    const finish = ui.stage();
+    await ui.press(previewStyle);
+    const signal = ui.dispatches.at(-1).signal;
+    const body = Promise.withResolvers();
+    if (alias === "Mira") await finish({ status: 200, headers: new Headers({ "Content-Type": "application/json" }), json: () => body.promise });
+    const change = ui.stage();
+    await ui.press("Switch to " + alias);
+    assert.equal(signal.aborted, true);
+    await change(Response.json({ session: {
+      alias, userId: "demo-" + alias.toLowerCase(), csrf, generation: alias, ...previewSession,
+    } }));
+    if (alias === "Mira") await act(async () => body.resolve(stylePreview));
+    else await finish(new Response(null, { status: 401 }));
+    assert.equal(ui.feedback(stylePreview.warning), false);
+    assert.equal(ui.button(previewStyle), undefined);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+  }
+});
+
 test("dashboard prepares an exact response style and cancels only by session handle", async t => {
   const ui = await mountDashboard(t, [], reviewSession);
   const group = () => ui.assistant().findByProps({ "aria-label": "Response style" });
@@ -2325,7 +2461,7 @@ test("dashboard confirms one response style by handle and locks competing writes
 });
 
 test("dashboard reconciles a lost response style after expiry and refresh without repeating confirmation", async t => {
-  const ui = await mountDashboard(t, contextRecords, confirmSession);
+  const ui = await mountDashboard(t, contextRecords, { ...confirmSession, preferenceDeletePreview: true });
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const open = ui.stage();
   await ui.press(contextRecords[0].text);
@@ -2347,6 +2483,7 @@ test("dashboard reconciles a lost response style after expiry and refresh withou
   await ui.press(checkStyle);
   assert.equal(ui.button(reconcileStyle).props.disabled, true);
   await read(Response.json(savedStyle));
+  assert.equal(ui.button(previewStyle), undefined);
   for (const response of [
     styleError(409, "preference_pending"), styleError(403, "forbidden"), styleError(404, "other"),
     new Response(JSON.stringify(correctedStyle)), new Response(null), new Response("invalid", { headers: { "Content-Type": "application/json" } }),

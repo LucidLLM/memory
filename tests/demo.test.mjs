@@ -1956,8 +1956,10 @@ test("review controls require every host dependency at sign-in and refresh", asy
     const login = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Riley" } });
     if (missing) assert.equal(Object.hasOwn(login.data.session, "preferenceConfirm"), false);
     else assert.equal(login.data.session.preferenceConfirm, true);
-    if (missing && missing !== "applyPreference") assert.equal(Object.hasOwn(login.data.session, "preferenceReview"), false);
-    else assert.equal(login.data.session.preferenceReview, true);
+    for (const feature of ["preferenceReview", "preferenceDeletePreview"]) {
+      if (missing && missing !== "applyPreference") assert.equal(Object.hasOwn(login.data.session, feature), false);
+      else assert.equal(login.data.session[feature], true);
+    }
     const token = login.cookie.split(";")[0];
     assert.deepEqual((await request(sessionUrl, { token })).data.session, login.data.session);
   }

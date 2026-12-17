@@ -128,6 +128,14 @@ If **Prepare review** reports a pending confirmation in another tab or after a r
 
 **Refresh memories** and ordinary dashboard saves preserve pending recovery. Reloading the page, switching identity, signing out, session expiry or restarting the host loses access to recovery without cancelling a dispatched write. If the review is unavailable, check the current value and consult the operator before another approval. Never use a new review to retry an uncertain save. Stop the host with Ctrl+C and unset `DEMO_PREFERENCE_CONFIRM` to disable confirmation.
 
+### Preview response style deletion
+
+Use a synthetic user with a saved response style. For a fresh key, first [save a response style](#confirm-and-recover-a-response-style). The preview needs only [review preparation](../demo/server/README.md#prepare-and-cancel-a-response-style-review). You can stop the host with Ctrl+C, unset `DEMO_PREFERENCE_CONFIRM`, restart and sign in again.
+
+1. Under **Memory Assistant**, choose **Check response style**. Verify the signed-in alias, saved text, ID and revision. Older hosts, missing or retired preferences and pending save recovery omit the preview button.
+2. Choose **Preview response style deletion**. The [host](../demo/server/README.md#preview-response-style-deletion) checks the same revision again. The warning explains that deleting it would remove its text, evidence and retained history and permanently retire its key. The preview cannot authorize deletion, reserve a revision or check history holds.
+3. Choose **Check response style** again. The warning clears and the saved style should still be present. If a preview fails or the record changes, check the latest style before trying again. Editing the proposal, saving a dashboard change or switching users also clears the warning.
+
 ### Inspect a match
 
 Choose **Inspect evidence** beside Mira’s deployment decision. The host uses the assistant reader and the TypeScript SDK to check the live revision and fetch its [bounded history](api.md#bounded-revision-history). A result without a revision has no inspection button. Expect **No evidence IDs.** for the decision above. The source reference `Project.1` is separate from the [evidence IDs](api.md#revision-evidence) attached to each revision.

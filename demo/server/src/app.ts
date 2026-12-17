@@ -173,7 +173,7 @@ function actor(state: Session, { assistant, assistantReader, resolvePreference, 
   return { alias: state.alias, userId: state.userId, csrf: state.csrf, generation: state.generation,
     ...(assistant ? { assistant: true } : {}),
     ...(preference ? { preference: true } : {}),
-    ...(preference && preferenceScope ? { preferenceReview: true } : {}),
+    ...(preference && preferenceScope ? { preferenceReview: true, preferenceDeletePreview: true } : {}),
     ...(preference && preferenceScope && applyPreference ? { preferenceConfirm: true } : {}) };
 }
 

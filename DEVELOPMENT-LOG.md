@@ -1,5 +1,9 @@
 # Development log
 
+## Preview deletion from a checked response style
+
+The [dashboard](docs/demo.md#preview-response-style-deletion) shows the consequences of deletion after the host rechecks the live revision. The preview works with confirmation disabled and offers no delete action. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover older hosts, repeat clicks, invalid replies, pending recovery and session changes.
+
 ## Preview response style deletion
 
 The [demo host](demo/server/README.md#preview-response-style-deletion) checks the current user’s saved response style and explains what deletion would remove. [Host tests](tests/demo.test.mjs) cover stale revisions, changed sessions and scope, denied reads and preservation of an existing review. A preview grants no approval and sends no write.

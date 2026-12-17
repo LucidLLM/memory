@@ -105,7 +105,7 @@ An invalid request returns 400. The full [reviewed payload](../../docs/decisions
 
 ## Preview response style deletion
 
-Configure [review preparation](#prepare-and-cancel-a-response-style-review). Confirmation can stay disabled. Use **Check response style** to obtain a live ID and revision. From the configured origin, send `POST /api/demo/assistant/preference/preview-delete` with the same session cookie, current `X-Memory-CSRF` token, no query parameters and only `{"id":"<record UUID>","revision":"<revision UUID>"}` as JSON.
+Configure [review preparation](#prepare-and-cancel-a-response-style-review). Session creation and refresh then include `preferenceDeletePreview: true` to show the [dashboard preview](../../docs/demo.md#preview-response-style-deletion). Confirmation can stay disabled. The host checks every request independently of this flag. Use **Check response style** to obtain a live ID and revision. From the configured origin, send `POST /api/demo/assistant/preference/preview-delete` with the same session cookie, current `X-Memory-CSRF` token, no query parameters and only `{"id":"<record UUID>","revision":"<revision UUID>"}` as JSON.
 
 The host resolves the session's key again and verifies the record with the separate reader. Expect 200 with only `id`, `revision`, `text` and `warning`. Deleting the response style would remove the live text, evidence and retained history and permanently retire the key. A preview leaves existing reviews intact, issues no handle and cannot authorize a deletion. It does not reserve the revision or check history holds. The [service](../../docs/api.md#apply-a-reviewed-preference) enforces those guards at write time.
 
