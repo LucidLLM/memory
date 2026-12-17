@@ -5,7 +5,7 @@ import { Assistant } from "./assistant.js";
 import { focusControl } from "./focus.js";
 
 type Alias = "Mira" | "Riley";
-type Session = { alias: Alias; userId: string; csrf: string; generation: string; assistant?: boolean; preference?: boolean };
+type Session = { alias: Alias; userId: string; csrf: string; generation: string; assistant?: boolean; preference?: boolean; preferenceReview?: boolean };
 type Notice = { message: string; requestId?: string };
 type Intent = { text: string; metadata: string; sourceRef: string; key: string };
 type ApprovedMemory = { id: string; revision: string };
@@ -142,7 +142,8 @@ export function App() {
       {writePending && <p role="status">Waiting for the write to finish…</p>}
       {session && !pending && <MemoryProvider client={client} sessionKey={session.generation}>
         <Workspace key={session.generation} userId={session.userId} onExpired={expire} onWritePending={setWritePending}
-          assistantCsrf={session.assistant === true ? session.csrf : undefined} preference={session.preference === true} />
+          assistantCsrf={session.assistant === true ? session.csrf : undefined}
+          preference={session.preference === true} preferenceReview={session.preferenceReview === true} />
       </MemoryProvider>}
     </main>
   </>;
@@ -171,8 +172,8 @@ function SearchResults({ userId, term, sourceRef, createdFrom, metadataEquals, e
   return null;
 }
 
-function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preference }: {
-  assistantCsrf: string | undefined; preference: boolean;
+function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preference, preferenceReview }: {
+  assistantCsrf: string | undefined; preference: boolean; preferenceReview: boolean;
   userId: string; onExpired: () => void; onWritePending: (pending: boolean) => void;
 }) {
   const client = useMemoryClient();
@@ -514,7 +515,8 @@ function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preferenc
   return <>
     {feedback && <p className="feedback" role="status">{feedback}</p>}
     {notice && <NoticeBox notice={notice} />}
-    {assistantCsrf && <Assistant key={revision} csrf={assistantCsrf} onExpired={onExpired} preference={preference} />}
+    {assistantCsrf && <Assistant key={revision} csrf={assistantCsrf} onExpired={onExpired}
+      preference={preference} preferenceReview={preferenceReview} />}
     <div className="grid">
       <div className="stack">
         <section className="panel" aria-labelledby="recall">

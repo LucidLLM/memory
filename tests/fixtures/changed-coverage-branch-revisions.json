@@ -431,6 +431,132 @@
           ]
         }
       ]
+    },
+    "7ed009f6d330f6805c2167380a879922c4c6e365aeb39b1f9d43da927b1329de": {
+      "reviews": [
+        {
+          "owners": [
+            163,
+            166,
+            167
+          ],
+          "anchors": {
+            "163": 2,
+            "166": 2,
+            "167": 3
+          },
+          "checks": [
+            "BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK",
+            "preference review requires a protected empty request and a matching current revision",
+            "review controls require every host dependency at sign-in and refresh",
+            "preference configuration pins both subjects and keeps resolver credentials separate from reads",
+            "preference review stops on sign-out or expiry during either read",
+            "preparing and cancelling one response style is private, session-bound and temporary",
+            "preference preparation stops on stale, retired, unchanged, sourced or unsafe targets",
+            "preference preparation checks authority at completion and clears abandoned reviews",
+            "a late preference preparation cannot supersede a newer request or a session switch"
+          ]
+        },
+        {
+          "owners": [
+            163,
+            165,
+            166,
+            167,
+            191,
+            205,
+            264,
+            274,
+            275,
+            318,
+            321,
+            323,
+            330,
+            332,
+            335,
+            340,
+            342,
+            345,
+            349,
+            350,
+            352,
+            353,
+            357,
+            361,
+            363,
+            366,
+            370,
+            374,
+            376,
+            380,
+            383,
+            385,
+            387,
+            394,
+            395,
+            396,
+            443,
+            444
+          ],
+          "anchors": {
+            "163": 2,
+            "165": 2,
+            "166": 2,
+            "167": 3,
+            "191": 1,
+            "205": 1,
+            "264": 2,
+            "274": 3,
+            "275": 1,
+            "318": 1,
+            "319": 1,
+            "321": 6,
+            "323": 2,
+            "329": 1,
+            "330": 1,
+            "332": 3,
+            "335": 2,
+            "340": 1,
+            "342": 3,
+            "345": 3,
+            "348": 1,
+            "349": 3,
+            "350": 2,
+            "353": 2,
+            "354": 1,
+            "357": 1,
+            "359": 1,
+            "361": 4,
+            "363": 4,
+            "366": 1,
+            "367": 1,
+            "370": 1,
+            "374": 2,
+            "376": 3,
+            "380": 2,
+            "383": 2,
+            "385": 2,
+            "387": 2,
+            "391": 1,
+            "394": 1,
+            "395": 2,
+            "396": 4,
+            "443": 1,
+            "444": 3
+          },
+          "checks": [
+            "BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK",
+            "preference review requires a protected empty request and a matching current revision",
+            "review controls require every host dependency at sign-in and refresh",
+            "preference configuration pins both subjects and keeps resolver credentials separate from reads",
+            "preference review stops on sign-out or expiry during either read",
+            "preparing and cancelling one response style is private, session-bound and temporary",
+            "preference preparation stops on stale, retired, unchanged, sourced or unsafe targets",
+            "preference preparation checks authority at completion and clears abandoned reviews",
+            "a late preference preparation cannot supersede a newer request or a session switch"
+          ]
+        }
+      ]
     }
   },
   "examples/plain/src/extraction-fixture.ts": {
@@ -8697,6 +8823,30 @@
           ]
         }
       ]
+    },
+    "9e3db5e428a049842212677ad9186f33ca4a77ebcdbecfb638618efada897f84": {
+      "reviews": [
+        {
+          "owners": [
+            143,
+            145,
+            518
+          ],
+          "anchors": {
+            "143": 2,
+            "145": 2,
+            "518": 1
+          },
+          "checks": [
+            "assistant renders ordered results, empty and failure states and ignores stale sessions",
+            "assistant reads a response style on demand and distinguishes absence, retirement and failed reads",
+            "assistant clears response style on save and ignores late reads after switching sessions",
+            "dashboard prepares an exact response style and cancels only by session handle",
+            "dashboard discards reviews on edits, expiry and dashboard saves without applying them",
+            "dashboard rejects unsafe review replies, handles cancellation uncertainty and ignores late responses"
+          ]
+        }
+      ]
     }
   },
   "demo/frontend/src/assistant.tsx": {
@@ -9062,6 +9212,167 @@
             "assistant renders ordered results, empty and failure states and ignores stale sessions",
             "assistant reads a response style on demand and distinguishes absence, retirement and failed reads",
             "assistant clears response style on save and ignores late reads after switching sessions"
+          ]
+        }
+      ]
+    },
+    "8a9b1c50469fe8f6bc9821954d670dee13e9c8a1d30366d2267630a32c9e3407": {
+      "reviews": [
+        {
+          "owners": [
+            97,
+            113,
+            114,
+            115,
+            124,
+            125,
+            130,
+            131,
+            134,
+            135,
+            138,
+            139,
+            142,
+            143,
+            145,
+            146,
+            153,
+            156,
+            157,
+            166,
+            169,
+            171,
+            172,
+            173,
+            174,
+            179,
+            248
+          ],
+          "anchors": {
+            "97": 2,
+            "113": 4,
+            "115": 4,
+            "124": 1,
+            "125": 1,
+            "130": 2,
+            "131": 3,
+            "133": 1,
+            "134": 2,
+            "135": 2,
+            "138": 2,
+            "139": 2,
+            "140": 2,
+            "142": 1,
+            "143": 2,
+            "145": 2,
+            "146": 2,
+            "153": 2,
+            "156": 2,
+            "157": 1,
+            "160": 1,
+            "166": 3,
+            "169": 1,
+            "171": 1,
+            "172": 2,
+            "173": 2,
+            "174": 2,
+            "179": 1,
+            "183": 1,
+            "248": 1
+          },
+          "checks": [
+            "assistant renders ordered results, empty and failure states and ignores stale sessions",
+            "assistant reads a response style on demand and distinguishes absence, retirement and failed reads",
+            "assistant clears response style on save and ignores late reads after switching sessions",
+            "dashboard prepares an exact response style and cancels only by session handle",
+            "dashboard discards reviews on edits, expiry and dashboard saves without applying them",
+            "dashboard rejects unsafe review replies, handles cancellation uncertainty and ignores late responses"
+          ]
+        },
+        {
+          "owners": [
+            95,
+            97,
+            106,
+            113,
+            114,
+            115,
+            121,
+            123,
+            124,
+            125,
+            129,
+            130,
+            131,
+            132,
+            134,
+            135,
+            138,
+            139,
+            142,
+            143,
+            145,
+            146,
+            153,
+            156,
+            157,
+            166,
+            169,
+            170,
+            171,
+            172,
+            173,
+            174,
+            179,
+            248
+          ],
+          "anchors": {
+            "95": 3,
+            "97": 2,
+            "106": 2,
+            "113": 4,
+            "115": 4,
+            "121": 2,
+            "123": 3,
+            "124": 1,
+            "125": 1,
+            "129": 2,
+            "130": 2,
+            "131": 3,
+            "132": 2,
+            "133": 1,
+            "134": 2,
+            "135": 2,
+            "138": 2,
+            "139": 2,
+            "140": 2,
+            "142": 1,
+            "143": 2,
+            "145": 2,
+            "146": 2,
+            "147": 2,
+            "153": 2,
+            "156": 2,
+            "157": 1,
+            "160": 1,
+            "166": 3,
+            "169": 1,
+            "170": 1,
+            "171": 1,
+            "172": 2,
+            "173": 2,
+            "174": 2,
+            "179": 1,
+            "183": 1,
+            "248": 1
+          },
+          "checks": [
+            "assistant renders ordered results, empty and failure states and ignores stale sessions",
+            "assistant reads a response style on demand and distinguishes absence, retirement and failed reads",
+            "assistant clears response style on save and ignores late reads after switching sessions",
+            "dashboard prepares an exact response style and cancels only by session handle",
+            "dashboard discards reviews on edits, expiry and dashboard saves without applying them",
+            "dashboard rejects unsafe review replies, handles cancellation uncertainty and ignores late responses"
           ]
         }
       ]

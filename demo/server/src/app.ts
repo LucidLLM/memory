@@ -159,10 +159,12 @@ function wire(item: Memory, userId: string) {
   };
 }
 
-function actor(state: Session, { assistant, assistantReader, resolvePreference }: DemoOptions) {
+function actor(state: Session, { assistant, assistantReader, resolvePreference, preferenceScope }: DemoOptions) {
+  const preference = assistant && assistantReader && resolvePreference;
   return { alias: state.alias, userId: state.userId, csrf: state.csrf, generation: state.generation,
     ...(assistant ? { assistant: true } : {}),
-    ...(assistant && assistantReader && resolvePreference ? { preference: true } : {}) };
+    ...(preference ? { preference: true } : {}),
+    ...(preference && preferenceScope ? { preferenceReview: true } : {}) };
 }
 
 function sessionToken(request: Request): string | undefined {

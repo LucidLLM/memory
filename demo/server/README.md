@@ -89,7 +89,7 @@ The host checks the pinned mapping for each lookup. A changed or missing live re
 
 ## Prepare and cancel a response style review
 
-The optional host routes prepare one proposed change for the current synthetic user. The dashboard still offers only **Check response style**. There is no confirmation route and the host sends no change to Memory.
+The optional host routes prepare one proposed change for the current synthetic user. When the host also has both principal settings, session creation and refresh include `preferenceReview: true` to show [Prepare review](../../docs/demo.md#prepare-a-response-style-review). The flag controls visibility only. There is no confirmation route and the host sends no change to Memory.
 
 1. Configure [preference reads](#read-the-current-preference). In the host environment, also set `DEMO_PREFERENCE_MIRA_PRINCIPAL_ID` and `DEMO_PREFERENCE_RILEY_PRINCIPAL_ID` to the respective `principal_id` values from the two service credential entries. Verify both assignments yourself. The resolver returns no principal or workspace, so the host trusts these settings. Supplying only one ID or an invalid ID stops startup. Leave both unset to keep only the read route.
 2. Restart with `npm run demo:dev:server`. Use the configured origin and an active session as above. Send both requests as JSON with the current session cookie and `X-Memory-CSRF` and no query parameters.

@@ -1,5 +1,9 @@
 # Development log
 
+## Review a proposed response style in the dashboard
+
+The [dashboard](docs/demo.md#prepare-a-response-style-review) now lets configured sessions compare a proposed response style with a fresh lookup and cancel the temporary review. [Host checks](tests/demo.test.mjs) verify the additional session flag. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover malformed replies, expiry, edits, cancellation, saves and session switches. Confirmation and dispatch remain disabled.
+
 ## Prepare and cancel a temporary response style review
 
 The [demo host](demo/server/README.md#prepare-and-cancel-a-response-style-review) can bind one proposed response style to the active session and a verified absence or live revision. [Demo tests](tests/demo.test.mjs) cover cancellation, expiry, scope changes, out-of-order requests and refusal of unchanged or sourced corrections. The dashboard remains read-only for assistant preferences. Confirmation and dispatch remain disabled.

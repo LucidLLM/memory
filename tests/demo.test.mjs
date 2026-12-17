@@ -1666,6 +1666,7 @@ test("preference review requires a protected empty request and a matching curren
     const login = await disabled(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
     const token = login.cookie.split(";")[0];
     assert.equal(Object.hasOwn(login.data.session, "preference"), false);
+    assert.equal(Object.hasOwn(login.data.session, "preferenceReview"), false);
     assert.deepEqual((await disabled(sessionUrl, { token })).data.session, login.data.session);
   }
   const revision = crypto.randomUUID();
@@ -1838,6 +1839,19 @@ const reviewOptions = {
   resolvePreference: async () => ({ state: "absent" }),
   preferenceScope: () => ({ workspace: "Demo.1", principal: "private-principal", key: id }),
 };
+
+test("review controls require every host dependency at sign-in and refresh", async t => {
+  for (const missing of [undefined, ...Object.keys(reviewOptions)]) {
+    const options = { ...reviewOptions };
+    if (missing) delete options[missing];
+    const request = await serveDemo(t, options, "private");
+    const login = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Riley" } });
+    if (missing) assert.equal(Object.hasOwn(login.data.session, "preferenceReview"), false);
+    else assert.equal(login.data.session.preferenceReview, true);
+    const token = login.cookie.split(";")[0];
+    assert.deepEqual((await request(sessionUrl, { token })).data.session, login.data.session);
+  }
+});
 
 test("preparing and cancelling one response style is private, session-bound and temporary", async t => {
   let now = Date.parse(date);

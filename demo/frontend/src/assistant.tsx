@@ -80,56 +80,112 @@ function Inspect({ id, revision, csrf, onExpired }: Session & { id: string; revi
 const [inactive, live] = schemas.AssistantResolveResult.options;
 const preferenceReply = inactive.or(live.extend({ text: schemas.Memory.shape.text }));
 
-function Preference({ csrf, onExpired }: Session) {
+const reviewReply = schemas.AssistantApplyInput.options[0].pick({ text: true, expires_at: true }).extend({
+  current: preferenceReply, handle: schemas.AssistantResolveInput.shape.key,
+});
+
+function Preference({ csrf, onExpired, canReview }: Session & { canReview: boolean }) {
   const [result, setResult] = useState<ReturnType<typeof preferenceReply.parse>>();
+  const [draft, setDraft] = useState("");
+  const [review, setReview] = useState<ReturnType<typeof reviewReply.parse>>();
+  const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
   const active = useRef<AbortController>();
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    if (!review) return;
+    const timer = setTimeout(() => {
+      setReview(undefined);
+      setStatus("Review expired. Prepare a new review.");
+    }, Date.parse(review.expires_at) - Date.now());
+    return () => clearTimeout(timer);
+  }, [review]);
 
-  async function read() {
+  async function request(action: "" | "/prepare" | "/cancel") {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setPending(true);
     setResult(undefined);
+    setReview(undefined);
     setIssue("");
+    setStatus(action === "/cancel" ? "Cancelling review…" : action === "/prepare" ? "Preparing review…" : "Loading response style…");
     try {
-      const response = await fetch("/api/demo/assistant/preference", {
+      const body = action === "/cancel" ? { handle: review!.handle } : action === "/prepare" ? { text: draft } : {};
+      const response = await fetch("/api/demo/assistant/preference" + action, {
         method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Memory-CSRF": csrf },
-        body: "{}", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        body: JSON.stringify(body), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       });
       if (controller.signal.aborted) return;
+      setStatus("");
       if (response.status === 401 || response.status === 403) return onExpired();
+      if (action === "/cancel") {
+        if (response.status !== 204) throw new Error();
+        setDraft("");
+        return setStatus("Review cancelled. No changes saved.");
+      }
       if (response.status === 404) return setIssue("The response style changed or this service does not support it. Check again.");
+      if (response.status === 409) return setIssue("Change identical text or review supporting evidence in the ordinary editor.");
+      if (response.status === 400 || response.status === 413) return setIssue("Check the proposed text and shorten it if needed.");
       if (response.status !== 200) throw new Error();
-      const current = preferenceReply.parse(await response.json());
-      if (!controller.signal.aborted) setResult(current);
+      const value = await response.json();
+      if (controller.signal.aborted) return;
+      if (!action) return setResult(preferenceReply.parse(value));
+      const next = reviewReply.parse(value);
+      const remaining = Date.parse(next.expires_at) - Date.now();
+      if (next.text !== draft || next.current.state === "retired" ||
+          (next.current.state === "live" && next.current.text === draft) ||
+          remaining <= 0 || remaining > 300_000) throw new Error();
+      setReview(next);
     } catch {
-      if (!controller.signal.aborted) setIssue("Response style unavailable. Try again.");
+      if (controller.signal.aborted) return;
+      setStatus("");
+      setIssue(action === "/cancel" ? "Cancellation unconfirmed. The review may remain until expiry." :
+        action === "/prepare" ? "Review unavailable. Check the response style and try again." : "Response style unavailable. Try again.");
     } finally {
       active.current = undefined;
       setPending(false);
     }
   }
 
+  const current = review?.current ?? result;
   return <div role="group" aria-label="Response style">
     <h3>Response style</h3>
-    <button type="button" className="quiet" disabled={pending} onClick={() => void read()}>Check response style</button>
-    {pending && <p role="status">Loading response style…</p>}
+    <button type="button" className="quiet" disabled={pending || !!review} onClick={() => void request("")}>Check response style</button>
+    {canReview && <>
+      <label htmlFor="proposed-style">Proposed response style</label>
+      <textarea id="proposed-style" rows={3} value={draft} disabled={pending} autoComplete="off"
+        onChange={(event) => {
+          setDraft(event.target.value);
+          setReview(undefined);
+          setStatus("");
+          setIssue("");
+        }} />
+      <button type="button" disabled={pending || !!review || !draft.trim()} onClick={() => void request("/prepare")}>Prepare review</button>
+      <p className="keyline">Review only. Nothing will be saved.</p>
+    </>}
+    {status && <p role="status">{status}</p>}
     {issue && <p className="notice" role="alert">{issue}</p>}
-    {result?.state === "absent" && <p role="status">No response style saved.</p>}
-    {result?.state === "retired" && <p role="status">This response style was retired and cannot be reused.</p>}
-    {result?.state === "live" && <div role="status">
-      <p className="record-text">{result.text}</p>
-      <div>ID <code>{result.id}</code></div>
-      <div>Revision <code>{result.revision}</code></div>
+    {review && <h4>Current response style</h4>}
+    {current?.state === "absent" && <p role="status">No response style saved.</p>}
+    {current?.state === "retired" && <p role="status">This response style was retired and cannot be reused.</p>}
+    {current?.state === "live" && <div role="status">
+      <p className="record-text">{current.text}</p>
+      <div>ID <code>{current.id}</code></div>
+      <div>Revision <code>{current.revision}</code></div>
     </div>}
+    {review && <>
+      <h4>Proposed response style</h4>
+      <p className="record-text">{review.text}</p>
+      <p role="status">Review expires at <time dateTime={review.expires_at}>{review.expires_at}</time>.</p>
+      <button type="button" onClick={() => void request("/cancel")}>Cancel review</button>
+    </>}
   </div>;
 }
 
-export function Assistant({ csrf, onExpired, preference }: Session & { preference: boolean }) {
+export function Assistant({ csrf, onExpired, preference, preferenceReview }: Session & { preference: boolean; preferenceReview: boolean }) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
@@ -189,6 +245,6 @@ export function Assistant({ csrf, onExpired, preference }: Session & { preferenc
         {item.source_ref && <div>Source <code>{item.source_ref}</code></div>}
         {item.revision && <Inspect id={item.id} revision={item.revision} csrf={csrf} onExpired={onExpired} />}
       </li>)}</ol>)}
-    {preference && <Preference csrf={csrf} onExpired={onExpired} />}
+    {preference && <Preference csrf={csrf} onExpired={onExpired} canReview={preferenceReview} />}
   </section>;
 }

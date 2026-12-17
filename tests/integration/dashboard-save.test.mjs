@@ -21,7 +21,7 @@ const unavailable = () => Response.json({
 }, { status: 503, headers });
 const record = () => Response.json({ ...draft, id, user_id: scope, created_at: time, updated_at: time }, { headers });
 
-async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference } = {}) {
+async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference, preferenceReview } = {}) {
   let renderer;
   const requests = [];
   const dispatches = [];
@@ -32,7 +32,7 @@ async function mountDashboard(t, initialRecords = [], { holdInitialSession = fal
     dispatches.push({ ...options, url: url.href });
     const addressedReply = addressed.get(url.href);
     if (!addressedReply && options.method === "GET" && url.pathname === sessionPath) {
-      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference } });
+      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference, preferenceReview } });
     }
     if (!addressedReply && options.method === "GET" && url.pathname === memoryPath) {
       return Response.json({ items: initialRecords, next_cursor: null }, { headers });
@@ -1836,6 +1836,7 @@ test("dashboard clears the workspace when the current recall session expires", a
 test("assistant renders ordered results, empty and failure states and ignores stale sessions", async (t) => {
   const ui = await mountDashboard(t, [], { assistant: true });
   assert.equal(ui.button("Check response style"), undefined);
+  assert.equal(ui.button("Prepare review"), undefined);
   const label = "Search with assistant";
   const query = "deployment";
   assert.equal(ui.button(label).props.disabled, true);
@@ -2019,6 +2020,7 @@ const savedStyle = { state: "live", id, revision: requestId, text: "<b>Synthetic
 
 test("assistant reads a response style on demand and distinguishes absence, retirement and failed reads", async t => {
   const ui = await mountDashboard(t, [], { assistant: true, preference: true });
+  assert.equal(ui.button("Prepare review"), undefined);
   const group = () => ui.assistant().findByProps({ "aria-label": "Response style" });
   const codes = () => group().findAllByType("code").map(node => node.props.children);
   assert.equal(ui.requests.length, 0);
@@ -2097,6 +2099,129 @@ test("assistant clears response style on save and ignores late reads after switc
   }
   const expired = ui.stage();
   await ui.press(checkStyle);
+  await expired(new Response(null, { status: 403 }));
+  assert.ok(ui.button("Sign in as Mira"));
+});
+
+const reviewSession = { assistant: true, preference: true, preferenceReview: true };
+const prepareReview = "Prepare review";
+const cancelReview = "Cancel review";
+const proposal = "  <i>Short paragraphs</i>\nplease.  ";
+const styleReview = () => ({
+  current: savedStyle, text: proposal, handle: "34da4bf4-8489-448a-ac03-7b9e5f894d27",
+  expires_at: new Date(Date.now() + 60_000).toISOString(),
+});
+
+test("dashboard prepares an exact response style and cancels only by session handle", async t => {
+  const ui = await mountDashboard(t, [], reviewSession);
+  const group = () => ui.assistant().findByProps({ "aria-label": "Response style" });
+  assert.equal(ui.button(prepareReview).props.disabled, true);
+  await ui.set("proposed-style", proposal, "assistant");
+  const prepared = ui.stage();
+  await ui.press(prepareReview);
+  await ui.press(prepareReview);
+  await ui.press(checkStyle);
+  assert.ok(ui.feedback("Preparing review…"));
+  assert.equal(ui.field("proposed-style", "assistant").props.disabled, true);
+  const path = "https://fixture.invalid/api/demo/assistant/preference";
+  const common = { method: "POST", mode: "same-origin", credentials: "same-origin", key: null, csrf };
+  assert.deepEqual(ui.requests, [{ ...common, url: path + "/prepare", body: { text: proposal } }]);
+  const review = styleReview();
+  await prepared(Response.json(review));
+  assert.deepEqual(group().findAllByProps({ className: "record-text" }).map(item => item.props.children), [savedStyle.text, proposal]);
+  assert.deepEqual(group().findAllByType("code").map(item => item.props.children), [id, requestId]);
+  assert.equal(group().findByType("time").props.dateTime, review.expires_at);
+  assert.equal(group().findAllByType("i").length, 0);
+  assert.equal(ui.button(checkStyle).props.disabled, true);
+  assert.equal(ui.button(prepareReview).props.disabled, true);
+  const cancelled = ui.stage();
+  await ui.press(cancelReview);
+  assert.ok(ui.feedback("Cancelling review…"));
+  assert.equal(ui.button(cancelReview), undefined);
+  assert.equal(ui.requests.length, 2);
+  assert.deepEqual(ui.requests[1], { ...common, url: path + "/cancel", body: { handle: review.handle } });
+  await cancelled(new Response(null, { status: 204 }));
+  assert.ok(ui.feedback("Review cancelled. No changes saved."));
+  assert.equal(ui.field("proposed-style", "assistant").props.value, "");
+  assert.equal(group().findAllByType("code").length, 0);
+});
+
+test("dashboard discards reviews on edits, expiry and dashboard saves without applying them", async t => {
+  const ui = await mountDashboard(t, [], reviewSession);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  async function prepare(current) {
+    await ui.set("proposed-style", proposal, "assistant");
+    const finish = ui.stage();
+    await ui.press(prepareReview);
+    await finish(Response.json({ ...styleReview(), current }));
+    assert.ok(ui.button(cancelReview));
+  }
+  await prepare({ state: "absent" });
+  assert.ok(ui.feedback("No response style saved."));
+  await ui.set("proposed-style", "A new draft", "assistant");
+  assert.equal(ui.button(cancelReview), undefined);
+  assert.equal(ui.feedback("No response style saved."), false);
+  await prepare(savedStyle);
+  await act(async () => t.mock.timers.tick(60_000));
+  assert.ok(ui.feedback("Review expired. Prepare a new review."));
+  assert.equal(ui.button(cancelReview), undefined);
+  assert.equal(ui.assistant().findAllByType("code").length, 0);
+  await prepare(savedStyle);
+  assert.equal(ui.requests.length, 3);
+  const saved = ui.stage();
+  const confirmed = ui.stage();
+  await ui.set("memory-text", draft.text);
+  await ui.submit();
+  await saved(receipt());
+  await confirmed(record());
+  assert.equal(ui.button(cancelReview), undefined);
+  assert.equal(ui.field("proposed-style", "assistant").props.value, "");
+});
+
+test("dashboard rejects unsafe review replies, handles cancellation uncertainty and ignores late responses", async t => {
+  const ui = await mountDashboard(t, [], reviewSession);
+  await ui.set("proposed-style", proposal, "assistant");
+  const errors = [
+    [400, "Check the proposed text and shorten it if needed."],
+    [413, "Check the proposed text and shorten it if needed."],
+    [409, "Change identical text or review supporting evidence in the ordinary editor."],
+    [404, "The response style changed or this service does not support it. Check again."],
+  ];
+  for (const patch of [{ handle: id.toUpperCase() }, { expires_at: time }, { expires_at: "bad" },
+    { expires_at: new Date(Date.now() + 600_000).toISOString() }, { key: id }, { current: { state: "retired" } },
+    { current: { ...savedStyle, text: proposal } }, { current: { state: "absent", id } }, { text: proposal.trim() }]) {
+    errors.push([200, "Review unavailable. Check the response style and try again.", patch]);
+  }
+  for (const [status, message, patch] of errors) {
+    const finish = ui.stage();
+    await ui.press(prepareReview);
+    await finish(Response.json({ ...styleReview(), ...patch }, { status }));
+    assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children, message);
+    assert.equal(ui.button(cancelReview), undefined);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+  }
+  const prepared = ui.stage();
+  await ui.press(prepareReview);
+  await prepared(Response.json(styleReview()));
+  const cancel = ui.stage();
+  await ui.press(cancelReview);
+  await cancel(unavailable());
+  assert.equal(ui.assistant().findByProps({ role: "alert" }).props.children,
+    "Cancellation unconfirmed. The review may remain until expiry.");
+  assert.equal(ui.button(cancelReview), undefined);
+  const late = ui.stage();
+  await ui.press(prepareReview);
+  const signal = ui.dispatches.at(-1).signal;
+  const change = ui.stage();
+  await ui.press("Switch to Riley");
+  assert.equal(signal.aborted, true);
+  await change(Response.json({ session: { alias: "Riley", userId: "demo-riley", csrf, generation: "other", ...reviewSession } }));
+  await late(Response.json(styleReview()));
+  assert.equal(ui.button(cancelReview), undefined);
+  assert.equal(ui.field("proposed-style", "assistant").props.value, "");
+  await ui.set("proposed-style", "A separate proposal", "assistant");
+  const expired = ui.stage();
+  await ui.press(prepareReview);
   await expired(new Response(null, { status: 403 }));
   assert.ok(ui.button("Sign in as Mira"));
 });
