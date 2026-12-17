@@ -45,6 +45,34 @@ The host paths are demo integration routes. Keep the public Memory service route
 - Handle a downstream timeout, unavailable service or malformed response with the SDK's documented typed error. Return a safe retry or reconciliation instruction to the browser where applicable. A repeated mutation must preserve any idempotency key required by the public API.
 - Log method, route template, status, duration and correlation identifier as permitted by the service logging rules. Keep bearer tokens, session cookies, private connection settings and memory bodies out of logs and error responses.
 
+## Provision local preference keys
+
+This optional Linux utility prepares one `response-style` preference in the `preferences` namespace for each synthetic user, `demo-mira` and `demo-riley`. It needs no bearer, database or running service. It grants no authority and leaves the [dashboard assistant](../../docs/demo.md#enable-the-dashboard-assistant) read-only.
+
+After the [workspace build](../../docs/development.md#install-and-build), run from the repository root. Choose a **new** workspace with no existing preference bindings. Use its exact server-configured workspace ID and one durable, private directory per workspace. Use a canonical absolute path without symlinks or a trailing slash under trusted, stable parents outside the checkout. Use one local filesystem with hard links, atomic directory rename and directory sync. All processes must share this path and owner. Stop administrative changes during provisioning and use.
+
+For a fresh synthetic workspace only, create the directories once. Stop if either directory already exists.
+
+```sh
+workspace=Demo.1
+directory="$HOME/demo-preferences"
+mkdir -m 700 "$directory" &&
+  mkdir -m 700 "$directory/fresh-$workspace" &&
+  pin=$(node demo/server/dist/preference-keys-cli.js provision "$directory" "$workspace")
+```
+
+The command exits after printing a SHA-256 digest, captured in `pin` above. Preserve this original pin in independent trusted host configuration. Keep a private backup of `bound/keys.json` and its workspace association. The file holds opaque keys and no preference text. Treat it as immutable. Never log the file, send it to the browser or give it to the assistant. The host helper `preferenceKey(directory, workspace, pin, userId)` accepts the user ID from the authorized session and checks both entries before returning that user's key.
+
+To verify after a restart, supply the original workspace, directory and saved pin. Expect `verified` and exit status 0.
+
+```sh
+node demo/server/dist/preference-keys-cli.js verify "$directory" "$workspace" "$pin"
+```
+
+Concurrent initial provisioners read the same winner. If initial setup stops before returning a pin, rerun only the `provision` command against the same intact directory. A crash can leave private temporary files in the root. Keep them out of use. Only `bound/keys.json` is authoritative after publication.
+
+A missing file, changed digest, wrong scope or unsafe permissions cause verification to exit 1. Stop use and restore the original private backup with the same owner, mode 0700 on directories and 0600 on the file. Verify with the independently saved pin. Never recreate the fresh directory, provision a replacement or accept a new pin to recover an existing scope. If the backup or original pin is unavailable, leave the workflow disabled. Run `node --test tests/preference-keys.test.mjs` for concurrent setup, restart, isolation and recovery cases.
+
 ## Acceptance
 
 - One checkout can build and start the host using the public server-side SDK entry alone. A package-boundary test rejects private runtime and persistence imports.

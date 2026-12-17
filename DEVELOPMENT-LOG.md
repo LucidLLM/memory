@@ -1,5 +1,9 @@
 # Development log
 
+## Durable preference keys for the local demo host
+
+The [host provisioning command](demo/server/README.md#provision-local-preference-keys) allocates separate keys for Mira and Riley before any reviewed changes. A saved digest protects read-only lookup after restart. [Host tests](tests/preference-keys.test.mjs) cover concurrent setup, interrupted publication, scope separation, altered or missing state and recovery from backup. The dashboard assistant stays read-only.
+
 ## Reviewed preference changes in the server-side SDKs
 
 The development [Node](docs/sdk-typescript.md#apply-a-reviewed-preference) and [Python](docs/sdk-python.md#apply-a-reviewed-preference) clients now apply one explicitly reviewed change through HTTP v1 on schema 27. The host owns confirmation and saves the original input and request key for recovery. [Shared vectors](tests/fixtures/contracts/assistant.json) exercise request validation and receipt matching in the [SDK tests](docs/development.md#check-matrix), including malformed guards and mismatched revisions. Unsupported routes fail without a fallback. The browser and dashboard assistant gain no write access.
