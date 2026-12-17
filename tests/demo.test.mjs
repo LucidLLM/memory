@@ -1865,12 +1865,15 @@ const reviewOptions = {
 };
 
 test("review controls require every host dependency at sign-in and refresh", async t => {
-  for (const missing of [undefined, ...Object.keys(reviewOptions)]) {
-    const options = { ...reviewOptions };
+  const enabled = { ...reviewOptions, applyPreference: async () => assert.fail("Session lookup must not write") };
+  for (const missing of [undefined, ...Object.keys(enabled)]) {
+    const options = { ...enabled };
     if (missing) delete options[missing];
     const request = await serveDemo(t, options, "private");
     const login = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Riley" } });
-    if (missing) assert.equal(Object.hasOwn(login.data.session, "preferenceReview"), false);
+    if (missing) assert.equal(Object.hasOwn(login.data.session, "preferenceConfirm"), false);
+    else assert.equal(login.data.session.preferenceConfirm, true);
+    if (missing && missing !== "applyPreference") assert.equal(Object.hasOwn(login.data.session, "preferenceReview"), false);
     else assert.equal(login.data.session.preferenceReview, true);
     const token = login.cookie.split(";")[0];
     assert.deepEqual((await request(sessionUrl, { token })).data.session, login.data.session);

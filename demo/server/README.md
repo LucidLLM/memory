@@ -104,7 +104,7 @@ An invalid request returns 400. The full [reviewed payload](../../docs/decisions
 
 ## Confirm a reviewed response style
 
-This optional host API can **save or correct the synthetic user's response style** on the development service. It has no dashboard button. The graph and MCP reader cannot call it. The demo trusts local users to select an alias, so use a private loopback environment and disposable data. Never enable this as production authentication.
+This optional host API can **save or correct the synthetic user's response style** on the development service. With all dependencies configured, session creation and refresh include `preferenceConfirm: true` to show [dashboard confirmation](../../docs/demo.md#confirm-and-recover-a-response-style). This flag only controls visibility. The host enforces authorization for both routes. The graph and MCP reader cannot call it. The demo trusts local users to select an alias, so use a private loopback environment and disposable data. Never enable this as production authentication.
 
 1. Configure [review preparation](#prepare-and-cancel-a-response-style-review), verify the credential assignments and set `DEMO_PREFERENCE_CONFIRM=true` before starting the host. Any other supplied value or missing review configuration stops startup. Leave the setting unset to disable both routes.
 2. In the active session, prepare a proposal as above. Check the user, exact proposed text, current text and revision or verified absence, and deadline. If anything differs, cancel. For explicit approval, send `POST /api/demo/assistant/preference/confirm` with only `{"handle":"<returned UUID>"}`. Use the configured origin, session cookie, current `X-Memory-CSRF` and JSON without query parameters for both routes.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { schemas } from "@lucidllm/memory-contracts";
+import { schemas, type AssistantApplyReceipt } from "@lucidllm/memory-contracts";
 
 type Match = { id: string; text: string; revision: string | null; source_ref: string | null };
 
@@ -84,7 +84,78 @@ const reviewReply = schemas.AssistantApplyInput.options[0].pick({ text: true, ex
   current: preferenceReply, handle: schemas.AssistantResolveInput.shape.key,
 });
 
-function Preference({ csrf, onExpired, canReview }: Session & { canReview: boolean }) {
+export type Approval = {
+  handle: string;
+  target: { id: string; revision: string } | null;
+};
+export type ApprovalResult =
+  | { state: "sending" | "expired" | "conflict" | "missing" }
+  | { state: "saved"; receipt: AssistantApplyReceipt }
+  | { state: "unknown"; approval: Approval };
+type Confirmation = {
+  enabled: boolean; busy: boolean; result: ApprovalResult | undefined;
+  approve: (approval: Approval, retry: boolean) => void;
+  clear: () => void;
+};
+
+export async function sendApproval(csrf: string, approval: Approval, retry: boolean, signal: AbortSignal): Promise<ApprovalResult> {
+  const { handle, target } = approval;
+  try {
+    const response = await fetch("/api/demo/assistant/preference/" + (retry ? "reconcile" : "confirm"), {
+      method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Memory-CSRF": csrf },
+      body: JSON.stringify({ handle }), signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    });
+    if (response.status === 401) return { state: "expired" };
+    if (response.status === 403 && schemas.Error.parse(await response.json()).error.code === "csrf_rejected") {
+      return { state: "expired" };
+    }
+    if (response.status === 404 && schemas.Error.parse(await response.json()).error.code === "not_found") {
+      return { state: "missing" };
+    }
+    if (response.status === 409) {
+      const { error } = schemas.Error.parse(await response.json());
+      if (["revision_conflict", "key_taken", "source_review_required", "unchanged", "review_expired"].includes(error.code)) {
+        return { state: "conflict" };
+      }
+    }
+    if (response.status === 200 && response.headers.get("content-type")?.split(";")[0] === "application/json") {
+      const receipt = schemas.AssistantApplyReceipt.parse(await response.json());
+      const matches = target ? receipt.outcome === "corrected" && receipt.id.toLowerCase() === target.id.toLowerCase() &&
+        receipt.revision.toLowerCase() !== target.revision.toLowerCase() : receipt.outcome === "created";
+      if (matches) return { state: "saved", receipt };
+    }
+  } catch {
+    // The host may have committed before a timeout, disconnect or malformed receipt.
+  }
+  return { state: "unknown", approval };
+}
+
+function ConfirmationStatus({ confirmation, pending }: { confirmation: Confirmation; pending: boolean }) {
+  const { result, busy, approve } = confirmation;
+  if (result?.state === "sending") return <p role="status">Saving response style…</p>;
+  if (result?.state === "unknown") return <>
+    <p role="alert" className="notice">The response style may have been saved. Reconcile in this session.
+      Before expiry this can still apply the change. Reloading or switching users loses recovery.</p>
+    <button type="button" disabled={busy || pending}
+      onClick={() => approve(result.approval, true)}>Reconcile response style</button>
+  </>;
+  if (result?.state === "missing") return <p role="alert" className="notice">Review unavailable.
+    Check the current response style and consult the operator before approving another change.</p>;
+  if (result?.state === "conflict") return <p role="alert" className="notice">Review expired or no longer matches.
+    Check the current response style before preparing another review.</p>;
+  if (result?.state !== "saved") return null;
+  const { receipt } = result;
+  return <div aria-label="Last response style receipt" role="group">
+    <h4>Last response style receipt</h4>
+    <p role="status">{receipt.outcome === "created" ? "Response style created." : "Response style corrected."}</p>
+    <div>ID <code>{receipt.id}</code></div>
+    <div>Revision <code>{receipt.revision}</code></div>
+    <div>Sequence <code>{receipt.sequence}</code></div>
+  </div>;
+}
+
+function Preference({ csrf, onExpired, canReview, confirmation }: Session & { canReview: boolean; confirmation: Confirmation }) {
   const [result, setResult] = useState<ReturnType<typeof preferenceReply.parse>>();
   const [draft, setDraft] = useState("");
   const [review, setReview] = useState<ReturnType<typeof reviewReply.parse>>();
@@ -103,7 +174,8 @@ function Preference({ csrf, onExpired, canReview }: Session & { canReview: boole
   }, [review]);
 
   async function request(action: "" | "/prepare" | "/cancel") {
-    if (active.current) return;
+    if (active.current || sending || (action && locked)) return;
+    if (confirmation.result?.state === "conflict" || confirmation.result?.state === "missing") confirmation.clear();
     const controller = new AbortController();
     active.current = controller;
     setPending(true);
@@ -151,20 +223,23 @@ function Preference({ csrf, onExpired, canReview }: Session & { canReview: boole
   }
 
   const current = review?.current ?? result;
+  const sending = confirmation.result?.state === "sending";
+  const locked = pending || sending || confirmation.result?.state === "unknown";
   return <div role="group" aria-label="Response style">
     <h3>Response style</h3>
-    <button type="button" className="quiet" disabled={pending || !!review} onClick={() => void request("")}>Check response style</button>
+    <button type="button" className="quiet" disabled={pending || sending || !!review} onClick={() => void request("")}>Check response style</button>
     {canReview && <>
       <label htmlFor="proposed-style">Proposed response style</label>
-      <textarea id="proposed-style" rows={3} value={draft} disabled={pending} autoComplete="off"
+      <textarea id="proposed-style" rows={3} value={draft} disabled={locked} autoComplete="off"
         onChange={(event) => {
           setDraft(event.target.value);
           setReview(undefined);
           setStatus("");
           setIssue("");
         }} />
-      <button type="button" disabled={pending || !!review || !draft.trim()} onClick={() => void request("/prepare")}>Prepare review</button>
-      <p className="keyline">Review only. Nothing will be saved.</p>
+      <button type="button" disabled={locked || !!review || !draft.trim()} onClick={() => void request("/prepare")}>Prepare review</button>
+      <p className="keyline">{confirmation.enabled ? "Review the comparison before you confirm a save." : "Review only. Nothing will be saved."}</p>
+      {confirmation.enabled && <ConfirmationStatus confirmation={confirmation} pending={pending} />}
     </>}
     {status && <p role="status">{status}</p>}
     {issue && <p className="notice" role="alert">{issue}</p>}
@@ -181,11 +256,17 @@ function Preference({ csrf, onExpired, canReview }: Session & { canReview: boole
       <p className="record-text">{review.text}</p>
       <p role="status">Review expires at <time dateTime={review.expires_at}>{review.expires_at}</time>.</p>
       <button type="button" onClick={() => void request("/cancel")}>Cancel review</button>
+      {confirmation.enabled && <button type="button" className="primary" disabled={confirmation.busy}
+        onClick={() => {
+          const { current, handle } = review;
+          setReview(undefined);
+          confirmation.approve({ handle, target: current.state === "live" ? { id: current.id, revision: current.revision } : null }, false);
+        }}>Confirm response style</button>}
     </>}
   </div>;
 }
 
-export function Assistant({ csrf, onExpired, preference, preferenceReview }: Session & { preference: boolean; preferenceReview: boolean }) {
+export function Assistant({ csrf, onExpired, preference, preferenceReview, confirmation }: Session & { preference: boolean; preferenceReview: boolean; confirmation: Confirmation }) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
@@ -245,6 +326,6 @@ export function Assistant({ csrf, onExpired, preference, preferenceReview }: Ses
         {item.source_ref && <div>Source <code>{item.source_ref}</code></div>}
         {item.revision && <Inspect id={item.id} revision={item.revision} csrf={csrf} onExpired={onExpired} />}
       </li>)}</ol>)}
-    {preference && <Preference csrf={csrf} onExpired={onExpired} canReview={preferenceReview} />}
+    {preference && <Preference csrf={csrf} onExpired={onExpired} canReview={preferenceReview} confirmation={confirmation} />}
   </section>;
 }

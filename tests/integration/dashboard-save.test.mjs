@@ -21,7 +21,7 @@ const unavailable = () => Response.json({
 }, { status: 503, headers });
 const record = () => Response.json({ ...draft, id, user_id: scope, created_at: time, updated_at: time }, { headers });
 
-async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference, preferenceReview } = {}) {
+async function mountDashboard(t, initialRecords = [], { holdInitialSession = false, abortInitialSession = false, assistant = false, preference, preferenceReview, preferenceConfirm } = {}) {
   let renderer;
   const requests = [];
   const dispatches = [];
@@ -32,7 +32,7 @@ async function mountDashboard(t, initialRecords = [], { holdInitialSession = fal
     dispatches.push({ ...options, url: url.href });
     const addressedReply = addressed.get(url.href);
     if (!addressedReply && options.method === "GET" && url.pathname === sessionPath) {
-      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference, preferenceReview } });
+      return Response.json({ session: { alias: "Mira", userId: scope, csrf, generation: "save-fixture", assistant, preference, preferenceReview, preferenceConfirm } });
     }
     if (!addressedReply && options.method === "GET" && url.pathname === memoryPath) {
       return Response.json({ items: initialRecords, next_cursor: null }, { headers });
@@ -2131,6 +2131,7 @@ test("dashboard prepares an exact response style and cancels only by session han
   assert.deepEqual(group().findAllByProps({ className: "record-text" }).map(item => item.props.children), [savedStyle.text, proposal]);
   assert.deepEqual(group().findAllByType("code").map(item => item.props.children), [id, requestId]);
   assert.equal(group().findByType("time").props.dateTime, review.expires_at);
+  assert.equal(ui.button("Confirm response style"), undefined);
   assert.equal(group().findAllByType("i").length, 0);
   assert.equal(ui.button(checkStyle).props.disabled, true);
   assert.equal(ui.button(prepareReview).props.disabled, true);
@@ -2224,4 +2225,145 @@ test("dashboard rejects unsafe review replies, handles cancellation uncertainty 
   await ui.press(prepareReview);
   await expired(new Response(null, { status: 403 }));
   assert.ok(ui.button("Sign in as Mira"));
+});
+
+const confirmSession = { ...reviewSession, preferenceConfirm: true };
+const confirmStyle = "Confirm response style";
+const reconcileStyle = "Reconcile response style";
+const createdStyle = { outcome: "created", id, revision: id, sequence: "1" };
+const correctedStyle = { outcome: "corrected", id, revision: contextRecords[0].revision, sequence: "2" };
+const styleError = (status, code) => Response.json({ error: { code, message: "Private", request_id: requestId } }, { status });
+
+async function reviewStyle(ui, current = savedStyle) {
+  await ui.set("proposed-style", proposal, "assistant");
+  const finish = ui.stage();
+  await ui.press(prepareReview);
+  const review = { ...styleReview(), current };
+  await finish(Response.json(review));
+  return review;
+}
+
+test("dashboard confirms one response style by handle and locks competing writes and identity changes", async t => {
+  const ui = await mountDashboard(t, [], confirmSession);
+  const review = await reviewStyle(ui, { state: "absent" });
+  const finish = ui.stage();
+  const click = ui.button(confirmStyle).props.onClick;
+  await act(async () => { click(); click(); });
+  assert.equal(ui.button(confirmStyle), undefined);
+  assert.equal(ui.button(cancelReview), undefined);
+  assert.ok(ui.feedback("Saving response style…"));
+  for (const label of ["Sign out", "Switch to Riley", "Save memory", prepareReview, checkStyle]) {
+    assert.equal(ui.button(label).props.disabled, true);
+  }
+  await ui.press("Sign out");
+  await ui.press(checkStyle);
+  await ui.press("Refresh memories");
+  assert.equal(ui.requests.length, 2);
+  assert.deepEqual(ui.requests[1], {
+    method: "POST", mode: "same-origin", credentials: "same-origin",
+    url: "https://fixture.invalid/api/demo/assistant/preference/confirm", key: null, csrf, body: { handle: review.handle },
+  });
+  const call = ui.dispatches.find(r => r.url.endsWith("/confirm"));
+  assert.equal(call.cache, "no-store");
+  assert.equal(call.redirect, "error");
+  assert.equal(new Headers(call.headers).get("Content-Type"), "application/json");
+  assert.equal(call.signal.aborted, false);
+  await finish(Response.json(createdStyle));
+  assert.ok(ui.feedback("Response style created."));
+  assert.equal(ui.button("Sign out").props.disabled, false);
+  assert.equal(ui.field("proposed-style", "assistant").props.value, "");
+  assert.deepEqual(ui.assistant().findAllByType("code").map(el => el.props.children), [id, id, "1"]);
+  assert.equal(ui.button(reconcileStyle), undefined);
+  assert.ok(ui.dispatches.at(-1).url.includes(memoryPath));
+});
+
+test("dashboard reconciles a lost response style after expiry and refresh without repeating confirmation", async t => {
+  const ui = await mountDashboard(t, contextRecords, confirmSession);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const open = ui.stage();
+  await ui.press(contextRecords[0].text);
+  await open(Response.json({ ...contextRecords[0], revision: requestId }, { headers }));
+  await act(async () => approvalControl(ui).props.onChange({ target: { checked: true } }));
+  const review = await reviewStyle(ui);
+  const finish = ui.stage();
+  await ui.press(confirmStyle);
+  await finish(unavailable());
+  assert.equal(approvalControl(ui).props.checked, false);
+  assert.ok(ui.button("Review latest"));
+  assert.ok(ui.button(reconcileStyle));
+  await act(async () => t.mock.timers.tick(310_000));
+  await ui.press("Refresh memories");
+  await ui.press(prepareReview);
+  assert.equal(ui.requests.length, 3);
+  assert.equal(ui.field("proposed-style", "assistant").props.disabled, true);
+  const read = ui.stage();
+  await ui.press(checkStyle);
+  assert.equal(ui.button(reconcileStyle).props.disabled, true);
+  await read(Response.json(savedStyle));
+  for (const response of [
+    styleError(409, "preference_pending"), styleError(403, "forbidden"), styleError(404, "other"),
+    new Response(JSON.stringify(correctedStyle)), new Response(null), new Response("invalid", { headers: { "Content-Type": "application/json" } }),
+    ...[createdStyle, { ...correctedStyle, revision: requestId }, { ...correctedStyle, id: requestId },
+      { ...correctedStyle, extra: "Private" }, { ...correctedStyle, sequence: "0" }].map(value => Response.json(value)),
+  ]) {
+    const reply = ui.stage();
+    await ui.press(reconcileStyle);
+    assert.equal(ui.button(reconcileStyle), undefined);
+    await reply(response);
+    assert.ok(ui.button(reconcileStyle));
+    assert.equal(ui.button(confirmStyle), undefined);
+    assert.equal(ui.assistant().findAllByType("code").length, 0);
+  }
+  const saved = ui.stage();
+  await ui.press(reconcileStyle);
+  await saved(Response.json(correctedStyle));
+  assert.ok(ui.feedback("Response style corrected."));
+  assert.deepEqual(ui.assistant().findAllByType("code").map(el => el.props.children), [id, correctedStyle.revision, "2"]);
+  assert.equal(ui.button(reconcileStyle), undefined);
+  for (const call of ui.requests.slice(4)) {
+    assert.ok(call.url.endsWith("/preference/reconcile"));
+    assert.deepEqual(call.body, { handle: review.handle });
+    assert.equal(call.csrf, csrf);
+  }
+});
+
+test("dashboard distinguishes stale and missing reviews from session loss and uncertain replies", async t => {
+  const ui = await mountDashboard(t, [], confirmSession);
+  for (const [status, code, message] of [[409, "revision_conflict", /no longer matches/], [404, "not_found", /Review unavailable/]]) {
+    await reviewStyle(ui);
+    assert.equal(ui.assistant().findAllByProps({ role: "alert" }).length, 0);
+    const finish = ui.stage();
+    await ui.press(confirmStyle);
+    await finish(styleError(status, code));
+    assert.match(ui.assistant().findByProps({ role: "alert" }).children.join(""), message);
+    assert.equal(ui.button(reconcileStyle), undefined);
+    assert.equal(ui.button(confirmStyle), undefined);
+  }
+  await reviewStyle(ui, { state: "absent" });
+  const wrong = ui.stage();
+  await ui.press(confirmStyle);
+  await wrong(Response.json(correctedStyle));
+  assert.ok(ui.button(reconcileStyle));
+  const change = ui.stage();
+  await ui.press("Switch to Riley");
+  await change(Response.json({ session: { alias: "Riley", userId: "demo-riley", csrf, generation: "other", ...confirmSession } }));
+  assert.equal(ui.button(reconcileStyle), undefined);
+  await reviewStyle(ui);
+  const ended = ui.stage();
+  await ui.press(confirmStyle);
+  await ended(styleError(403, "csrf_rejected"));
+  assert.ok(ui.button("Sign in as Mira"));
+});
+
+test("dashboard abandons response style recovery on session expiry", async t => {
+  const ui = await mountDashboard(t, [], confirmSession);
+  await reviewStyle(ui);
+  const finish = ui.stage();
+  await ui.press(confirmStyle);
+  await finish(styleError(503, "outcome_unknown"));
+  const lost = ui.stage();
+  await ui.press(reconcileStyle);
+  await lost(new Response(null, { status: 401 }));
+  assert.ok(ui.button("Sign in as Mira"));
+  assert.equal(ui.button(reconcileStyle), undefined);
 });

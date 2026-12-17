@@ -1,5 +1,9 @@
 # Development log
 
+## Confirm and recover a response style in the dashboard
+
+The [dashboard](docs/demo.md#confirm-and-recover-a-response-style) offers confirmation only when enabled by the host. It separates a committed receipt from a current lookup and keeps uncertain saves available for explicit reconciliation in the same session. [Host tests](tests/demo.test.mjs) check capability advertisement. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover duplicate clicks, competing writes, stale reviews, mismatched receipts, expiry, refresh and identity changes.
+
 ## Confirm a reviewed response style through the demo host
 
 The [optional host API](demo/server/README.md#confirm-a-reviewed-response-style) can apply one approved response style and reconcile an uncertain outcome within the same session. [Host tests](tests/demo.test.mjs) cover both subject writers, duplicate confirmation, scope drift, stale revisions, session loss and exact retries after expiry. Dashboard controls still stop at review and cancellation.
