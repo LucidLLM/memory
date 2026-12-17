@@ -136,6 +136,16 @@ Use a synthetic user with a saved response style. For a fresh key, first [save a
 2. Choose **Preview response style deletion**. The [host](../demo/server/README.md#preview-response-style-deletion) checks the same revision again. The warning explains that deleting it would remove its text, evidence and retained history and permanently retire its key. The preview cannot authorize deletion, reserve a revision or check history holds.
 3. Choose **Check response style** again. The warning clears and the saved style should still be present. If a preview fails or the record changes, check the latest style before trying again. Editing the proposal, saving a dashboard change or switching users also clears the warning.
 
+### Prepare and cancel a deletion review
+
+Use a private demo with a synthetic response style and [review preparation enabled](../demo/server/README.md#prepare-and-cancel-a-deletion-review). Leave `DEMO_PREFERENCE_DELETE_CONFIRM` unset. The dashboard can prepare and cancel a deletion review even when saving is disabled. It offers no approval for this deletion.
+
+1. Choose **Check response style** and then [**Preview response style deletion**](#preview-response-style-deletion). While the warning is visible, choose **Prepare deletion review**. Older hosts may support preview alone. Preparation replaces any earlier review in this session, including one open in another tab.
+2. Verify the alias, saved text, ID, revision, deletion warning and UTC deadline. Deletion would remove the text, evidence and retained history and permanently retire the key. The review neither checks holds nor reserves the revision.
+3. Choose **Cancel review**. Expect **Review cancelled. No changes saved.** Choose **Check response style** to verify that the saved revision remains intact.
+
+If preparation fails or the record changes, check the latest style before previewing again. For a pending confirmation, return to the original page or consult the operator. Reviews last at most five minutes. Editing the proposal, saving another dashboard change or reloading drops the local review without cancelling it on the host. If cancellation is unconfirmed, the review may remain until replacement, session loss or expiry. Stop the demo processes with Ctrl+C.
+
 ### Inspect a match
 
 Choose **Inspect evidence** beside Mira’s deployment decision. The host uses the assistant reader and the TypeScript SDK to check the live revision and fetch its [bounded history](api.md#bounded-revision-history). A result without a revision has no inspection button. Expect **No evidence IDs.** for the decision above. The source reference `Project.1` is separate from the [evidence IDs](api.md#revision-evidence) attached to each revision.

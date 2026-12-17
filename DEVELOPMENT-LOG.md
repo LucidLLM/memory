@@ -1,5 +1,9 @@
 # Development log
 
+## Review response style deletion in the dashboard
+
+After a checked preview, the [dashboard](docs/demo.md#prepare-and-cancel-a-deletion-review) can prepare and cancel one session-bound deletion review. It displays the exact saved revision, consequences and deadline without offering deletion approval. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover older hosts, duplicate clicks, cancellation, changed records, malformed replies, expiry and session changes.
+
 ## Confirm and recover a reviewed response style deletion
 
 The [demo host](demo/server/README.md#confirm-and-recover-a-deletion) can delete one reviewed response style with separate operator opt-in and explicit session approval. The dashboard preview stays read-only. [Host tests](tests/demo.test.mjs) cover action and session isolation, holds, stale revisions, lost replies, exact replay and receipt checks. A temporary hold or early expiry on retry leaves the original deletion available for reconciliation.

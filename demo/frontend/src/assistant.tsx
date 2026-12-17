@@ -80,12 +80,18 @@ function Inspect({ id, revision, csrf, onExpired }: Session & { id: string; revi
 const [inactive, live] = schemas.AssistantResolveResult.options;
 const livePreference = live.extend({ text: schemas.Memory.shape.text });
 const preferenceReply = inactive.or(livePreference);
-type PreferenceRequest = ["" | "/prepare" | "/cancel"] | ["/preview-delete", ReturnType<typeof livePreference.parse>];
+type PreferenceRequest = ["" | "/prepare" | "/cancel"] | ["/preview-delete" | "/prepare-delete", ReturnType<typeof livePreference.parse>];
 const previewReply = livePreference.omit({ state: true }).extend({ warning: schemas.Memory.shape.text });
-const deletionWarning = "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This preview does not check holds, reserve the revision or authorize deletion.";
+const deletionEffect = "Deleting this response style would remove its text, evidence and retained history and permanently retire its key.";
+const deletionWarning = deletionEffect + " This preview does not check holds, reserve the revision or authorize deletion.";
+const reviewWarning = deletionEffect + " This review does not check holds, reserve the revision or authorize deletion.";
 
 const reviewReply = schemas.AssistantApplyInput.options[0].pick({ text: true, expires_at: true }).extend({
   current: preferenceReply, handle: schemas.AssistantResolveInput.shape.key,
+});
+
+const deleteReviewReply = schemas.AssistantApplyInput.options[1].pick({ action: true, expires_at: true }).extend({
+  current: livePreference, handle: schemas.AssistantResolveInput.shape.key, warning: schemas.Memory.shape.text,
 });
 
 export type Approval = {
@@ -159,12 +165,13 @@ function ConfirmationStatus({ confirmation, pending }: { confirmation: Confirmat
   </div>;
 }
 
-function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Session & {
-  canReview: boolean; canPreview: boolean; confirmation: Confirmation;
+function Preference({ csrf, onExpired, canReview, canPreview, canReviewDeletion, confirmation }: Session & {
+  canReview: boolean; canPreview: boolean; canReviewDeletion: boolean; confirmation: Confirmation;
 }) {
   const [result, setResult] = useState<ReturnType<typeof preferenceReply.parse>>();
   const [draft, setDraft] = useState("");
-  const [review, setReview] = useState<ReturnType<typeof reviewReply.parse>>();
+  const [review, setReview] = useState<ReturnType<typeof reviewReply.parse | typeof deleteReviewReply.parse>>();
+  const [previewed, setPreviewed] = useState(false);
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState("");
@@ -185,10 +192,11 @@ function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Se
     const controller = new AbortController();
     active.current = controller;
     setPending(true);
-    setResult(preview);
+    setResult(action === "/preview-delete" ? preview : undefined);
+    setPreviewed(false);
     setReview(undefined);
     setIssue("");
-    setStatus(preview ? "Loading deletion preview…" : action === "/cancel" ? "Cancelling review…" :
+    setStatus(action === "/prepare-delete" ? "Preparing deletion review…" : preview ? "Loading deletion preview…" : action === "/cancel" ? "Cancelling review…" :
       action === "/prepare" ? "Preparing review…" : "Loading response style…");
     try {
       const body = preview ? { id: preview.id, revision: preview.revision } :
@@ -203,31 +211,40 @@ function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Se
       if (response.status === 401 || response.status === 403) return onExpired();
       if (action === "/cancel") {
         if (response.status !== 204) throw new Error();
-        setDraft("");
+        if ("text" in review!) setDraft("");
         return setStatus("Review cancelled. No changes saved.");
       }
       if (response.status === 404) {
         setResult(undefined);
         return setIssue("The response style changed or this service does not support it. Check again.");
       }
-      if (preview) {
-        if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error();
-        const reply = previewReply.parse(await response.json());
-        if (controller.signal.aborted) return;
-        if (reply.id !== preview.id || reply.revision !== preview.revision ||
-            reply.text !== preview.text || reply.warning !== deletionWarning) throw new Error();
-        return setStatus(deletionWarning);
-      }
-      if (response.status === 409 && action === "/prepare") {
+      if (response.status === 409 && (action === "/prepare" || action === "/prepare-delete")) {
         if (response.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error();
         const { error } = schemas.Error.parse(await response.json());
         if (controller.signal.aborted) return;
         if (error.code === "preference_pending") {
           return setIssue("An earlier confirmation is pending. Wait for it to finish. If needed, reconcile on the original page. If that page was closed or reloaded, consult the operator.");
         }
+        if (action === "/prepare-delete") throw new Error();
         if (error.code === "unchanged") return setIssue("This response style is already saved. Edit the proposal.");
         if (error.code === "source_review_required") return setIssue("Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.");
         throw new Error();
+      }
+      if (preview) {
+        if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error();
+        const value = await response.json();
+        if (controller.signal.aborted) return;
+        const reply = action === "/preview-delete" ? previewReply.parse(value) : deleteReviewReply.parse(value);
+        const target = "current" in reply ? reply.current : reply;
+        if (target.id !== preview.id || target.revision !== preview.revision || target.text !== preview.text) throw new Error();
+        if ("current" in reply) {
+          const remaining = Date.parse(reply.expires_at) - Date.now();
+          if (reply.warning !== reviewWarning || remaining <= 0 || remaining > 300_000) throw new Error();
+          return setReview(reply);
+        }
+        if (reply.warning !== deletionWarning) throw new Error();
+        setPreviewed(true);
+        return setStatus(deletionWarning);
       }
       if (response.status === 400 || response.status === 413) return setIssue("Check the proposed text and shorten it if needed.");
       if (response.status !== 200) throw new Error();
@@ -244,7 +261,8 @@ function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Se
       if (controller.signal.aborted) return;
       setStatus("");
       setResult(undefined);
-      setIssue(preview ? "Deletion preview unavailable. Check the response style and try again." :
+      setIssue(action === "/prepare-delete" ? "Deletion review unavailable. Check the response style and try again." :
+        preview ? "Deletion preview unavailable. Check the response style and try again." :
         action === "/cancel" ? "Cancellation unconfirmed. The review may remain until expiry." :
         action === "/prepare" ? "Review unavailable. Check the response style and try again." : "Response style unavailable. Try again.");
     } finally {
@@ -265,6 +283,7 @@ function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Se
       <textarea id="proposed-style" rows={3} value={draft} disabled={locked} autoComplete="off"
         onChange={(event) => {
           setDraft(event.target.value);
+          setPreviewed(false);
           setReview(undefined);
           setStatus("");
           setIssue("");
@@ -283,14 +302,22 @@ function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Se
       <div>ID <code>{current.id}</code></div>
       <div>Revision <code>{current.revision}</code></div>
     </div>}
-    {canReview && canPreview && result?.state === "live" && !recovering &&
-      <button type="button" className="quiet" aria-disabled={locked} onClick={() => void request("/preview-delete", result)}>Preview response style deletion</button>}
+    {canReview && canPreview && result?.state === "live" && !recovering && <>
+      <button type="button" className="quiet" aria-disabled={locked} onClick={() => void request("/preview-delete", result)}>Preview response style deletion</button>
+      {canReviewDeletion && previewed &&
+        <button type="button" className="quiet" onClick={() => void request("/prepare-delete", result)}>Prepare deletion review</button>}
+    </>}
     {review && <>
-      <h4>Proposed response style</h4>
-      <p className="record-text">{review.text}</p>
+      {"action" in review ? <>
+        <h4>Deletion review</h4>
+        <p className="notice" role="status">{review.warning}</p>
+      </> : <>
+        <h4>Proposed response style</h4>
+        <p className="record-text">{review.text}</p>
+      </>}
       <p role="status">Review expires at <time dateTime={review.expires_at}>{review.expires_at}</time>.</p>
       <button type="button" onClick={() => void request("/cancel")}>Cancel review</button>
-      {confirmation.enabled && <button type="button" className="primary" disabled={confirmation.busy}
+      {"text" in review && confirmation.enabled && <button type="button" className="primary" disabled={confirmation.busy}
         onClick={() => {
           const { current, handle } = review;
           setReview(undefined);
@@ -300,8 +327,8 @@ function Preference({ csrf, onExpired, canReview, canPreview, confirmation }: Se
   </div>;
 }
 
-export function Assistant({ csrf, onExpired, preference, preferenceReview, preferenceDeletePreview, confirmation }: Session & {
-  preference: boolean; preferenceReview: boolean; preferenceDeletePreview: boolean; confirmation: Confirmation;
+export function Assistant({ csrf, onExpired, preference, preferenceReview, preferenceDeletePreview, preferenceDeleteReview, confirmation }: Session & {
+  preference: boolean; preferenceReview: boolean; preferenceDeletePreview: boolean; preferenceDeleteReview: boolean; confirmation: Confirmation;
 }) {
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
@@ -362,6 +389,6 @@ export function Assistant({ csrf, onExpired, preference, preferenceReview, prefe
         {item.source_ref && <div>Source <code>{item.source_ref}</code></div>}
         {item.revision && <Inspect id={item.id} revision={item.revision} csrf={csrf} onExpired={onExpired} />}
       </li>)}</ol>)}
-    {preference && <Preference csrf={csrf} onExpired={onExpired} canReview={preferenceReview} canPreview={preferenceDeletePreview} confirmation={confirmation} />}
+    {preference && <Preference csrf={csrf} onExpired={onExpired} canReview={preferenceReview} canPreview={preferenceDeletePreview} canReviewDeletion={preferenceDeleteReview} confirmation={confirmation} />}
   </section>;
 }

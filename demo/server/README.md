@@ -116,7 +116,7 @@ A missing, retired or changed target returns 404. Check the preference again. Fo
 
 ## Prepare and cancel a deletion review
 
-Use this host API to review a possible deletion in a private demo session. The dashboard offers only the [read-only preview](#preview-response-style-deletion). Leave `DEMO_PREFERENCE_DELETE_CONFIRM` unset to allow only review and cancellation of deletions. Enabling saves alone grants no deletion access through this workflow.
+Use this host API to review a possible deletion in a private demo session. With review preparation enabled, session creation and refresh include `preferenceDeleteReview: true` so the [dashboard](../../docs/demo.md#prepare-and-cancel-a-deletion-review) can prepare and cancel a review after preview. The host checks each request independently of the visibility flag. Leave `DEMO_PREFERENCE_DELETE_CONFIRM` unset to allow only review and cancellation of deletions. Enabling saves alone grants no deletion access through this workflow.
 
 1. Enable [review preparation](#prepare-and-cancel-a-response-style-review) and check a saved synthetic response style. From the configured origin, send `POST /api/demo/assistant/preference/prepare-delete` with the session cookie, current `X-Memory-CSRF`, no query parameters and only `{"id":"<record UUID>","revision":"<revision UUID>"}` as JSON.
 2. Expect 200 with `action` set to `delete`, the live `current` record (state, ID, revision and text), a `warning`, a private `handle` and the UTC deadline `expires_at`. Compare the text and revision. Deletion would remove the text, evidence and retained history and permanently retire the key. The review neither checks holds nor reserves the revision.

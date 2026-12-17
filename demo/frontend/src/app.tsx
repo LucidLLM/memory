@@ -5,7 +5,7 @@ import { Assistant, sendApproval, type Approval, type ApprovalResult } from "./a
 import { focusControl } from "./focus.js";
 
 type Alias = "Mira" | "Riley";
-type Session = { alias: Alias; userId: string; csrf: string; generation: string; assistant?: boolean; preference?: boolean; preferenceReview?: boolean; preferenceDeletePreview?: boolean; preferenceConfirm?: boolean };
+type Session = { alias: Alias; userId: string; csrf: string; generation: string; assistant?: boolean; preference?: boolean; preferenceReview?: boolean; preferenceDeletePreview?: boolean; preferenceDeleteReview?: boolean; preferenceConfirm?: boolean };
 type Notice = { message: string; requestId?: string };
 type Intent = { text: string; metadata: string; sourceRef: string; key: string };
 type ApprovedMemory = { id: string; revision: string };
@@ -144,7 +144,8 @@ export function App() {
         <Workspace key={session.generation} userId={session.userId} onExpired={expire} onWritePending={setWritePending}
           assistantCsrf={session.assistant === true ? session.csrf : undefined}
           preference={session.preference === true} preferenceReview={session.preferenceReview === true}
-          preferenceDeletePreview={session.preferenceDeletePreview === true} preferenceConfirm={session.preferenceConfirm === true} />
+          preferenceDeletePreview={session.preferenceDeletePreview === true} preferenceDeleteReview={session.preferenceDeleteReview === true}
+          preferenceConfirm={session.preferenceConfirm === true} />
       </MemoryProvider>}
     </main>
   </>;
@@ -173,8 +174,8 @@ function SearchResults({ userId, term, sourceRef, createdFrom, metadataEquals, e
   return null;
 }
 
-function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preference, preferenceReview, preferenceDeletePreview, preferenceConfirm }: {
-  assistantCsrf: string | undefined; preference: boolean; preferenceReview: boolean; preferenceDeletePreview: boolean; preferenceConfirm: boolean;
+function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preference, preferenceReview, preferenceDeletePreview, preferenceDeleteReview, preferenceConfirm }: {
+  assistantCsrf: string | undefined; preference: boolean; preferenceReview: boolean; preferenceDeletePreview: boolean; preferenceDeleteReview: boolean; preferenceConfirm: boolean;
   userId: string; onExpired: () => void; onWritePending: (pending: boolean) => void;
 }) {
   const client = useMemoryClient();
@@ -535,7 +536,7 @@ function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preferenc
     {feedback && <p className="feedback" role="status">{feedback}</p>}
     {notice && <NoticeBox notice={notice} />}
     {assistantCsrf && <Assistant key={revision} csrf={assistantCsrf} onExpired={onExpired}
-      preference={preference} preferenceReview={preferenceReview} preferenceDeletePreview={preferenceDeletePreview}
+      preference={preference} preferenceReview={preferenceReview} preferenceDeletePreview={preferenceDeletePreview} preferenceDeleteReview={preferenceDeleteReview}
       confirmation={{ enabled: preferenceConfirm, busy, result: approvalResult, approve, clear: () => setApprovalResult(undefined) }} />}
     <div className="grid">
       <div className="stack">
