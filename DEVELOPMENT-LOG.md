@@ -1,5 +1,9 @@
 # Development log
 
+## Reviewed preference changes in the server-side SDKs
+
+The development [Node](docs/sdk-typescript.md#apply-a-reviewed-preference) and [Python](docs/sdk-python.md#apply-a-reviewed-preference) clients now apply one explicitly reviewed change through HTTP v1 on schema 27. The host owns confirmation and saves the original input and request key for recovery. [Shared vectors](tests/fixtures/contracts/assistant.json) exercise request validation and receipt matching in the [SDK tests](docs/development.md#check-matrix), including malformed guards and mismatched revisions. Unsupported routes fail without a fallback. The browser and dashboard assistant gain no write access.
+
 ## Reviewed preference changes over HTTP
 
 The development service now accepts [reviewed preferences](docs/api.md#apply-a-reviewed-preference) on schema 27. [Review existing writer credentials before upgrade](docs/operations.md#upgrade-and-rollback). [HTTP and PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover authority changes during dispatch, atomic rollback, conflicts, concurrent replay and recovery after rotation. SDK writes and dashboard confirmation remain pending.

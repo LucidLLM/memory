@@ -1,8 +1,8 @@
 import {
-  isCompleteAuditEventRange, schemas, type AuditEventHeader as WireAuditEventHeader, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
+  isCompleteAuditEventRange, matchesAssistantApplyReceipt, schemas, type AuditEventHeader as WireAuditEventHeader, type RevisionEvidence as WireRevisionEvidence, type Memory as WireMemory, type PreviousVersion as WireVersion,
 } from "@lucidllm/memory-contracts";
 import { requester } from "./transport.js";
-import { MemoryApiError, type AuditEventHeader, type Memory, type MemoryAssistantClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
+import { MemoryApiError, type AuditEventHeader, type Memory, type MemoryAssistantWriteClient, type MemoryEvidenceWithdrawalClient, type PreviousVersion, type RevisionEvidence,
   type RequestOptions, type SearchInput, type SearchMode, type SearchResult, type SemanticSearchInput } from "./types.js";
 
 function fields(input: object, allowed: readonly string[]): void {
@@ -62,7 +62,7 @@ function auditEventHeader(item: WireAuditEventHeader): AuditEventHeader {
     principalId: item.principal_id, previousHash: item.previous_hash, eventHash: item.event_hash };
 }
 
-export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryAssistantClient, "resolveAssistantKey" | "getAuditEventRange" | "getAuditEventHeader" | "setHistoryHold" | "pruneHistory" | "eraseMemory"> {
+export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryAssistantWriteClient, "resolveAssistantKey" | "applyAssistantWrite" | "getAuditEventRange" | "getAuditEventHeader" | "setHistoryHold" | "pruneHistory" | "eraseMemory"> {
   return {
     async resolveAssistantKey(input, options) {
       fields(input, ["userId", "namespace", "key"]);
@@ -70,6 +70,17 @@ export function serverMethods(send: ReturnType<typeof requester>): Pick<MemoryAs
         user_id: input.userId, namespace: input.namespace, key: input.key,
       });
       return send("resolveAssistantKey", { body, decode: (value) => schemas.AssistantResolveResult.parse(value) }, options);
+    },
+    async applyAssistantWrite(input, options) {
+      fields(input, ["userId", "namespace", "key", "actor", "expiresAt", "action", "expected", "text", "idempotencyKey"]);
+      const { userId, expiresAt, idempotencyKey, ...review } = input;
+      const body = validate(schemas.AssistantApplyInput, { ...review, user_id: userId, expires_at: expiresAt });
+      const key = validate(schemas.IdempotencyKey, idempotencyKey);
+      return send("applyAssistantWrite", { key, body, decode(value) {
+        const receipt = schemas.AssistantApplyReceipt.parse(value);
+        if (!matchesAssistantApplyReceipt(body, receipt)) throw new MemoryApiError("response");
+        return receipt;
+      } }, options);
     },
     async getAuditEventRange(input, options) {
       fields(input, ["userId", "startSequence", "endSequence"]);

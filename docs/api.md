@@ -102,7 +102,7 @@ A successful change commits one [attributed event](operations.md#mutation-audit-
 
 After a timeout, lost response or 5xx, the outcome is unknown. Retry only the saved request and key with current authority in the same session. A committed receipt replays after expiry, deletion or bearer rotation for the same principal and scope. Request keys span actions and namespaces within a workspace and user, separately from ordinary add receipts. Changing the principal or namespace returns `403 forbidden`. Changing other input under the same key returns `409 idempotency_conflict`. Equivalent UUID case in the guard is accepted.
 
-A missing, retired or mismatched target ID returns `404 not_found`, and an outdated revision returns `409 revision_conflict`. See the other [conflict codes](#errors-and-request-correlation). Older services may return 404 for the route itself. Never fall back to ordinary create, PATCH or DELETE. SDK write methods and dashboard confirmation are still pending.
+A missing, retired or mismatched target ID returns `404 not_found`, and an outdated revision returns `409 revision_conflict`. See the other [conflict codes](#errors-and-request-correlation). Older services may return 404 for the route itself. Never fall back to ordinary create, PATCH or DELETE. See the [Node](sdk-typescript.md#apply-a-reviewed-preference) and [Python](sdk-python.md#apply-a-reviewed-preference) SDK methods. The dashboard assistant remains read-only.
 
 ## Read one memory at a point in time
 

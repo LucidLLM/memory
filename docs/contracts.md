@@ -61,7 +61,7 @@ Give fixtures stable semantic names such as `add-explicit-fact`, `idempotency-co
 
 ## Assistant payloads
 
-The development service and both server-side SDKs support [assistant key resolution](api.md#resolve-an-assistant-key) on schema 27. The service also supports [applying a reviewed change](api.md#apply-a-reviewed-preference) with a required `Idempotency-Key`. This additive HTTP v1 route uses the existing schema 27 transaction. All four definitions appear in the generated references.
+The development service and both server-side SDKs support [assistant key resolution](api.md#resolve-an-assistant-key) and [applying a reviewed change](api.md#apply-a-reviewed-preference) on schema 27. Apply requires an explicit `Idempotency-Key` and uses the existing schema 27 transaction. All four definitions appear in the generated references.
 
 - `AssistantResolveInput` requires a user, namespace and lowercase UUIDv4 key. Only a live `AssistantResolveResult` carries a record ID and revision. A retired key cannot be reused.
 - `AssistantApplyInput` adds the host’s actor assertion and UTC expiry. A put requires text and either an absence guard or an exact ID and revision. A delete requires the pair and forbids text. All four payloads reject extra fields, including workspace and principal assertions.
@@ -69,7 +69,9 @@ The development service and both server-side SDKs support [assistant key resolut
 
 The [shared vectors](../tests/fixtures/contracts/assistant.json) distinguish shape checks from request and receipt comparisons. Runtime validation also enforces UTF-8 limits, nonblank strings, the signed 64-bit sequence ceiling and equality of the initial revision and ID. Expiry validation checks syntax only. The service authorizes the scope, checks replay and enforces the time window after locking.
 
-The contracts package includes four conflict codes for [reviewed preference changes](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). This expands the TypeScript `ErrorCode` union. Update exhaustive mappings when upgrading the package. The generated `x-knownCodes` list is descriptive. HTTP v1 still accepts unfamiliar error strings. [Shared SDK fixtures](../tests/fixtures/contracts/sdk-http.json) exercise these responses through mock transports, including correlation, message redaction and a single attempt. Neither SDK exposes an apply method yet.
+The contracts package includes four conflict codes for [reviewed preference changes](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery). This expands the TypeScript `ErrorCode` union. Update exhaustive mappings when upgrading the package. The generated `x-knownCodes` list is descriptive. HTTP v1 still accepts unfamiliar error strings. [Shared SDK fixtures](../tests/fixtures/contracts/sdk-http.json) exercise these responses through mock transports, including correlation, message redaction and a single attempt.
+
+The [Node client](sdk-typescript.md#apply-a-reviewed-preference) maps `userId` and `expiresAt` to `user_id` and `expires_at`. Both [Python clients](sdk-python.md#apply-a-reviewed-preference) take those wire names directly. Both SDKs send the caller’s request key only in the header and reject mismatched receipts.
 
 ## Compatibility
 

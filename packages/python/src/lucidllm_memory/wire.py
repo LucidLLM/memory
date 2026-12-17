@@ -8,11 +8,12 @@ import json
 import math
 import re
 import unicodedata
+from typing import Literal
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from .models import (
-    AssistantResolveResult, AuditEffect, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
+    AssistantApplyReceipt, AssistantResolveResult, AssistantTarget, AuditEffect, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationLineage,
     ConsolidationPreview, ConsolidationRecord, ConsolidationReplacement, DerivedProfile, EvidenceLookupPage, EvidenceMatch,
     EvidenceWithdrawalItem, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, Json, JsonObject, Memory,
     MemoryApiError, MetadataEquals, Page, PreviousResult, PreviousVersion, ProfileAttribute, ProfileEvidence, Receipt, RetentionApplyReceipt, RetentionCandidate, RetentionPreview, RetentionTarget, RevisionHistoryResult,
@@ -669,10 +670,13 @@ def _audit_sequence(value: object, *, genesis: bool = False) -> int:
     return sequence
 
 
-def resolve_assistant_key(user_id: str, namespace: str, key: str) -> RequestSpec[AssistantResolveResult]:
+def _assistant_scope(user_id: str, namespace: str, key: str) -> JsonObject:
     _require(isinstance(namespace, str) and bool(re.fullmatch(r"[a-z0-9_-]{1,64}", namespace)))
     _require(isinstance(key, str) and bool(_ASSISTANT_KEY.fullmatch(key)))
+    return {"user_id": _text(user_id, 256, user=True), "namespace": namespace, "key": key}
 
+
+def resolve_assistant_key(user_id: str, namespace: str, key: str) -> RequestSpec[AssistantResolveResult]:
     def decode(value: object) -> AssistantResolveResult:
         data = _object(value)
         state = data.get("state")
@@ -682,8 +686,52 @@ def resolve_assistant_key(user_id: str, namespace: str, key: str) -> RequestSpec
         _require(data.keys() == {"state"} and state in ("absent", "retired"))
         return AssistantResolveResult("absent" if state == "absent" else "retired")
 
-    return RequestSpec("POST", _ASSISTANT_RESOLVE, 200, decode,
-                       body={"user_id": _text(user_id, 256, user=True), "namespace": namespace, "key": key})
+    return RequestSpec("POST", _ASSISTANT_RESOLVE, 200, decode, body=_assistant_scope(user_id, namespace, key))
+
+
+def apply_assistant_write(
+    user_id: str, namespace: str, key: str, actor: str, expires_at: str, action: Literal["put", "delete"],
+    expected: Literal["absent"] | AssistantTarget, idempotency_key: str, text: str | Unset,
+) -> RequestSpec[AssistantApplyReceipt]:
+    body = _assistant_scope(user_id, namespace, key)
+    _require(isinstance(idempotency_key, str) and bool(_KEY.fullmatch(idempotency_key)))
+    _require(isinstance(actor, str) and bool(_WITHDRAWAL_ACTOR.fullmatch(actor)))
+    _date(expires_at)
+    body.update(actor=actor, expires_at=expires_at, action=action)
+    if action == "put":
+        body["text"] = _text(text, 32_768)
+    else:
+        _require(action == "delete" and isinstance(text, Unset))
+
+    if expected == "absent":
+        _require(action == "put")
+        body["expected"] = "absent"
+        target = None
+    else:
+        guard = _object(expected)
+        _require(guard.keys() == {"id", "revision"})
+        target = (_uuid(guard["id"]), _uuid(guard["revision"]))
+        body["expected"] = {"id": target[0], "revision": target[1]}
+
+    def decode(value: object) -> AssistantApplyReceipt:
+        data = _object(value)
+        _require(data.keys() == {"outcome", "id", "revision", "sequence"})
+        id, revision = _uuid(data["id"]), _uuid(data["revision"])
+        sequence = data["sequence"]
+        _audit_sequence(sequence)
+        assert isinstance(sequence, str)
+        if target is None:
+            _require(data["outcome"] == "created" and id.lower() == revision.lower())
+            return AssistantApplyReceipt("created", id, revision, sequence)
+        _require(id.lower() == target[0].lower())
+        same_revision = revision.lower() == target[1].lower()
+        if action == "delete":
+            _require(data["outcome"] == "deleted" and same_revision)
+            return AssistantApplyReceipt("deleted", id, revision, sequence)
+        _require(data["outcome"] == "corrected" and not same_revision)
+        return AssistantApplyReceipt("corrected", id, revision, sequence)
+
+    return RequestSpec("POST", "/v1/assistant/apply", 200, decode, body=body, key=idempotency_key)
 
 
 def _audit_event_header(data: JsonObject, user_id: str, sequence: str) -> AuditEventHeader:

@@ -310,6 +310,61 @@ test("assistant resolution is server-only and refuses invalid scopes, malformed 
   }
 });
 
+test("assistant apply requires an explicit key and matches the reviewed change before accepting a receipt", async () => {
+  const { schemas, pairs } = JSON.parse(await readFile("tests/fixtures/contracts/assistant.json", "utf8"));
+  const byName = Object.fromEntries(schemas.map(({ name, input }) => [name, input]));
+  const idempotencyKey = "review-17";
+  const args = ({ user_id: userId, expires_at: expiresAt, ...review }) => ({ userId, expiresAt, ...review, idempotencyKey });
+  const calls = [];
+  let next;
+  const client = createMemoryClient({ baseUrl: address, apiKey: key, fetch: async (url, init) => {
+    calls.push([url, init.method, init.headers.get("authorization"), init.headers.get("idempotency-key"), JSON.parse(init.body)]);
+    if (!next) throw new Error("Lost response");
+    return next;
+  } });
+  assert.equal(createHostMemoryClient({ basePath: "/memory-host" }).applyAssistantWrite, undefined);
+  for (const { schema, valid, input } of schemas) {
+    if (schema === "AssistantApplyInput" && !valid) {
+      await assert.rejects(client.applyAssistantWrite(args(input)), { kind: "validation" });
+    }
+  }
+  const create = args(byName.create);
+  for (const change of [{ idempotencyKey: undefined }, { idempotencyKey: null }, { idempotencyKey: "bad key" },
+    { action: "patch" }, { namespace: "UPPER" }, { key: "invalid" }, { text: null }, { userId: null }]) {
+    await assert.rejects(client.applyAssistantWrite({ ...create, ...change }), { kind: "validation" });
+  }
+  await assert.rejects(client.applyAssistantWrite(create, { signal: AbortSignal.abort() }), { kind: "cancelled" });
+  assert.deepEqual(calls, []);
+  const checkCall = (input) => assert.deepEqual(calls.splice(0), [
+    [address + "/v1/assistant/apply", "POST", "Bearer " + key, idempotencyKey, input],
+  ]);
+  for (const { request, receipt, matches } of pairs) {
+    next = response(200, byName[receipt]);
+    const result = client.applyAssistantWrite(args(byName[request]));
+    if (matches) assert.deepEqual(await result, byName[receipt]);
+    else await assert.rejects(result, { kind: "response", requestId: sampleId, retryable: false });
+    checkCall(byName[request]);
+  }
+  for (const { schema, valid, input } of schemas) {
+    if (schema !== "AssistantApplyReceipt" || valid) continue;
+    const request = { created: byName.create, deleted: byName.delete }[input.outcome] ?? byName.correct;
+    next = response(200, input);
+    await assert.rejects(client.applyAssistantWrite(args(request)), { kind: "response", requestId: sampleId });
+    checkCall(request);
+  }
+  for (const [status, code] of [[403, "forbidden"], [404, "not_found"], [409, "idempotency_conflict"], [503, "unavailable"]]) {
+    next = response(status, { error: { code, message: "Rejected.", request_id: sampleId } });
+    await assert.rejects(client.applyAssistantWrite(create), { kind: "http", status, code, retryable: false });
+    checkCall(byName.create);
+  }
+  next = undefined;
+  await assert.rejects(client.applyAssistantWrite(create), { kind: "network", retryable: false });
+  checkCall(byName.create);
+  next = response(200, byName.created);
+  assert.deepEqual(await client.applyAssistantWrite(create), byName.created);
+  checkCall(byName.create);
+});
+
 test("TypeScript executes shared routes, status and cross-language mapping vectors", async () => {
   for (const vector of fixture.vectors) {
     const incoming = vector.response;

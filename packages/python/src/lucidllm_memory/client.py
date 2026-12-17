@@ -3,13 +3,13 @@
 import asyncio
 import builtins
 from collections.abc import Callable, Coroutine
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import httpx
 
 from . import wire
 from .models import (
-    AssistantResolveResult, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
+    AssistantApplyReceipt, AssistantResolveResult, AssistantTarget, AuditEvent, AuditEventHeader, ConsolidationCandidates, ConsolidationDecision, ConsolidationDecisionReceipt, ConsolidationPreview, DerivedProfile, EvidenceLookupPage,
     EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, EvidenceWithdrawalTarget, FilteredSemanticIndexCoverage, HistoryHoldReceipt, HistoryPruneReceipt, JsonObject, Memory, MemoryApiError, MetadataEquals, Page, Patch, PreviousResult,
     Receipt, RetentionApplyReceipt, RetentionPreview, RetentionTarget, RevisionHistoryResult, SearchMode, SearchResult, SemanticIndexCoverage, SemanticIndexReceipt, Status,
 )
@@ -209,6 +209,14 @@ class AsyncMemoryClient:
     ) -> AssistantResolveResult:
         return await self._request(wire.resolve_assistant_key, user_id, namespace, key, timeout=timeout)
 
+    async def apply_assistant_write(
+        self, *, user_id: str, namespace: str, key: str, actor: str, expires_at: str, action: Literal["put", "delete"],
+        expected: Literal["absent"] | AssistantTarget, idempotency_key: str, text: str | Unset = UNSET,
+        timeout: float | None = None,
+    ) -> AssistantApplyReceipt:
+        return await self._request(wire.apply_assistant_write, user_id, namespace, key, actor, expires_at,
+                                   action, expected, idempotency_key, text, timeout=timeout)
+
     async def get_audit_event_range(
         self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,
     ) -> builtins.list[AuditEvent]:
@@ -392,6 +400,15 @@ class MemoryClient:
         self, *, user_id: str, namespace: str, key: str, timeout: float | None = None,
     ) -> AssistantResolveResult:
         return self._run(self._async.resolve_assistant_key, user_id=user_id, namespace=namespace, key=key, timeout=timeout)
+
+    def apply_assistant_write(
+        self, *, user_id: str, namespace: str, key: str, actor: str, expires_at: str, action: Literal["put", "delete"],
+        expected: Literal["absent"] | AssistantTarget, idempotency_key: str, text: str | Unset = UNSET,
+        timeout: float | None = None,
+    ) -> AssistantApplyReceipt:
+        return self._run(self._async.apply_assistant_write, user_id=user_id, namespace=namespace, key=key, actor=actor,
+                         expires_at=expires_at, action=action, expected=expected, idempotency_key=idempotency_key,
+                         text=text, timeout=timeout)
 
     def get_audit_event_range(
         self, *, user_id: str, start_sequence: str, end_sequence: str, timeout: float | None = None,

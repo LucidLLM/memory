@@ -1200,6 +1200,21 @@
           ]
         }
       ]
+    },
+    "2be5a5c5c8287d0b15ad56a01cbc0d6e53a0be7e396455f077257b91207edcfe": {
+      "reviews": [
+        {
+          "owners": [
+            81
+          ],
+          "anchors": {
+            "81": 2
+          },
+          "checks": [
+            "assistant apply requires an explicit key and matches the reviewed change before accepting a receipt"
+          ]
+        }
+      ]
     }
   },
   "packages/client/src/transport.ts": {

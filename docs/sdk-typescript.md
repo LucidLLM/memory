@@ -24,6 +24,7 @@ Construction validates configuration without making a network call. The factory 
 | `health(options?)` | Deadline and abort options. | Typed process liveness response. |
 | `ready(options?)` | Deadline and abort options. | Typed service readiness response. |
 | `resolveAssistantKey(input, options?)` | Node only. `userId`, `namespace` and lowercase UUIDv4 `key` with an `assistant_writer` credential. | [`AssistantResolveResult`](api.md#resolve-an-assistant-key) with state `absent`, `retired` or `live`. |
+| `applyAssistantWrite(input, options?)` | Node only. [Reviewed change](#apply-a-reviewed-preference) with an explicit `idempotencyKey` in the input. | `AssistantApplyReceipt` with outcome, ID, revision and decimal sequence string. |
 | `getAuditEventRange(input, options?)` | Explicit `userId`, exclusive `startSequence` and inclusive `endSequence` as decimal strings and a subject-bound auditor bearer. | Ordered `AuditEvent[]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
 | `getAuditEventHeader(input, options?)` | Explicit `userId`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, occurrence time, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(input, options?)` | Explicit `userId`, `text` and optional `metadata`, `sourceRef` and `evidenceRefs`. An optional `idempotencyKey` resides in request options. | Accepted `{ id, createdAt }` receipt or a replay of it. |
@@ -66,6 +67,23 @@ if (result.state === "live") {
   // Check both values against a separately authorized read before review.
 }
 ```
+
+## Apply a reviewed preference
+
+Use the development SDK and a schema 27 service that supports [apply](api.md#apply-a-reviewed-preference). The Node factory returns `MemoryAssistantWriteClient`, which extends `MemoryAssistantClient`. The browser client exposes neither assistant method. Keep the dedicated writer credential in the trusted host.
+
+After [explicit confirmation](decisions/0003-reviewed-assistant-writes.md#who-can-approve-a-change), dispatch the saved `AssistantApplyInput`. For a correction, the saved fields look like this.
+
+```ts
+const receipt = await assistantClient.applyAssistantWrite({
+  userId, namespace: "preferences", key, actor, expiresAt, idempotencyKey,
+  action: "put", expected: { id, revision }, text,
+});
+```
+
+Use the stable logical `key` and a separate fresh request key per review. Save the expiry as a UTC string with milliseconds ending in `Z`. To create, use `expected: "absent"` with a put. To delete, use `action: "delete"` with the exact ID and revision and omit `text`.
+
+The SDK makes one attempt and checks the receipt against the action and guard. A timeout, lost reply, cancellation after dispatch, invalid receipt or 5xx leaves the outcome uncertain. [Recover](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery) only with current authority in the same session and the exact saved input, including the request key and expiry. An expired review can still recover a committed receipt. An older service may return 404. Never fall back to ordinary memory writes.
 
 ## Explain a search
 

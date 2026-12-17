@@ -1,6 +1,6 @@
 # Reviewed writes for one assistant fact
 
-**Development service on schema 27.** HTTP v1 supports [key resolution](../api.md#resolve-an-assistant-key) and [reviewed changes](../api.md#apply-a-reviewed-preference). Both server-side SDKs support resolution only. SDK writes and host confirmation remain proposals. The [read-only decision](0002-assistant-writes.md) still applies to the dashboard assistant. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
+**Development service on schema 27.** HTTP v1 supports [key resolution](../api.md#resolve-an-assistant-key) and [reviewed changes](../api.md#apply-a-reviewed-preference). The development [Node](../sdk-typescript.md#apply-a-reviewed-preference) and [Python](../sdk-python.md#apply-a-reviewed-preference) SDKs expose both operations. Dashboard confirmation remains a proposal. The [read-only decision](0002-assistant-writes.md) still applies to the dashboard assistant. Start with one text preference per logical key. Keep ordinary records, bulk changes, extraction and administrative erasure outside this workflow.
 
 ## Who can approve a change
 

@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from lucidllm_memory import (
-    AssistantResolveResult, AsyncMemoryClient, AuditEvent, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
+    AssistantApplyReceipt, AssistantResolveResult, AsyncMemoryClient, AuditEvent, AuditEventHeader, EvidenceWithdrawalPreview, EvidenceWithdrawalReceipt, HistoryHoldReceipt, HistoryPruneReceipt, MemoryApiError, MemoryClient,
     SearchExplanation,
 )
 
@@ -220,6 +220,85 @@ def test_assistant_resolution_refuses_invalid_scope_malformed_results_and_unsupp
             assert failure.value.kind == "http" and failure.value.code == code
             assert failure.value.status == status and failure.value.retryable == (status == 503)
             assert calls == [("POST", "/memory-host/v1/assistant/resolve")]
+
+
+def test_assistant_apply_requires_a_key_and_matches_the_review_before_accepting_a_receipt():
+    vectors = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/contracts/assistant.json").read_text())
+    cases = {case["name"]: case["input"] for case in vectors["schemas"]}
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path, request.url.query, request.headers.get("authorization"),
+                      request.headers.get("idempotency-key"), json.loads(request.content)))
+        if status is None:
+            raise httpx.ReadError("Lost response")
+        return reply(status, body)
+
+    def check_call(payload):
+        assert calls == [("POST", "/memory-host/v1/assistant/apply", b"", "Bearer " + _KEY, "review-17", payload)]
+        calls.clear()
+
+    create = {**cases["create"], "idempotency_key": "review-17"}
+    with MemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(TypeError):
+            client.apply_assistant_write(**cases["create"])
+        for case in vectors["schemas"]:
+            if case["schema"] != "AssistantApplyInput" or case["valid"]:
+                continue
+            if case["name"] in ("asserted-principal", "apply-asserted-workspace", "missing-actor"):
+                with pytest.raises(TypeError):
+                    client.apply_assistant_write(**case["input"], idempotency_key="review-17")
+            else:
+                with pytest.raises(MemoryApiError) as failure:
+                    client.apply_assistant_write(**case["input"], idempotency_key="review-17")
+                assert failure.value.kind == "validation"
+        for change in ({"idempotency_key": None}, {"idempotency_key": "bad key"}, {"action": "patch"},
+                       {"namespace": "UPPER"}, {"key": "invalid"}, {"text": None}, {"user_id": None}):
+            with pytest.raises(MemoryApiError) as failure:
+                client.apply_assistant_write(**{**create, **change})
+            assert failure.value.kind == "validation"
+        assert not calls
+        status = 200
+        for case in vectors["schemas"]:
+            if case["schema"] != "AssistantApplyReceipt" or case["valid"]:
+                continue
+            body = case["input"]
+            request = cases[{"created": "create", "deleted": "delete"}.get(body["outcome"], "correct")]
+            with pytest.raises(MemoryApiError) as failure:
+                client.apply_assistant_write(**request, idempotency_key="review-17")
+            assert failure.value.kind == "response" and failure.value.request_id == _ID
+            check_call(request)
+        for status, code in ((403, "forbidden"), (404, "not_found"), (409, "idempotency_conflict"), (503, "unavailable")):
+            body = {"error": {"code": code, "message": "Rejected.", "request_id": _ID}}
+            with pytest.raises(MemoryApiError) as failure:
+                client.apply_assistant_write(**create)
+            assert failure.value.kind == "http" and failure.value.code == code
+            assert failure.value.status == status and not failure.value.retryable
+            check_call(cases["create"])
+        status = None
+        with pytest.raises(MemoryApiError) as failure:
+            client.apply_assistant_write(**create)
+        assert failure.value.kind == "network" and not failure.value.retryable
+        check_call(cases["create"])
+        status, body = 200, cases["created"]
+        assert client.apply_assistant_write(**create) == AssistantApplyReceipt(**body)
+        check_call(cases["create"])
+
+    async def exercise():
+        nonlocal body
+        async with AsyncMemoryClient(base_url=_BASE, api_key=_KEY, transport=httpx.MockTransport(handler)) as client:
+            for pair in vectors["pairs"]:
+                request, body = cases[pair["request"]], cases[pair["receipt"]]
+                result = client.apply_assistant_write(**request, idempotency_key="review-17")
+                if pair["matches"]:
+                    assert await result == AssistantApplyReceipt(**body)
+                else:
+                    with pytest.raises(MemoryApiError) as failure:
+                        await result
+                    assert failure.value.kind == "response" and failure.value.request_id == _ID
+                check_call(request)
+
+    asyncio.run(exercise())
 
 
 def test_erase_validates_review_and_replays_with_the_original_key():
