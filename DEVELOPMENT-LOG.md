@@ -1,5 +1,9 @@
 # Development log
 
+## Confirm and recover a reviewed response style deletion
+
+The [demo host](demo/server/README.md#confirm-and-recover-a-deletion) can delete one reviewed response style with separate operator opt-in and explicit session approval. The dashboard preview stays read-only. [Host tests](tests/demo.test.mjs) cover action and session isolation, holds, stale revisions, lost replies, exact replay and receipt checks. A temporary hold or early expiry on retry leaves the original deletion available for reconciliation.
+
 ## Prepare and cancel a response style deletion review
 
 The [demo host](demo/server/README.md#prepare-and-cancel-a-deletion-review) can hold a proposed deletion for one session after rechecking the live revision. The dashboard preview remains read-only. [Host tests](tests/demo.test.mjs) cover cancellation, expiry, replacement across review types, session isolation and rejection of deletion handles during confirmation and reconciliation.

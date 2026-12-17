@@ -12,7 +12,8 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
   const miraId = env.DEMO_PREFERENCE_MIRA_PRINCIPAL_ID;
   const rileyId = env.DEMO_PREFERENCE_RILEY_PRINCIPAL_ID;
   const confirm = env.DEMO_PREFERENCE_CONFIRM;
-  if ([directory, workspace, pin, mira, riley, miraId, rileyId, confirm].every((value) => value === undefined)) return {};
+  const confirmDelete = env.DEMO_PREFERENCE_DELETE_CONFIRM;
+  if ([directory, workspace, pin, mira, riley, miraId, rileyId, confirm, confirmDelete].every((value) => value === undefined)) return {};
 
   const invalid = new Error("Check the demo preference mapping, assistant settings and separate credentials.");
   if (!directory || !workspace || !pin || !mira || !riley || !env.DEMO_ASSISTANT_API_KEY ||
@@ -24,7 +25,10 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
     const rileyClient = createMemoryClient({ baseUrl, apiKey: riley, timeoutMs: 3_000 });
     const writer = (userId: string) => userId === "demo-mira" ? miraClient : rileyClient;
     const review = miraId !== undefined || rileyId !== undefined;
-    if (confirm !== undefined && (confirm !== "true" || !review)) throw invalid;
+    const apply = (input: AssistantApplyInput) => writer(input.userId).applyAssistantWrite(input);
+    for (const setting of [confirm, confirmDelete]) {
+      if (setting !== undefined && (setting !== "true" || !review)) throw invalid;
+    }
     if (review) {
       schemas.AuditEventHeader.shape.principal_id.parse(miraId);
       schemas.AuditEventHeader.shape.principal_id.parse(rileyId);
@@ -37,11 +41,8 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
           return { workspace, principal, key };
         },
       } : {}),
-      ...(confirm ? {
-        applyPreference(input: AssistantApplyInput) {
-          return writer(input.userId).applyAssistantWrite(input);
-        },
-      } : {}),
+      ...(confirm ? { applyPreference: apply } : {}),
+      ...(confirmDelete ? { applyPreferenceDelete: apply } : {}),
       resolvePreference(userId: string) {
         const key = preferenceKey(directory, workspace, pin, userId);
         return writer(userId).resolveAssistantKey({ userId, namespace: "preferences", key });

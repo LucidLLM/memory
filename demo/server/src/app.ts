@@ -24,7 +24,7 @@ type Review = {
   handle: string; scope: PreferenceScope; requestKey: string;
   input: AssistantApplyInput; expires: number; timer: NodeJS.Timeout;
 };
-type Dispatch = Pick<Review, "handle" | "scope"> & (
+type Dispatch = Pick<Review, "handle" | "scope"> & Pick<AssistantApplyInput, "action"> & (
   | { state: "sending" | "unknown"; review: Review }
   | { state: "saved"; receipt: AssistantApplyReceipt }
 );
@@ -42,6 +42,7 @@ export type DemoOptions = {
   resolvePreference?: (userId: string) => Promise<AssistantResolveResult>;
   preferenceScope?: (userId: string) => PreferenceScope;
   applyPreference?: MemoryAssistantWriteClient["applyAssistantWrite"];
+  applyPreferenceDelete?: MemoryAssistantWriteClient["applyAssistantWrite"];
   sessionTtlMs?: number;
   now?: () => number;
   log?: (event: Event) => void;
@@ -62,12 +63,13 @@ const messages: Record<string, string> = {
   retention_conflict: "A reviewed memory no longer matches the retention selector.",
   consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
   revision_conflict: "This memory changed before the edit could be applied.",
+  history_hold: "A history hold prevents deletion. Check with the operator before reviewing again.",
   invalid_cursor: "The page cursor is no longer valid.",
   unavailable: "The Memory service is unavailable.",
   source_review_required: "Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.",
   unchanged: "The proposed text already matches the saved preference.",
   preference_pending: "Wait for the previous confirmation or reconcile its outcome.",
-  outcome_unknown: "The change may have been saved. Reconcile the same review in this session.",
+  outcome_unknown: "The change may have taken effect. Reconcile the same review in this session.",
   key_taken: "This response style is no longer available for creation.",
   review_expired: "The review expired. Check the current response style again.",
   semantic_unavailable: "Semantic retrieval is unavailable.",
@@ -329,10 +331,14 @@ export function createDemoApp(options: DemoOptions) {
   const proposal = schemas.Memory.pick({ text: true }).strict();
   const reviewHandle = proposal.omit({ text: true }).extend({ handle: schemas.AssistantResolveInput.shape.key });
 
-  const conflicts = new Set(["key_taken", "revision_conflict", "source_review_required", "unchanged", "review_expired"]);
-  for (const action of ["/confirm", "/reconcile"]) {
-    endpoint("post", preference + action, async (request, response) => {
-      const { assistant, assistantReader, resolvePreference, preferenceScope, applyPreference } = options;
+  const putConflicts = new Set(["key_taken", "revision_conflict", "source_review_required", "unchanged", "review_expired"]);
+  for (const [path, action, retry] of [
+    ["/confirm", "put", false], ["/reconcile", "put", true],
+    ["/confirm-delete", "delete", false], ["/reconcile-delete", "delete", true],
+  ] as const) {
+    endpoint("post", preference + path, async (request, response) => {
+      const { assistant, assistantReader, resolvePreference, preferenceScope } = options;
+      const applyPreference = action === "delete" ? options.applyPreferenceDelete : options.applyPreference;
       if (!assistant || !assistantReader || !resolvePreference || !preferenceScope || !applyPreference) throw missing();
       const hit = find(request);
       if (!hit) throw noSession();
@@ -340,11 +346,10 @@ export function createDemoApp(options: DemoOptions) {
       sameOrigin(request, session);
       noQuery(request);
       const { handle } = validate(reviewHandle, await readProtectedJson(request, response, session));
-      const retry = action === "/reconcile";
       const saved = retry ? session.dispatch : session.review;
       if (saved?.handle !== handle) throw missing();
-      // Only a put can enter dispatch. A deletion review remains cancellable.
-      if ("input" in saved && saved.input.action !== "put") throw missing();
+      // Keep the action bound to the handle even after dropping the reviewed payload.
+      if (("input" in saved ? saved.input.action : saved.action) !== action) throw missing();
       const { scope } = saved;
       try {
         const current = preferenceScope(session.userId);
@@ -372,7 +377,8 @@ export function createDemoApp(options: DemoOptions) {
         review = saved;
         review.timer = setTimeout(() => remove(hit.token, session), session.expires - now).unref();
       }
-      session.dispatch = { state: "sending", handle, scope, review };
+      const pastDeadline = clock() >= review.expires;
+      session.dispatch = { state: "sending", handle, scope, action, review };
       let receipt: AssistantApplyReceipt;
       try {
         const { user_id, expires_at, ...change } = structuredClone(review.input);
@@ -382,10 +388,13 @@ export function createDemoApp(options: DemoOptions) {
         if (!matchesAssistantApplyReceipt(review.input, receipt)) throw new Error();
       } catch (error) {
         if (find(request)?.state !== session) throw noSession();
-        // A denied replay cannot settle an earlier request whose response was lost.
+        // A retry can overtake the original. Holds can lift, and an early expiry
+        // can mean the deadline is still too far ahead of the service clock.
         if (error instanceof MemoryApiError && error.kind === "http" && (
           (!retry && [400, 401, 403, 404, 409, 413, 415].includes(error.status ?? 0)) ||
-          (error.status === 409 && conflicts.has(error.code ?? ""))
+          (error.status === 409 && (action === "put"
+            ? putConflicts.has(error.code ?? "")
+            : error.code === "revision_conflict" || (error.code === "review_expired" && pastDeadline)))
         )) {
           clearTimeout(review.timer);
           delete session.dispatch;
@@ -396,7 +405,7 @@ export function createDemoApp(options: DemoOptions) {
       }
       if (find(request)?.state !== session) throw noSession();
       clearTimeout(review.timer);
-      session.dispatch = { state: "saved", handle, scope, receipt };
+      session.dispatch = { state: "saved", handle, scope, action, receipt };
       response.json(receipt);
     });
   }
