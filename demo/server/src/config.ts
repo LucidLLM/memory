@@ -1,3 +1,4 @@
+import { schemas } from "@lucidllm/memory-contracts";
 import { preferenceKey } from "./preference-keys.js";
 import { assistantConfig } from "./assistant.js";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
@@ -8,7 +9,9 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
   const pin = env.DEMO_PREFERENCE_PIN;
   const mira = env.DEMO_PREFERENCE_MIRA_API_KEY;
   const riley = env.DEMO_PREFERENCE_RILEY_API_KEY;
-  if ([directory, workspace, pin, mira, riley].every((value) => value === undefined)) return {};
+  const miraId = env.DEMO_PREFERENCE_MIRA_PRINCIPAL_ID;
+  const rileyId = env.DEMO_PREFERENCE_RILEY_PRINCIPAL_ID;
+  if ([directory, workspace, pin, mira, riley, miraId, rileyId].every((value) => value === undefined)) return {};
 
   const invalid = new Error("Check the demo preference mapping, assistant settings and separate credentials.");
   if (!directory || !workspace || !pin || !mira || !riley || !env.DEMO_ASSISTANT_API_KEY ||
@@ -18,7 +21,19 @@ function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
     preferenceKey(directory, workspace, pin, "demo-mira");
     const resolveMira = createMemoryClient({ baseUrl, apiKey: mira, timeoutMs: 3_000 }).resolveAssistantKey;
     const resolveRiley = createMemoryClient({ baseUrl, apiKey: riley, timeoutMs: 3_000 }).resolveAssistantKey;
+    const review = miraId !== undefined || rileyId !== undefined;
+    if (review) {
+      schemas.AuditEventHeader.shape.principal_id.parse(miraId);
+      schemas.AuditEventHeader.shape.principal_id.parse(rileyId);
+    }
     return {
+      ...(review ? {
+        preferenceScope(userId: string) {
+          const key = preferenceKey(directory, workspace, pin, userId);
+          const principal = userId === "demo-mira" ? miraId! : rileyId!;
+          return { workspace, principal, key };
+        },
+      } : {}),
       resolvePreference(userId: string) {
         const key = preferenceKey(directory, workspace, pin, userId);
         const resolve = userId === "demo-mira" ? resolveMira : resolveRiley;

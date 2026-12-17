@@ -1796,12 +1796,208 @@ test("preference configuration pins both subjects and keeps resolver credentials
   assert.equal((await request(preferenceRoute, mira)).status, 503);
   reply = live;
   assert.deepEqual((await request(preferenceRoute, mira)).data, { ...live, text: "Synthetic preference" });
+  const principals = { DEMO_PREFERENCE_MIRA_PRINCIPAL_ID: "private-1", DEMO_PREFERENCE_RILEY_PRINCIPAL_ID: "private-2" };
+  for (const name of Object.keys(principals)) {
+    for (const invalid of [undefined, "", "bad id", "x".repeat(129)]) {
+      assert.throws(() => demoConfig({ ...settings, ...principals, [name]: invalid }), /Check the demo preference/);
+    }
+    assert.throws(() => demoConfig({ ...syntheticDemoEnv, [name]: principals[name] }), /Check the demo preference/);
+  }
+  for (const route of [preparePreference, cancelPreference]) assert.equal((await request(route, mira)).status, 404);
+  const configured = demoConfig({ ...settings, ...principals });
+  const review = await serveDemo(t, { ...configured, log: event => logs.push(event) }, "private");
+  const prepare = async alias => review(preparePreference, {
+    ...await openPreferenceSession(review, alias), body: { text: "Synthetic proposal" },
+  });
+  assert.equal((await prepare("Mira")).status, 200);
+  reply = { state: "absent" };
+  assert.equal((await prepare("Riley")).status, 200);
+  assert.ok(isDeepStrictEqual(configured.preferenceScope(actor), {
+    workspace, principal: "private-1", key: miraCall[3].key,
+  }));
+  assert.ok(isDeepStrictEqual(configured.preferenceScope("demo-riley"), {
+    workspace, principal: "private-2", key: rileyCall[3].key,
+  }));
   await rename(join(directory, "bound"), join(directory, "backup"));
   assert.equal((await request(preferenceRoute, mira)).status, 503);
+  assert.equal((await prepare("Mira")).status, 503);
+  const get = ["GET", "/v1/memories/" + id + "?user_id=" + actor, "Bearer private-reader", ""];
   assert.ok(isDeepStrictEqual(calls, [
-    miraCall, rileyCall, miraCall, miraCall, ["GET", "/v1/memories/" + id + "?user_id=" + actor, "Bearer private-reader", ""],
+    miraCall, rileyCall, miraCall, miraCall, get, miraCall, get, rileyCall,
   ]), "Only the subject resolver and scoped reader receive requests");
   for (const value of ["private", "Synthetic preference", pin, miraCall[3].key, rileyCall[3].key]) {
     assert.ok(!JSON.stringify(logs).includes(value));
+  }
+});
+
+const preparePreference = preferenceRoute + "/prepare";
+const cancelPreference = preferenceRoute + "/cancel";
+const reviewOptions = {
+  assistant: async () => assert.fail("Review never runs the graph"),
+  assistantReader: {},
+  resolvePreference: async () => ({ state: "absent" }),
+  preferenceScope: () => ({ workspace: "Demo.1", principal: "private-principal", key: id }),
+};
+
+test("preparing and cancelling one response style is private, session-bound and temporary", async t => {
+  let now = Date.parse(date);
+  const logs = [];
+  const options = { ...reviewOptions, now: () => now, log: event => logs.push(event) };
+  const request = await serveDemo(t, options, "private");
+  const a = await openPreferenceSession(request);
+  const b = await openPreferenceSession(request);
+  const other = await openPreferenceSession(request, "Riley");
+  const text = "  Synthetic 🚀\nwith whitespace  ";
+  const prepare = session => request(preparePreference, { ...session, body: { text } });
+  const cancel = (session, handle) => request(cancelPreference, { ...session, body: { handle } });
+  for (const path of [preparePreference, cancelPreference]) {
+    assert.equal((await request(path, { ...a, token: undefined })).status, 401);
+    assert.equal((await request(path, { ...a, csrf: undefined })).status, 403);
+    assert.equal((await request(path, { ...a, from: "https://other.test" })).status, 403);
+    assert.equal((await request(path + "?scope=x", a)).status, 400);
+    assert.equal((await request(path, { ...a, extra: { Authorization: "Bearer private" } })).status, 400);
+  }
+  for (const body of [null, [], {}, { text: null }, { text: " " }, { text: "\0" }, { text: "🔥".repeat(8193) },
+    ...["user_id", "key", "workspace", "principal", "actor", "action", "expires_at", "expected", "handle"]
+      .map(field => ({ text, [field]: "private" }))]) {
+    assert.equal((await request(preparePreference, { ...a, body })).status, 400);
+  }
+  // The proposal fits the host body limit but the complete v1 payload would exceed it.
+  assert.equal((await request(preparePreference, { ...a, body: { text: "x" + "\t".repeat(32690) } })).status, 413);
+  const first = await prepare(a);
+  const { handle } = first.data;
+  assert.equal(first.status, 200);
+  assert.ok(schemas.AssistantResolveInput.shape.key.safeParse(handle).success && handle !== id);
+  assert.ok(isDeepStrictEqual(first.data, {
+    current: { state: "absent" }, text, handle, expires_at: new Date(now + 300_000).toISOString(),
+  }));
+  assertBoundaryLog(logs, first, "POST", preparePreference);
+  assert.equal((await cancel(b, handle)).status, 404);
+  assert.equal((await cancel(other, handle)).status, 404);
+  assert.equal((await cancel(a, "invalid")).status, 400);
+  assert.equal((await cancel(a, crypto.randomUUID())).status, 404);
+  assert.equal((await request(cancelPreference, { ...a, body: { handle, text } })).status, 400);
+  assert.equal((await request(preferenceRoute, a)).data.state, "absent");
+  const replacement = (await prepare(a)).data;
+  assert.notEqual(replacement.handle, handle);
+  assert.equal((await cancel(a, handle)).status, 404);
+  assert.deepEqual((await Promise.all([cancel(a, replacement.handle), cancel(a, replacement.handle)]))
+    .map(result => result.status).sort(), [204, 404]);
+  const expired = await prepare(other);
+  now += 300_000;
+  assert.equal((await cancel(other, expired.data.handle)).status, 404);
+  now += 1_480_000;
+  const limited = await prepare(a);
+  assert.equal(Date.parse(limited.data.expires_at), now + 20_000);
+  const restarted = await serveDemo(t, options, "private");
+  assert.equal((await restarted(cancelPreference, { ...a, body: { handle: limited.data.handle } })).status, 401);
+  const switched = await request(sessionUrl, { ...a, body: { alias: "Riley" } });
+  assert.equal((await cancel(a, limited.data.handle)).status, 401);
+  assert.equal((await cancel({ ...a, token: switched.cookie.split(";")[0], csrf: switched.data.session.csrf },
+    limited.data.handle)).status, 404);
+  const log = JSON.stringify(logs);
+  for (const marker of ["private", handle, replacement.handle, id, "Synthetic", actor, a.csrf]) assert.ok(!log.includes(marker));
+});
+
+test("preference preparation stops on stale, retired, unchanged, sourced or unsafe targets", async t => {
+  const revision = crypto.randomUUID();
+  const target = { state: "live", id, revision };
+  const current = { id, revision, userId: actor, text: "Original", metadata: { private: true } };
+  let record = current;
+  let resolution = target;
+  const request = await serveDemo(t, {
+    ...reviewOptions, resolvePreference: async () => resolution, assistantReader: { get: async () => record },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const prepare = (text = "Revised") => request(preparePreference, { ...auth, body: { text } });
+  const saved = await prepare();
+  assert.deepEqual(saved.data.current, { ...target, text: current.text });
+  const unchanged = await prepare(current.text);
+  assert.equal(unchanged.status, 409);
+  assert.equal(unchanged.data.error.code, "unchanged");
+  assert.equal((await request(cancelPreference, { ...auth, body: { handle: saved.data.handle } })).status, 404);
+  for (const evidence of [{ sourceRef: "private" }, { evidenceRefs: ["private"] }]) {
+    record = { ...current, ...evidence };
+    const response = await prepare();
+    assert.equal(response.status, 409);
+    assert.equal(response.data.error.code, "source_review_required");
+  }
+  record = { ...current, revision: id };
+  assert.equal((await prepare()).status, 404);
+  resolution = { state: "retired" };
+  assert.equal((await prepare()).status, 404);
+  resolution = { state: "absent", extra: "private" };
+  assert.equal((await prepare()).status, 503);
+});
+
+test("preference preparation checks authority at completion and clears abandoned reviews", async t => {
+  let now = 0;
+  let lookups = 0;
+  let change;
+  const scope = reviewOptions.preferenceScope();
+  const request = await serveDemo(t, {
+    ...reviewOptions, now: () => now, preferenceScope() {
+      if (++lookups % 2 === 0) change?.();
+      return scope;
+    },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const prepare = () => request(preparePreference, { ...auth, body: { text: "Draft" } });
+  for (const field of ["principal", "workspace", "key"]) {
+    change = () => { scope[field] = crypto.randomUUID(); };
+    assert.equal((await prepare()).status, 503);
+  }
+  change = undefined;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const temporary = await prepare();
+  assert.equal(temporary.status, 200);
+  t.mock.timers.tick(300_000);
+  assert.equal((await request(cancelPreference, { ...auth, body: { handle: temporary.data.handle } })).status, 404);
+  change = () => { now = 1_800_000; };
+  assert.equal((await prepare()).status, 401);
+});
+
+test("a late preference preparation cannot supersede a newer request or a session switch", async t => {
+  let port;
+  const streaming = Promise.withResolvers();
+  let pending;
+  let started;
+  const request = await serveDemo(t, {
+    ...reviewOptions, resolvePreference: async () => {
+      started?.resolve();
+      return pending?.promise ?? { state: "absent" };
+    },
+  }, "private", incoming => {
+    port = incoming.socket.localPort;
+    if (incoming.headers["x-streaming"]) streaming.resolve();
+  });
+  const auth = await openPreferenceSession(request);
+  const prepare = () => request(preparePreference, { ...auth, body: { text: "Draft" } });
+  const slow = socketRequest("http://127.0.0.1:" + port + preparePreference, {
+    method: "POST", signal: AbortSignal.timeout(5_000), headers: {
+      Cookie: auth.token, Origin: origin, "X-Memory-CSRF": auth.csrf, "Content-Type": "application/json", "X-Streaming": "1",
+    },
+  });
+  t.after(() => slow.destroy());
+  const received = once(slow, "response");
+  slow.write('{"text":');
+  await demoObservation(streaming.promise, "stream started");
+  const latest = await prepare();
+  slow.end('"Older"}');
+  const [response] = await received;
+  response.resume();
+  assert.equal(response.statusCode, 404);
+  assert.equal((await request(cancelPreference, { ...auth, body: { handle: latest.data.handle } })).status, 204);
+
+  for (const switchUser of [false, true]) {
+    started = Promise.withResolvers();
+    const late = pending = Promise.withResolvers();
+    const older = prepare();
+    await demoObservation(started.promise, "resolver started");
+    pending = undefined;
+    if (switchUser) await request(sessionUrl, { ...auth, body: { alias: "Riley" } });
+    else assert.equal((await prepare()).status, 200);
+    late.resolve({ state: "absent" });
+    assert.equal((await older).status, switchUser ? 401 : 404);
   }
 });

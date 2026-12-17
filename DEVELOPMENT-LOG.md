@@ -1,5 +1,9 @@
 # Development log
 
+## Prepare and cancel a temporary response style review
+
+The [demo host](demo/server/README.md#prepare-and-cancel-a-response-style-review) can bind one proposed response style to the active session and a verified absence or live revision. [Demo tests](tests/demo.test.mjs) cover cancellation, expiry, scope changes, out-of-order requests and refusal of unchanged or sourced corrections. The dashboard remains read-only for assistant preferences. Confirmation and dispatch remain disabled.
+
 ## Check response style in the dashboard
 
 The configured [Memory Assistant](docs/demo.md#check-response-style) now shows the current response style on request. The [host](tests/demo.test.mjs) advertises the control only for configured sessions. [Dashboard checks](tests/integration/dashboard-save.test.mjs) cover literal text, missing and retired preferences, failed reads, session changes and clearing after a save. The control cannot approve or apply changes.

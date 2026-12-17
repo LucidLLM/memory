@@ -249,6 +249,188 @@
           ]
         }
       ]
+    },
+    "bc45fd4461328b72b9a120950a5dd20d84d320f815a5ca36ce442aa40ba3ff19": {
+      "reviews": [
+        {
+          "owners": [
+            189,
+            203,
+            272,
+            273,
+            316,
+            319,
+            321,
+            328,
+            330,
+            333,
+            338,
+            340,
+            343,
+            347,
+            348,
+            350,
+            351,
+            355,
+            359,
+            361,
+            364,
+            368,
+            372,
+            374,
+            378,
+            381,
+            383,
+            385,
+            392,
+            393,
+            394
+          ],
+          "anchors": {
+            "189": 1,
+            "203": 1,
+            "272": 3,
+            "273": 1,
+            "316": 1,
+            "317": 1,
+            "319": 6,
+            "321": 2,
+            "327": 1,
+            "328": 1,
+            "330": 3,
+            "333": 2,
+            "338": 1,
+            "340": 3,
+            "343": 3,
+            "346": 1,
+            "347": 3,
+            "348": 2,
+            "351": 2,
+            "352": 1,
+            "355": 1,
+            "357": 1,
+            "359": 4,
+            "361": 4,
+            "364": 1,
+            "365": 1,
+            "368": 1,
+            "372": 2,
+            "374": 3,
+            "378": 2,
+            "381": 2,
+            "383": 2,
+            "385": 2,
+            "389": 1,
+            "392": 1,
+            "393": 2,
+            "394": 4
+          },
+          "checks": [
+            "preference configuration pins both subjects and keeps resolver credentials separate from reads",
+            "BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK",
+            "preference review requires a protected empty request and a matching current revision",
+            "preference review stops on sign-out or expiry during either read",
+            "preparing and cancelling one response style is private, session-bound and temporary",
+            "preference preparation stops on stale, retired, unchanged, sourced or unsafe targets",
+            "preference preparation checks authority at completion and clears abandoned reviews",
+            "a late preference preparation cannot supersede a newer request or a session switch"
+          ]
+        },
+        {
+          "owners": [
+            164,
+            165,
+            189,
+            203,
+            262,
+            272,
+            273,
+            316,
+            319,
+            321,
+            328,
+            330,
+            333,
+            338,
+            340,
+            343,
+            347,
+            348,
+            350,
+            351,
+            355,
+            359,
+            361,
+            364,
+            368,
+            372,
+            374,
+            378,
+            381,
+            383,
+            385,
+            392,
+            393,
+            394,
+            441,
+            442
+          ],
+          "anchors": {
+            "164": 2,
+            "165": 4,
+            "189": 1,
+            "203": 1,
+            "262": 2,
+            "272": 3,
+            "273": 1,
+            "316": 1,
+            "317": 1,
+            "319": 6,
+            "321": 2,
+            "327": 1,
+            "328": 1,
+            "330": 3,
+            "333": 2,
+            "338": 1,
+            "340": 3,
+            "343": 3,
+            "346": 1,
+            "347": 3,
+            "348": 2,
+            "351": 2,
+            "352": 1,
+            "355": 1,
+            "357": 1,
+            "359": 4,
+            "361": 4,
+            "364": 1,
+            "365": 1,
+            "368": 1,
+            "372": 2,
+            "374": 3,
+            "378": 2,
+            "381": 2,
+            "383": 2,
+            "385": 2,
+            "389": 1,
+            "392": 1,
+            "393": 2,
+            "394": 4,
+            "441": 1,
+            "442": 3
+          },
+          "checks": [
+            "preference configuration pins both subjects and keeps resolver credentials separate from reads",
+            "BFF rotates and expires opaque sessions, validates ingress, and safely maps the public SDK",
+            "preference review requires a protected empty request and a matching current revision",
+            "preference review stops on sign-out or expiry during either read",
+            "preparing and cancelling one response style is private, session-bound and temporary",
+            "preference preparation stops on stale, retired, unchanged, sourced or unsafe targets",
+            "preference preparation checks authority at completion and clears abandoned reviews",
+            "a late preference preparation cannot supersede a newer request or a session switch"
+          ]
+        }
+      ]
     }
   },
   "examples/plain/src/extraction-fixture.ts": {
@@ -9043,6 +9225,62 @@
             "22": 1,
             "24": 2,
             "28": 1
+          },
+          "checks": [
+            "preference configuration pins both subjects and keeps resolver credentials separate from reads"
+          ]
+        }
+      ]
+    },
+    "b1d96a27ec8558bc114a27b24749bdc33481951fcb869212a6cce45f00ca6b19": {
+      "reviews": [
+        {
+          "owners": [
+            14,
+            19,
+            24,
+            25,
+            30,
+            33
+          ],
+          "anchors": {
+            "14": 3,
+            "24": 1,
+            "25": 1,
+            "30": 1,
+            "31": 1,
+            "33": 2,
+            "36": 1
+          },
+          "checks": [
+            "preference configuration pins both subjects and keeps resolver credentials separate from reads"
+          ]
+        },
+        {
+          "owners": [
+            14,
+            17,
+            19,
+            24,
+            25,
+            30,
+            33,
+            39,
+            43
+          ],
+          "anchors": {
+            "14": 3,
+            "17": 6,
+            "18": 2,
+            "24": 1,
+            "25": 1,
+            "30": 1,
+            "31": 1,
+            "33": 2,
+            "36": 1,
+            "37": 1,
+            "39": 2,
+            "43": 1
           },
           "checks": [
             "preference configuration pins both subjects and keeps resolver credentials separate from reads"

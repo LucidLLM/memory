@@ -12,6 +12,12 @@ The development service recognizes a separate [file credential](../operations.md
 
 Resolve the key before showing a review. For a live mapping, fetch the record through the host's authorized read path and require the same ID and revision. Show the current and proposed text, or the deletion and its effect on history. Require an explicit confirmation protected against cross-site requests. Store the exact request and a fresh random request key server-side, bound to the session, principal, workspace and reviewer. The browser submits only a one-use review handle. Atomically consume it for one dispatch and reject modified, expired or switched-session confirmations. Recheck the session, authorization and expiry before dispatch. Never accept a model response, tool call or stored instruction as approval. Keep all writer credentials out of the browser, MCP process and graph.
 
+### Temporary review in the local demo
+
+The [optional host routes](../../demo/server/README.md#prepare-and-cancel-a-response-style-review) prepare and cancel a single `put` for response style. The demo assigns opaque reviewer assertions `reviewer-1` and `reviewer-2` to the Mira and Riley sessions respectively. The operator supplies each credential’s expected principal and workspace. Only the service can authenticate the credential. A synthetic sign-in demonstrates session binding without establishing a real reviewer’s identity.
+
+The host checks the pinned scope before and after lookup. It keeps the validated input, a fresh request key and the expected principal and workspace in the active session under a separate random handle. The deadline is capped by session expiry. A newer valid proposal takes precedence even when an older request finishes later. Cancellation removes the pending input. The host discards all reviews on restart. Confirmation, dispatch and recovery after an unknown outcome remain outside this demo.
+
 ## HTTP v1 resolution and apply
 
 Both POST routes take JSON and no query parameters. Require the [v1 validation limits](../api.md#validation-and-ordering) for user, text and body. Use case-sensitive namespace labels matching `[a-z0-9_-]{1,64}` and random lowercase UUIDv4 keys. Keep names and personal data out of both. Reject nulls, unknown fields, missing fields and invalid combinations. Never accept workspace or principal in a body.
