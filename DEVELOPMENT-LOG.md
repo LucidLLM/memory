@@ -1,5 +1,9 @@
 # Development log
 
+## Explain how to correct and verify agent memory
+
+The [README](README.md#why-lucidllm-memory) highlights source withdrawal, independent verification, search receipts, and self-hosting. [Why LucidLLM Memory?](WHY.md) follows two instructions from the same ticket and explains how the application can distinguish retrieved revisions from model input.
+
 ## Review response style deletion in the dashboard
 
 After a checked preview, the [dashboard](docs/demo.md#prepare-and-cancel-a-deletion-review) can prepare and cancel one session-bound deletion review. It displays the exact saved revision, consequences and deadline without offering deletion approval. [Dashboard tests](tests/integration/dashboard-save.test.mjs) cover older hosts, duplicate clicks, cancellation, changed records, malformed replies, expiry and session changes.
