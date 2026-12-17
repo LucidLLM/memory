@@ -23,7 +23,7 @@ export async function proveAssistantCreate(t) {
   const replacement = randomUUID();
   const registry = createCredentialRegistry([credential(token)], cursorSecret);
   const store = new MemoryStore(database, cursorSecret, true);
-  const apply = (key, body) => store.createAssistantPreference(() => registry.authenticate(token), key, body);
+  const apply = (key, body) => store.putAssistantPreference(() => registry.authenticate(token), key, body);
   const expiry = async (seconds) => (await database.query(
     "SELECT clock_timestamp() + $1 * interval '1 second' AS expiry", [seconds],
   )).rows[0].expiry.toISOString();
@@ -143,7 +143,7 @@ export async function proveAssistantCreate(t) {
   const pool = new pg.Pool({ connectionString });
   try {
     const fresh = new MemoryStore(pool, cursorSecret);
-    const retry = (token, body) => fresh.createAssistantPreference(() => registry.authenticate(replacement), token, body);
+    const retry = (token, body) => fresh.putAssistantPreference(() => registry.authenticate(replacement), token, body);
     assert.deepEqual(await fresh.resolveAssistantKey(scope, namespace, shortReview.key), { state: "retired" });
     const replay = { outcome: "created", id: recovered, revision: recovered, sequence: "3" };
     assert.deepEqual(await Promise.all([retry(retryKey, shortReview), retry(retryKey, shortReview)]), [replay, replay]);

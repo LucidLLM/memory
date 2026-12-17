@@ -1,5 +1,9 @@
 # Development log
 
+## Guarded preference correction in storage
+
+The [internal put transaction](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout) now corrects a reviewed live revision and preserves its metadata and history under the ordinary edit policy. [PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover competing edits, rollback, evidence protection and replay of the original attributed result. Deletion and HTTP, SDK and dashboard writes remain pending.
+
 ## Guarded preference creation in storage
 
 The [internal create transaction](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout) binds a previously absent key, creates an ordinary memory, appends one attributed event and stores a replayable receipt atomically. [PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover concurrent claims, rollback and recovery. The assistant still has no HTTP write route, SDK write method or dashboard approval flow.

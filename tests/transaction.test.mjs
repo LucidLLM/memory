@@ -421,7 +421,7 @@ test("assistant create validates a snapshot, rechecks authority and rolls back i
   const deletion = { ...withoutText, action: "delete", expected: target };
   const key = "request-1";
   const noDatabase = new MemoryStore({ connect: assert.fail });
-  const validate = (principal, body, token = key) => noDatabase.createAssistantPreference(() => principal, token, body);
+  const validate = (principal, body, token = key) => noDatabase.putAssistantPreference(() => principal, token, body);
   assert.equal(await validate(undefined, null), "unauthenticated");
   assert.equal(await validate({ ...authority, role: "admin" }, null), "forbidden");
   assert.equal(await validate(authority, { ...request, workspace: authority.workspace }), "validation_error");
@@ -455,7 +455,7 @@ test("assistant create validates a snapshot, rechecks authority and rolls back i
       }
       if (sql.includes("INSERT INTO")) return { rowCount: sql.includes(`INSERT INTO lucid_memory.${suppress}`) ? 0 : 1 };
     } });
-    const pending = new MemoryStore(pool).createAssistantPreference(() => current, key, body);
+    const pending = new MemoryStore(pool).putAssistantPreference(() => current, key, body);
     body.text = "Changed after validation";
     try {
       return await pending;
@@ -471,7 +471,7 @@ test("assistant create validates a snapshot, rechecks authority and rolls back i
   assert.equal(await run({ expire: true }), "review_expired");
   assert.equal(await run({ taken: true }), "key_taken");
   assert.equal(await run({ body: deletion }), "validation_error");
-  assert.equal(await run({ body: { ...request, expected: target } }), "validation_error");
+  assert.equal(await validate(authority, { ...request, expected: { id: "invalid", revision: target.revision } }), "validation_error");
   assert.deepEqual(await run({ previous: prior }), replay);
   assert.equal(await run({ previous: { ...prior, fingerprint: "0".repeat(64) } }), "idempotency_conflict");
   for (const change of [{ principal_id: "other" }, { namespace: "other" }]) {
@@ -482,4 +482,42 @@ test("assistant create validates a snapshot, rechecks authority and rolls back i
   }
   const result = await run();
   assert.deepEqual(result, { outcome: "created", id: result.id, revision: result.id, sequence: "1" });
+});
+
+test("assistant correction snapshots the guard and rolls back a lost or unrotated update", async () => {
+  const authority = { role: "assistant_writer", workspace: "fixture", id: "review-host", user: "owner", namespace: "preferences" };
+  const id = "b7ad5ca7-3881-49a0-be1d-b1f7dd8257ae";
+  const revision = "a82c7541-91c2-423d-9355-c985f6523d62";
+  const stamp = new Date("2026-12-16T12:00:00.000Z");
+  for (const fault of ["revoked", "expired", "lost", "unrotated"]) {
+    let current = authority;
+    let locked = false;
+    const { pool, commands } = checkout({ respond(sql, values) {
+      if (sql.includes("FROM lucid_memory.assistant_receipts")) return { rows: [] };
+      if (sql.includes("SELECT stamp")) return { rows: locked && fault === "expired" ? [] : [{ stamp }] };
+      if (sql.includes("FOR UPDATE OF m")) {
+        assert.equal(values[4], id);
+        locked = true;
+        if (fault === "revoked") current = undefined;
+        return { rows: [{ revision, sourced: false, unchanged: false }] };
+      }
+      if (sql.includes("FROM lucid_memory.history_holds")) return { rows: [{ held: true }] };
+      if (sql.includes("UPDATE lucid_memory.memories")) {
+        assert.equal(values[2], id);
+        return { rows: fault === "lost" ? [] : [{ id, revision, retained: 1, created_at: stamp, updated_at: stamp }] };
+      }
+    } });
+    const expected = { id: id.toUpperCase(), revision: revision.toUpperCase() };
+    const pending = new MemoryStore(pool).putAssistantPreference(() => current, "request-2", {
+      user_id: authority.user, namespace: authority.namespace, key: id, actor: "reviewer",
+      expires_at: "2026-12-16T12:01:00.000Z", action: "put", expected, text: "Synthetic update",
+    });
+    expected.id = revision;
+    expected.revision = id;
+    if (fault === "revoked") assert.equal(await pending, "unauthenticated");
+    else if (fault === "expired") assert.equal(await pending, "review_expired");
+    else await assert.rejects(pending, /correction could not be stored/);
+    assert.equal(commands.at(-1), "ROLLBACK");
+    assert.equal(commands.some((sql) => sql.includes("INSERT INTO lucid_memory.assistant_receipts")), false);
+  }
 });

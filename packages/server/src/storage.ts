@@ -140,7 +140,8 @@ async function hasHistoryHold(client: PoolClient, scope: Scope): Promise<boolean
   return state?.held === true;
 }
 
-type AssistantFailure = "unauthenticated" | "forbidden" | "validation_error" | "idempotency_conflict" | "review_expired" | "key_taken";
+type AssistantFailure = "unauthenticated" | "forbidden" | "validation_error" | "idempotency_conflict" | "review_expired" | "key_taken"
+  | "not_found" | "revision_conflict" | "source_review_required" | "unchanged";
 type AssistantReceiptRow = AssistantApplyReceipt & { principal_id: string; namespace: string; fingerprint: string };
 
 class AssistantRejection extends Error {
@@ -185,7 +186,7 @@ export class MemoryStore {
     if (rowCount !== 1) throw new Error("The memory could not be stored.");
   }
 
-  async createAssistantPreference(
+  async putAssistantPreference(
     authenticate: () => AuthenticatedPrincipal | undefined, requestKey: string, body: unknown,
   ): Promise<AssistantApplyReceipt | AssistantFailure> {
     const authority = authenticate();
@@ -196,6 +197,10 @@ export class MemoryStore {
     const input = parsed.data;
     const { workspace, user, namespace, id: principal } = authority;
     if (user !== input.user_id || namespace !== input.namespace) return "forbidden";
+    if (input.expected !== "absent") {
+      input.expected.id = input.expected.id.toLowerCase();
+      input.expected.revision = input.expected.revision.toLowerCase();
+    }
     const scope = { workspace, user };
     const reauthorize = () => {
       const current = authenticate();
@@ -221,34 +226,68 @@ export class MemoryStore {
           const { outcome, id, revision, sequence } = prior;
           return schemas.AssistantApplyReceipt.parse({ outcome, id, revision, sequence });
         }
-        if (input.action !== "put" || input.expected !== "absent") return "validation_error";
-        const createdAt = await reviewTime(client, input.expires_at);
-        const allocated = await client.query(`
-          SELECT 1 FROM lucid_memory.assistant_keys WHERE workspace_id = $1 AND user_id = $2 AND namespace = $3 AND key = $4
-        `, [workspace, user, namespace, input.key]);
-        reauthorize();
-        if (allocated.rowCount) return "key_taken";
+        if (input.action !== "put") return "validation_error";
+        const stamp = await reviewTime(client, input.expires_at);
+        const target = [workspace, user, namespace, input.key];
+        let result: AssistantApplyReceipt;
+        if (input.expected === "absent") {
+          const allocated = await client.query(`
+            SELECT 1 FROM lucid_memory.assistant_keys WHERE workspace_id = $1 AND user_id = $2 AND namespace = $3 AND key = $4
+          `, target);
+          reauthorize();
+          if (allocated.rowCount) return "key_taken";
 
-        const id = randomUUID();
-        await this.insertMemory(client, scope, id, createdAt, { user_id: user, text: input.text });
-        const binding = await client.query(`
-          INSERT INTO lucid_memory.assistant_keys (workspace_id, user_id, namespace, key, memory_id)
-          VALUES ($1, $2, $3, $4, $5)
-        `, [workspace, user, namespace, input.key, id]);
-        if (binding.rowCount !== 1) throw new Error("The assistant key could not be stored.");
-        const sequence = await appendCreateAudit(client, scope, principal, { id, created_at: createdAt.toISOString() });
+          const id = randomUUID();
+          await this.insertMemory(client, scope, id, stamp, { user_id: user, text: input.text });
+          const binding = await client.query(`
+            INSERT INTO lucid_memory.assistant_keys (workspace_id, user_id, namespace, key, memory_id)
+            VALUES ($1, $2, $3, $4, $5)
+          `, [...target, id]);
+          if (binding.rowCount !== 1) throw new Error("The assistant key could not be stored.");
+          const sequence = await appendCreateAudit(client, scope, principal, { id, created_at: stamp.toISOString() });
+          result = { outcome: "created", id, revision: id, sequence };
+        } else {
+          const { id, revision } = input.expected;
+          const { rows: [live] } = await client.query<{ revision: string; sourced: boolean; unchanged: boolean }>(`
+            SELECT coalesce(m.edit_revision, m.id) AS revision,
+              m.source_ref IS NOT NULL OR m.evidence_refs IS NOT NULL AS sourced, m.text COLLATE "C" = $6 AS unchanged
+            FROM lucid_memory.assistant_keys AS k
+            JOIN lucid_memory.memories AS m
+              ON (m.workspace_id, m.user_id, m.id) = (k.workspace_id, k.user_id, k.memory_id)
+            WHERE k.workspace_id = $1 AND k.user_id = $2 AND k.namespace = $3 AND k.key = $4
+              AND m.id = $5 AND m.deleted_at IS NULL FOR UPDATE OF m
+          `, [...target, id, input.text]);
+          reauthorize();
+          await reviewTime(client, input.expires_at);
+          if (!live) return "not_found";
+          if (live.revision !== revision) return "revision_conflict";
+          if (live.sourced) return "source_review_required";
+          if (live.unchanged) return "unchanged";
+
+          const held = await hasHistoryHold(client, scope);
+          const updated = await this.applyPatch(client, scope, id, {
+            text: input.text, if_revision: revision, retain_history: true,
+          }, held);
+          if (!updated || updated.revision === revision) throw new Error("The assistant correction could not be stored.");
+          const sequence = await appendPatchAudit(client, scope, principal, revision, updated);
+          result = { outcome: "corrected", id, revision: updated.revision, sequence };
+        }
+        const { outcome, id, revision, sequence } = result;
+        const operation = outcome === "created" ? "memory.created" : "memory.patched";
+        const effect = input.expected === "absent" ? [id, id] : [id, input.expected.revision, revision];
         const stored = await client.query(`
           INSERT INTO lucid_memory.assistant_receipts
             (workspace_id, user_id, request_key_hash, fingerprint, namespace, principal_id, actor, outcome, memory_id, revision, sequence)
-          SELECT workspace_id, user_id, $3, $4, $5, principal_id, $7, 'created', $8::uuid, $8::uuid, sequence
+          SELECT workspace_id, user_id, $3, $4, $5, principal_id, $7, $8, $9, $10, sequence
           FROM lucid_memory.withdrawal_audit_events WHERE workspace_id = $1 AND user_id = $2 AND principal_id = $6
-            AND sequence = $9 AND format_version = 2 AND operation = 'memory.created' AND effects = $10::jsonb
-        `, [workspace, user, keyHash, fingerprint, namespace, principal, input.actor, id, sequence, JSON.stringify([[id, id]])]);
+            AND sequence = $11 AND format_version = 2 AND operation = $12 AND effects = $13::jsonb
+        `, [workspace, user, keyHash, fingerprint, namespace, principal, input.actor, outcome, id, revision,
+          sequence, operation, JSON.stringify([effect])]);
         if (stored.rowCount !== 1) throw new Error("The assistant receipt could not be stored.");
         // A wait on the audit chain or receipt insert can outlive the review or the credential.
         await reviewTime(client, input.expires_at);
         reauthorize();
-        return schemas.AssistantApplyReceipt.parse({ outcome: "created", id, revision: id, sequence });
+        return schemas.AssistantApplyReceipt.parse(result);
       });
     } catch (error) {
       if (error instanceof AssistantRejection) return error.code;
@@ -879,7 +918,7 @@ export class MemoryStore {
     const keep = patch.retain_history === true ? limits.maxHistory : Number(patch.retain_previous === true);
     const legacyHistoryLimit = this.historyRetentionDays === undefined && !held ? keep : null;
     const savePredecessor = legacyHistoryLimit !== 0;
-    // Both callers already hold the parent lock. Read the replaced revision and
+    // Callers already hold the parent lock. Read the replaced revision and
     // write its snapshot only when the live update returns a row.
     const { rows: [row] } = await connection.query<MemoryRow & { retained: number }>(`
       WITH updated AS (

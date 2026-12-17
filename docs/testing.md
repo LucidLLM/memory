@@ -179,11 +179,13 @@ The [assistant storage fixture](../tests/integration/assistant-storage.mjs) upgr
 
 The [internal assistant create fixture](../tests/integration/assistant-create.mjs) races logical keys and request keys, checks ordinary recall and point-in-time reads, and verifies the event and receipt together. It injects failures at receipt insertion and commit, revokes a credential during an audit lock wait, and recovers a lost result through a new connection pool after expiry, rotation and ordinary deletion. The [transaction tests](../tests/transaction.test.mjs) also change the request and authorization during dispatch and suppress individual inserts.
 
+The [internal assistant correction fixture](../tests/integration/assistant-correction.mjs) races two reviews and an ordinary guarded edit, checks metadata, retained versions, lexical recall and embedding invalidation, and joins the receipt to its attributed patch event. It verifies rollback on a suppressed receipt, exact replay after deletion and refusal of stale, unchanged, sourced and out-of-scope changes.
+
 After the [locked build](development.md#install-and-build), run the focused checks with Docker and PostgreSQL 16. For system Docker use `/var/run/docker.sock`.
 
 ```sh
 LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
-  node --test --test-name-pattern='assistant storage|assistant create|assistant write limits' tests/integration/service.test.mjs
+  node --test --test-name-pattern='assistant storage|assistant create|assistant correction|assistant write limits' tests/integration/service.test.mjs
 ```
 
 The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.
