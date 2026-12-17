@@ -1,5 +1,34 @@
+import { preferenceKey } from "./preference-keys.js";
 import { assistantConfig } from "./assistant.js";
 import { createMemoryClient, MemoryApiError } from "@lucidllm/memory";
+
+function preferenceConfig(env: NodeJS.ProcessEnv, baseUrl: string) {
+  const directory = env.DEMO_PREFERENCE_DIRECTORY;
+  const workspace = env.DEMO_PREFERENCE_WORKSPACE;
+  const pin = env.DEMO_PREFERENCE_PIN;
+  const mira = env.DEMO_PREFERENCE_MIRA_API_KEY;
+  const riley = env.DEMO_PREFERENCE_RILEY_API_KEY;
+  if ([directory, workspace, pin, mira, riley].every((value) => value === undefined)) return {};
+
+  const invalid = new Error("Check the demo preference mapping, assistant settings and separate credentials.");
+  if (!directory || !workspace || !pin || !mira || !riley || !env.DEMO_ASSISTANT_API_KEY ||
+      new Set([mira, riley, env.DEMO_ASSISTANT_API_KEY, env.DEMO_MEMORY_API_KEY]).size !== 4) throw invalid;
+  try {
+    // Reading either key checks both entries and the independently configured digest.
+    preferenceKey(directory, workspace, pin, "demo-mira");
+    const resolveMira = createMemoryClient({ baseUrl, apiKey: mira, timeoutMs: 3_000 }).resolveAssistantKey;
+    const resolveRiley = createMemoryClient({ baseUrl, apiKey: riley, timeoutMs: 3_000 }).resolveAssistantKey;
+    return {
+      resolvePreference(userId: string) {
+        const key = preferenceKey(directory, workspace, pin, userId);
+        const resolve = userId === "demo-mira" ? resolveMira : resolveRiley;
+        return resolve({ userId, namespace: "preferences", key });
+      },
+    };
+  } catch {
+    throw invalid;
+  }
+}
 
 export function demoConfig(env: NodeJS.ProcessEnv) {
   const baseUrl = env.DEMO_MEMORY_BASE_URL;
@@ -21,5 +50,5 @@ export function demoConfig(env: NodeJS.ProcessEnv) {
   }
   const port = env.DEMO_PORT ?? "3001";
   if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65_535) throw new Error("Set DEMO_PORT from 1 to 65535.");
-  return { client, origin, port: Number(port), ...assistantConfig(env, baseUrl) };
+  return { client, origin, port: Number(port), ...assistantConfig(env, baseUrl), ...preferenceConfig(env, baseUrl) };
 }

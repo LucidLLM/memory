@@ -1,5 +1,9 @@
 # Development log
 
+## Session-scoped preference review
+
+The [demo host](demo/server/README.md#read-the-current-preference) can now resolve a pinned response-style key for the active user and read a matching live revision through a separate reader. [Demo tests](tests/demo.test.mjs) cover absent and retired keys, stale records, credential separation and session loss during either read. The generic dashboard proxy rejects direct assistant resolution and apply requests. Confirmation and dispatch remain disabled.
+
 ## Durable preference keys for the local demo host
 
 The [host provisioning command](demo/server/README.md#provision-local-preference-keys) allocates separate keys for Mira and Riley before any reviewed changes. A saved digest protects read-only lookup after restart. [Host tests](tests/preference-keys.test.mjs) cover concurrent setup, interrupted publication, scope separation, altered or missing state and recovery from backup. The dashboard assistant stays read-only.

@@ -20,6 +20,7 @@ The host binds to loopback for local use. The [demo configuration](../../docs/de
 | `DELETE /api/demo/session` | Invalidate the current session and clear its cookie |
 | `POST /api/demo/assistant` | When [enabled](../../docs/demo.md#enable-the-dashboard-assistant), require the session, origin and CSRF token and pass only the query to a fresh scoped graph |
 | `POST /api/demo/assistant/inspect` | Require the same assistant session, origin and CSRF checks. Accept only `{id, revision}` and use the dedicated reader for scoped get and history calls. Return only current and retained revisions with evidence IDs. |
+| `POST /api/demo/assistant/preference` | When [configured](#read-the-current-preference), accept only `{}` from the protected session. Resolve that user's response style and verify any live revision through the assistant reader. |
 | `POST /api/memory/v1/memories` | Resolve scope and call add through the TypeScript client |
 | `GET /api/memory/v1/memories` | Resolve scope and call list through the TypeScript client |
 | `POST /api/memory/v1/memories/search` | Resolve scope and call search through the TypeScript client |
@@ -72,6 +73,17 @@ node demo/server/dist/preference-keys-cli.js verify "$directory" "$workspace" "$
 Concurrent initial provisioners read the same winner. If initial setup stops before returning a pin, rerun only the `provision` command against the same intact directory. A crash can leave private temporary files in the root. Keep them out of use. Only `bound/keys.json` is authoritative after publication.
 
 A missing file, changed digest, wrong scope or unsafe permissions cause verification to exit 1. Stop use and restore the original private backup with the same owner, mode 0700 on directories and 0600 on the file. Verify with the independently saved pin. Never recreate the fresh directory, provision a replacement or accept a new pin to recover an existing scope. If the backup or original pin is unavailable, leave the workflow disabled. Run `node --test tests/preference-keys.test.mjs` for concurrent setup, restart, isolation and recovery cases.
+
+## Read the current preference
+
+This optional host route reads the current response style. It has no dashboard control, confirmation or write action. The generic dashboard proxy excludes both assistant service routes. An authenticated, CSRF-protected POST to either proxy path returns `404` without calling Memory. Leave all five settings unset to keep the route disabled. Use only a synthetic workspace on the development service with schema 27.
+
+1. [Enable the dashboard assistant](../../docs/demo.md#enable-the-dashboard-assistant) and [provision local preference keys](#provision-local-preference-keys). Verify the workspace and saved pin before starting the host.
+2. In the service [credential file](../../docs/operations.md#rotate-bearers-with-a-credential-file), configure two separate `assistant_writer` credentials for namespace `preferences`, one bound to `demo-mira` and one to `demo-riley`. These credentials also authorize writes at the service. Keep them private to the backend. Confirm that both, the assistant reader and the dashboard writer belong to the **same workspace**. The host trusts this operator mapping and cannot infer workspace from a bearer.
+3. Set `DEMO_PREFERENCE_DIRECTORY`, `DEMO_PREFERENCE_WORKSPACE` and `DEMO_PREFERENCE_PIN` from the original provisioning record. Inject the two bearers privately as `DEMO_PREFERENCE_MIRA_API_KEY` and `DEMO_PREFERENCE_RILEY_API_KEY`. All four service credentials must be distinct. Restart the host with `npm run demo:dev:server`. Incomplete settings, a bad pin or a missing mapping stop startup.
+4. From the configured frontend origin, sign in and send `POST /api/demo/assistant/preference` with the session cookie, current `X-Memory-CSRF` token and exactly `{}` as JSON. Send no query parameters. A fresh key returns `{"state":"absent"}`. A retired key returns `{"state":"retired"}` and cannot be reused. A live key returns only `state`, `id`, `revision` and `text` after both reads agree on the scoped record.
+
+The host checks the pinned mapping for each lookup. A changed or missing live revision or an unsupported resolver route returns `404`. Only a successful `absent` result indicates an unallocated key. Check the service version and repeat the review from the current session. A failed mapping check, denied credential or malformed service response returns `503`. Verify credentials and restore the original mapping before retrying. The host never falls back to the dashboard writer. Switching identities or signing out discards pending results. Run `npm run test:demo` after building to check both subjects and failure paths. Stop the host with Ctrl+C and unset all five preference settings before disabling the assistant.
 
 ## Acceptance
 

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import { errorCodes, limits, operations, schemas } from "@lucidllm/memory-contracts";
-import { MemoryApiError, type Memory, type MemoryClient, type MemoryRevisionClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
+import { MemoryApiError, type AssistantResolveResult, type Memory, type MemoryClient, type MemoryRevisionClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
 
 function wireEvidence({ sourceRef, evidenceRefs }: { sourceRef?: string; evidenceRefs?: string[] }) {
   return {
@@ -27,6 +27,7 @@ export type DemoOptions = {
   origin: string;
   assistant?: (userId: string, query: string) => Promise<unknown>;
   assistantReader?: Pick<MemoryRevisionClient, "get" | "history">;
+  resolvePreference?: (userId: string) => Promise<AssistantResolveResult>;
   sessionTtlMs?: number;
   now?: () => number;
   log?: (event: Event) => void;
@@ -285,6 +286,34 @@ export function createDemoApp(options: DemoOptions) {
     response.json(result);
   });
 
+  endpoint("post", "/api/demo/assistant/preference", async (request, response) => {
+    const { assistant, assistantReader, resolvePreference } = options;
+    if (!assistant || !assistantReader || !resolvePreference) throw missing();
+    const hit = find(request);
+    if (!hit) throw noSession();
+    sameOrigin(request, hit.state);
+    noQuery(request);
+    if (Object.keys(object(await readProtectedJson(request, response, hit.state))).length) throw badInput();
+    const { userId } = hit.state;
+    try {
+      const target = schemas.AssistantResolveResult.parse(await resolvePreference(userId));
+      if (find(request)?.state !== hit.state) throw noSession();
+      if (target.state !== "live") {
+        response.json({ state: target.state });
+        return;
+      }
+      const { id, revision } = target;
+      const current = await assistantReader.get({ userId, id });
+      if (find(request)?.state !== hit.state) throw noSession();
+      if (current.userId !== userId || current.id !== id || current.revision !== revision) throw missing();
+      response.json({ state: "live", id, revision, text: schemas.Memory.shape.text.parse(current.text) });
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      if (error instanceof MemoryApiError && error.kind === "http" && error.status === 404) throw missing();
+      throw new HostError(503, "unavailable");
+    }
+  });
+
   endpoint("post", "/api/demo/assistant/inspect", async (request, response) => {
     const reader = options.assistantReader;
     if (!options.assistant || !reader) throw missing();
@@ -327,6 +356,7 @@ export function createDemoApp(options: DemoOptions) {
   });
 
   for (const operation of operations) {
+    if (operation.protected && operation.permission === "assistant_writer") continue;
     endpoint(operation.method, "/api/memory" + operation.path, async (request, response) => {
       const session = response.locals.session as Session;
       const userId = session.userId;

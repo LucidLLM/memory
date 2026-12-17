@@ -1646,3 +1646,155 @@ test("assistant inspection stops between reads and drops late evidence after sig
     assert.equal((await pending).status, 401);
   }
 });
+
+const preferenceRoute = "/api/demo/assistant/preference";
+
+async function openPreferenceSession(request, alias = "Mira") {
+  const first = await request(sessionUrl, { method: "POST", from: origin, body: { alias } });
+  return { method: "POST", token: first.cookie.split(";")[0], from: origin, csrf: first.data.session.csrf, body: {} };
+}
+
+test("preference review requires a protected empty request and a matching current revision", async t => {
+  const assistant = async () => assert.fail("no graph call");
+  const assistantReader = {};
+  for (const options of [{}, { assistant }, { assistant, assistantReader }]) {
+    const disabled = await serveDemo(t, options, "private");
+    assert.equal((await disabled(preferenceRoute, { method: "POST" })).status, 404);
+  }
+  const revision = crypto.randomUUID();
+  const target = { state: "live", id, revision };
+  const current = { id, revision, userId: actor, text: "Synthetic preference", metadata: { private: true } };
+  const calls = [];
+  let resolution = target;
+  const request = await serveDemo(t, {
+    assistant, assistantReader, resolvePreference: async userId => {
+      calls.push(userId);
+      if (resolution instanceof Error) throw resolution;
+      return resolution;
+    },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const read = options => request(preferenceRoute, { ...auth, ...options });
+  assert.equal((await read({ token: undefined })).status, 401);
+  assert.equal((await read({ from: "https://wrong.test" })).status, 403);
+  assert.equal((await read({ csrf: undefined })).status, 403);
+  assert.equal((await request(preferenceRoute + "?key=bad", auth)).status, 400);
+  for (const body of [null, [], { user_id: actor }, { key: id }, { action: "delete" }, { workspace_id: "other" }]) {
+    assert.equal((await read({ body })).status, 400);
+  }
+  assert.equal(calls.length, 0);
+  assistantReader.get = async input => { calls.push(input); return current; };
+  assert.deepEqual((await read()).data, { ...target, text: current.text });
+  assert.deepEqual(calls, [actor, { id, userId: actor }]);
+  resolution = new MemoryApiError("http", { status: 404 });
+  assert.equal((await read()).status, 404);
+  resolution = { state: "live", id };
+  assert.equal((await read()).status, 503);
+  assert.deepEqual(calls.slice(2), [actor, actor]);
+  resolution = target;
+  assistantReader.get = async () => ({ ...current, text: { private: true } });
+  assert.equal((await read()).status, 503);
+  for (const mismatch of [{ id: revision }, { userId: "demo-riley" }, { revision: undefined }, { revision: id }]) {
+    assistantReader.get = async () => ({ ...current, ...mismatch, text: "private" });
+    assert.equal((await read()).status, 404);
+  }
+  for (const error of [new Error("private"), new MemoryApiError("network"), new MemoryApiError("http", { status: 403 }),
+    new MemoryApiError("http", { status: 404 })]) {
+    assistantReader.get = async () => { throw error; };
+    assert.equal((await read()).status, error.status === 404 ? 404 : 503);
+  }
+});
+
+test("preference review stops on sign-out or expiry during either read", async t => {
+  for (const phase of ["resolve", "get"]) {
+    let now = 0;
+    const started = Promise.withResolvers();
+    const late = Promise.withResolvers();
+    const wait = () => { started.resolve(); return late.promise; };
+    const target = { state: "live", id, revision: id };
+    let reads = 0;
+    const request = await serveDemo(t, {
+      assistant: async () => ({}), now: () => now, sessionTtlMs: 100,
+      resolvePreference: async () => phase === "resolve" ? wait() : target,
+      assistantReader: { get: async () => { reads++; return wait(); } },
+    }, "private");
+    const auth = await openPreferenceSession(request);
+    const pending = request(preferenceRoute, auth);
+    await demoObservation(started.promise, phase);
+    if (phase === "resolve") assert.equal((await request(sessionUrl, { ...auth, method: "DELETE", body: undefined })).status, 204);
+    else now = 100;
+    late.resolve(phase === "resolve" ? target : { ...target, userId: actor, text: "private" });
+    assert.equal((await pending).status, 401);
+    assert.equal(reads, phase === "resolve" ? 0 : 1);
+  }
+});
+
+test("preference configuration pins both subjects and keeps resolver credentials separate from reads", async t => {
+  const { mkdir, mkdtemp, rename, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { preferenceKey, provisionPreferenceKeys } = await import("../demo/server/dist/preference-keys.js");
+  const directory = await mkdtemp(join(tmpdir(), "demo-preference-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = "Demo.1";
+  await mkdir(join(directory, "fresh-" + workspace), { mode: 0o700 });
+  const pin = provisionPreferenceKeys(directory, workspace);
+  const calls = [];
+  const live = { state: "live", id, revision: id };
+  let reply = { state: "absent" };
+  const listener = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, req.headers.authorization, body && JSON.parse(body)]);
+    res.writeHead(200, { "content-type": "application/json", "x-request-id": crypto.randomUUID() });
+    res.end(JSON.stringify(req.method === "GET" ? {
+      id, revision: id, user_id: actor, created_at: date, updated_at: date, text: "Synthetic preference", metadata: {},
+    } : reply));
+  });
+  const port = await listenForDemoTest(t, listener);
+  const settings = {
+    ...syntheticDemoEnv, DEMO_MEMORY_BASE_URL: "http://127.0.0.1:" + port,
+    DEMO_ASSISTANT_PYTHON: "/unused", DEMO_ASSISTANT_API_KEY: "private-reader",
+    DEMO_PREFERENCE_DIRECTORY: directory, DEMO_PREFERENCE_WORKSPACE: workspace, DEMO_PREFERENCE_PIN: pin,
+    DEMO_PREFERENCE_MIRA_API_KEY: "private-mira", DEMO_PREFERENCE_RILEY_API_KEY: "private-riley",
+  };
+  for (const name of Object.keys(settings).filter(name => name.startsWith("DEMO_PREFERENCE_"))) {
+    assert.throws(() => demoConfig({ ...settings, [name]: undefined }), /Check the demo preference/);
+  }
+  for (const change of [
+    { DEMO_ASSISTANT_PYTHON: undefined, DEMO_ASSISTANT_API_KEY: undefined },
+    { DEMO_PREFERENCE_PIN: "wrong" }, { DEMO_PREFERENCE_WORKSPACE: "Other" },
+    { DEMO_PREFERENCE_MIRA_API_KEY: "invalid key" }, { DEMO_PREFERENCE_MIRA_API_KEY: settings.DEMO_MEMORY_API_KEY },
+    { DEMO_PREFERENCE_RILEY_API_KEY: "private-reader" }, { DEMO_PREFERENCE_RILEY_API_KEY: "private-mira" },
+  ]) assert.throws(() => demoConfig({ ...settings, ...change }), /Check the demo preference/);
+  const logs = [];
+  const request = await serveDemo(t, { ...demoConfig(settings), log: event => logs.push(event) }, "private");
+  const mira = await openPreferenceSession(request);
+  const riley = await openPreferenceSession(request, "Riley");
+  for (const action of ["resolve", "apply"]) {
+    const blocked = await request("/api/memory/v1/assistant/" + action, mira);
+    assert.equal(blocked.status, 404);
+    assert.equal(blocked.data.error.code, "not_found");
+  }
+  assert.equal(calls.length, 0);
+  const resolve = (user, key) => ["POST", "/v1/assistant/resolve", "Bearer " + key, {
+    user_id: user, namespace: "preferences", key: preferenceKey(directory, workspace, pin, user),
+  }];
+  const miraCall = resolve(actor, "private-mira");
+  const rileyCall = resolve("demo-riley", "private-riley");
+  assert.deepEqual((await request(preferenceRoute, mira)).data, reply);
+  reply = { state: "retired" };
+  assert.deepEqual((await request(preferenceRoute, riley)).data, reply);
+  reply = { ...live, extra: "private" };
+  assert.equal((await request(preferenceRoute, mira)).status, 503);
+  reply = live;
+  assert.deepEqual((await request(preferenceRoute, mira)).data, { ...live, text: "Synthetic preference" });
+  await rename(join(directory, "bound"), join(directory, "backup"));
+  assert.equal((await request(preferenceRoute, mira)).status, 503);
+  assert.ok(isDeepStrictEqual(calls, [
+    miraCall, rileyCall, miraCall, miraCall, ["GET", "/v1/memories/" + id + "?user_id=" + actor, "Bearer private-reader", ""],
+  ]), "Only the subject resolver and scoped reader receive requests");
+  for (const value of ["private", "Synthetic preference", pin, miraCall[3].key, rileyCall[3].key]) {
+    assert.ok(!JSON.stringify(logs).includes(value));
+  }
+});
