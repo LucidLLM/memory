@@ -1,5 +1,9 @@
 # Development log
 
+## Guarded preference deletion in storage
+
+The [internal write transaction](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout) now deletes a reviewed live revision unless a history hold applies. It clears content and retained history, retires the key and commits one attributed deletion event with a replayable receipt. [PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover rollback, concurrent requests, sibling isolation and removal from recall. HTTP, SDK and dashboard writes remain pending.
+
 ## Guarded preference correction in storage
 
 The [internal put transaction](docs/decisions/0003-reviewed-assistant-writes.md#storage-and-rollout) now corrects a reviewed live revision and preserves its metadata and history under the ordinary edit policy. [PostgreSQL checks](docs/testing.md#service-and-postgresql-tests) cover competing edits, rollback, evidence protection and replay of the original attributed result. Deletion and HTTP, SDK and dashboard writes remain pending.

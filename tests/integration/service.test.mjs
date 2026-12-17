@@ -28,6 +28,7 @@ import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mj
 import { proveAssistantStorage } from "./assistant-storage.mjs";
 import { proveAssistantCreate } from "./assistant-create.mjs";
 import { proveAssistantCorrection } from "./assistant-correction.mjs";
+import { proveAssistantDeletion } from "./assistant-deletion.mjs";
 import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
@@ -1282,6 +1283,7 @@ test("assistant storage upgrades schema 26 and enforces scoped bindings and rece
 test("assistant create serializes scoped claims and commits one replayable audited result", { timeout }, proveAssistantCreate);
 
 test("assistant correction guards one live revision and replays its attributed result", { timeout }, proveAssistantCorrection);
+test("assistant deletion retires one bound revision and replays its attributed result", { timeout }, proveAssistantDeletion);
 
 test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
 

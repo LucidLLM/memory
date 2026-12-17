@@ -14,7 +14,7 @@ export async function proveAssistantCorrection(t) {
   const scope = { workspace, user };
   const principal = { ...scope, namespace, id: "review-host", role: "assistant_writer" };
   const store = new MemoryStore(database, cursorSecret, true);
-  const put = (key, body, authority = principal) => store.putAssistantPreference(() => authority, key, body);
+  const put = (key, body, authority = principal) => store.applyAssistantWrite(() => authority, key, body);
   const { rows: [clock] } = await database.query("SELECT clock_timestamp() + interval '4 minutes' AS expiry");
   const create = {
     user_id: user, namespace, key: randomUUID(), actor: "synthetic-reviewer", expires_at: clock.expiry.toISOString(),

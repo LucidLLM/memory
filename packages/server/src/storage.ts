@@ -141,7 +141,7 @@ async function hasHistoryHold(client: PoolClient, scope: Scope): Promise<boolean
 }
 
 type AssistantFailure = "unauthenticated" | "forbidden" | "validation_error" | "idempotency_conflict" | "review_expired" | "key_taken"
-  | "not_found" | "revision_conflict" | "source_review_required" | "unchanged";
+  | "not_found" | "revision_conflict" | "source_review_required" | "unchanged" | "history_hold";
 type AssistantReceiptRow = AssistantApplyReceipt & { principal_id: string; namespace: string; fingerprint: string };
 
 class AssistantRejection extends Error {
@@ -186,7 +186,7 @@ export class MemoryStore {
     if (rowCount !== 1) throw new Error("The memory could not be stored.");
   }
 
-  async putAssistantPreference(
+  async applyAssistantWrite(
     authenticate: () => AuthenticatedPrincipal | undefined, requestKey: string, body: unknown,
   ): Promise<AssistantApplyReceipt | AssistantFailure> {
     const authority = authenticate();
@@ -226,10 +226,10 @@ export class MemoryStore {
           const { outcome, id, revision, sequence } = prior;
           return schemas.AssistantApplyReceipt.parse({ outcome, id, revision, sequence });
         }
-        if (input.action !== "put") return "validation_error";
         const stamp = await reviewTime(client, input.expires_at);
         const target = [workspace, user, namespace, input.key];
         let result: AssistantApplyReceipt;
+        const text = input.action === "put" ? input.text : null;
         if (input.expected === "absent") {
           const allocated = await client.query(`
             SELECT 1 FROM lucid_memory.assistant_keys WHERE workspace_id = $1 AND user_id = $2 AND namespace = $3 AND key = $4
@@ -238,7 +238,8 @@ export class MemoryStore {
           if (allocated.rowCount) return "key_taken";
 
           const id = randomUUID();
-          await this.insertMemory(client, scope, id, stamp, { user_id: user, text: input.text });
+          // Only a validated put can claim an absent key.
+          await this.insertMemory(client, scope, id, stamp, { user_id: user, text: text! });
           const binding = await client.query(`
             INSERT INTO lucid_memory.assistant_keys (workspace_id, user_id, namespace, key, memory_id)
             VALUES ($1, $2, $3, $4, $5)
@@ -248,7 +249,7 @@ export class MemoryStore {
           result = { outcome: "created", id, revision: id, sequence };
         } else {
           const { id, revision } = input.expected;
-          const { rows: [live] } = await client.query<{ revision: string; sourced: boolean; unchanged: boolean }>(`
+          const { rows: [live] } = await client.query<{ revision: string; sourced: boolean; unchanged: boolean | null }>(`
             SELECT coalesce(m.edit_revision, m.id) AS revision,
               m.source_ref IS NOT NULL OR m.evidence_refs IS NOT NULL AS sourced, m.text COLLATE "C" = $6 AS unchanged
             FROM lucid_memory.assistant_keys AS k
@@ -256,25 +257,33 @@ export class MemoryStore {
               ON (m.workspace_id, m.user_id, m.id) = (k.workspace_id, k.user_id, k.memory_id)
             WHERE k.workspace_id = $1 AND k.user_id = $2 AND k.namespace = $3 AND k.key = $4
               AND m.id = $5 AND m.deleted_at IS NULL FOR UPDATE OF m
-          `, [...target, id, input.text]);
+          `, [...target, id, text]);
           reauthorize();
           await reviewTime(client, input.expires_at);
           if (!live) return "not_found";
           if (live.revision !== revision) return "revision_conflict";
-          if (live.sourced) return "source_review_required";
-          if (live.unchanged) return "unchanged";
-
-          const held = await hasHistoryHold(client, scope);
-          const updated = await this.applyPatch(client, scope, id, {
-            text: input.text, if_revision: revision, retain_history: true,
-          }, held);
-          if (!updated || updated.revision === revision) throw new Error("The assistant correction could not be stored.");
-          const sequence = await appendPatchAudit(client, scope, principal, revision, updated);
-          result = { outcome: "corrected", id, revision: updated.revision, sequence };
+          if (input.action === "delete") {
+            if (await hasHistoryHold(client, scope)) return "history_hold";
+            const [deleted] = await this.deleteMemories(client, scope, [id]);
+            if (deleted?.live_revision !== revision) throw new Error("The assistant deletion could not be stored.");
+            const sequence = await appendDeleteAudit(client, scope, principal, id, revision, deleted.deleted_at);
+            result = { outcome: "deleted", id, revision, sequence };
+          } else {
+            if (live.sourced) return "source_review_required";
+            if (live.unchanged) return "unchanged";
+            const held = await hasHistoryHold(client, scope);
+            const updated = await this.applyPatch(client, scope, id, {
+              text: input.text, if_revision: revision, retain_history: true,
+            }, held);
+            if (!updated || updated.revision === revision) throw new Error("The assistant correction could not be stored.");
+            const sequence = await appendPatchAudit(client, scope, principal, revision, updated);
+            result = { outcome: "corrected", id, revision: updated.revision, sequence };
+          }
         }
         const { outcome, id, revision, sequence } = result;
-        const operation = outcome === "created" ? "memory.created" : "memory.patched";
-        const effect = input.expected === "absent" ? [id, id] : [id, input.expected.revision, revision];
+        const operation = { created: "memory.created", corrected: "memory.patched", deleted: "memory.deleted" }[outcome];
+        const effect = input.action === "put" && input.expected !== "absent"
+          ? [id, input.expected.revision, revision] : [id, revision];
         const stored = await client.query(`
           INSERT INTO lucid_memory.assistant_receipts
             (workspace_id, user_id, request_key_hash, fingerprint, namespace, principal_id, actor, outcome, memory_id, revision, sequence)
