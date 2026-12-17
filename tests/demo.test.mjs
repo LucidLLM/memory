@@ -1646,3 +1646,1018 @@ test("assistant inspection stops between reads and drops late evidence after sig
     assert.equal((await pending).status, 401);
   }
 });
+
+const preferenceRoute = "/api/demo/assistant/preference";
+
+async function openPreferenceSession(request, alias = "Mira") {
+  const first = await request(sessionUrl, { method: "POST", from: origin, body: { alias } });
+  const token = first.cookie.split(";")[0];
+  assert.equal(first.data.session.preference, true);
+  assert.deepEqual((await request(sessionUrl, { token })).data.session, first.data.session);
+  return { method: "POST", token, from: origin, csrf: first.data.session.csrf, body: {} };
+}
+
+test("preference review requires a protected empty request and a matching current revision", async t => {
+  const assistant = async () => assert.fail("no graph call");
+  const assistantReader = {};
+  for (const options of [{}, { assistant }, { assistant, assistantReader }]) {
+    const disabled = await serveDemo(t, options, "private");
+    assert.equal((await disabled(preferenceRoute, { method: "POST" })).status, 404);
+    const login = await disabled(sessionUrl, { method: "POST", from: origin, body: { alias: "Mira" } });
+    const token = login.cookie.split(";")[0];
+    assert.equal(Object.hasOwn(login.data.session, "preference"), false);
+    assert.equal(Object.hasOwn(login.data.session, "preferenceReview"), false);
+    assert.deepEqual((await disabled(sessionUrl, { token })).data.session, login.data.session);
+  }
+  const revision = crypto.randomUUID();
+  const target = { state: "live", id, revision };
+  const current = { id, revision, userId: actor, text: "Synthetic preference", metadata: { private: true } };
+  const calls = [];
+  let resolution = target;
+  const request = await serveDemo(t, {
+    assistant, assistantReader, resolvePreference: async userId => {
+      calls.push(userId);
+      if (resolution instanceof Error) throw resolution;
+      return resolution;
+    },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const read = options => request(preferenceRoute, { ...auth, ...options });
+  assert.equal((await read({ token: undefined })).status, 401);
+  assert.equal((await read({ from: "https://wrong.test" })).status, 403);
+  assert.equal((await read({ csrf: undefined })).status, 403);
+  assert.equal((await request(preferenceRoute + "?key=bad", auth)).status, 400);
+  for (const body of [null, [], { user_id: actor }, { key: id }, { action: "delete" }, { workspace_id: "other" }]) {
+    assert.equal((await read({ body })).status, 400);
+  }
+  assert.equal(calls.length, 0);
+  assistantReader.get = async input => { calls.push(input); return current; };
+  assert.deepEqual((await read()).data, { ...target, text: current.text });
+  assert.deepEqual(calls, [actor, { id, userId: actor }]);
+  resolution = new MemoryApiError("http", { status: 404 });
+  assert.equal((await read()).status, 404);
+  resolution = { state: "live", id };
+  assert.equal((await read()).status, 503);
+  assert.deepEqual(calls.slice(2), [actor, actor]);
+  resolution = target;
+  assistantReader.get = async () => ({ ...current, text: { private: true } });
+  assert.equal((await read()).status, 503);
+  for (const mismatch of [{ id: revision }, { userId: "demo-riley" }, { revision: undefined }, { revision: id }]) {
+    assistantReader.get = async () => ({ ...current, ...mismatch, text: "private" });
+    assert.equal((await read()).status, 404);
+  }
+  for (const error of [new Error("private"), new MemoryApiError("network"), new MemoryApiError("http", { status: 403 }),
+    new MemoryApiError("http", { status: 404 })]) {
+    assistantReader.get = async () => { throw error; };
+    assert.equal((await read()).status, error.status === 404 ? 404 : 503);
+  }
+});
+
+test("preference review stops on sign-out or expiry during either read", async t => {
+  for (const path of [preferenceRoute, previewDelete]) for (const phase of ["resolve", "get"]) {
+    let now = 0;
+    const started = Promise.withResolvers();
+    const late = Promise.withResolvers();
+    const wait = () => { started.resolve(); return late.promise; };
+    const target = { state: "live", id, revision: id };
+    let reads = 0;
+    const request = await serveDemo(t, {
+      ...reviewOptions, now: () => now, sessionTtlMs: 100,
+      resolvePreference: async () => phase === "resolve" ? wait() : target,
+      assistantReader: { get: async () => { reads++; return wait(); } },
+    }, "private");
+    const auth = await openPreferenceSession(request);
+    const pending = request(path, { ...auth, body: path === preferenceRoute ? {} : { id, revision: id } });
+    await demoObservation(started.promise, phase);
+    if (phase === "resolve") assert.equal((await request(sessionUrl, { ...auth, method: "DELETE", body: undefined })).status, 204);
+    else now = 100;
+    late.resolve(phase === "resolve" ? target : { ...target, userId: actor, text: "private" });
+    assert.equal((await pending).status, 401);
+    assert.equal(reads, phase === "resolve" ? 0 : 1);
+  }
+});
+
+test("preference configuration pins both subjects and keeps resolver credentials separate from reads", async t => {
+  const { mkdir, mkdtemp, rename, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { preferenceKey, provisionPreferenceKeys } = await import("../demo/server/dist/preference-keys.js");
+  const directory = await mkdtemp(join(tmpdir(), "demo-preference-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = "Demo.1";
+  await mkdir(join(directory, "fresh-" + workspace), { mode: 0o700 });
+  const pin = provisionPreferenceKeys(directory, workspace);
+  const calls = [];
+  const live = { state: "live", id, revision: id };
+  const keys = [];
+  let reply = { state: "absent" };
+  const listener = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, req.headers.authorization, body && JSON.parse(body)]);
+    if (req.url === "/v1/assistant/apply") keys.push(req.headers["idempotency-key"]);
+    res.writeHead(200, { "content-type": "application/json", "x-request-id": crypto.randomUUID() });
+    res.end(JSON.stringify(req.method === "GET" ? {
+      id, revision: id, user_id: actor, created_at: date, updated_at: date, text: "Synthetic preference", metadata: {},
+    } : reply));
+  });
+  const port = await listenForDemoTest(t, listener);
+  const settings = {
+    ...syntheticDemoEnv, DEMO_MEMORY_BASE_URL: "http://127.0.0.1:" + port,
+    DEMO_ASSISTANT_PYTHON: "/unused", DEMO_ASSISTANT_API_KEY: "private-reader",
+    DEMO_PREFERENCE_DIRECTORY: directory, DEMO_PREFERENCE_WORKSPACE: workspace, DEMO_PREFERENCE_PIN: pin,
+    DEMO_PREFERENCE_MIRA_API_KEY: "private-mira", DEMO_PREFERENCE_RILEY_API_KEY: "private-riley",
+  };
+  for (const name of Object.keys(settings).filter(name => name.startsWith("DEMO_PREFERENCE_"))) {
+    assert.throws(() => demoConfig({ ...settings, [name]: undefined }), /Check the demo preference/);
+  }
+  for (const change of [
+    { DEMO_ASSISTANT_PYTHON: undefined, DEMO_ASSISTANT_API_KEY: undefined },
+    { DEMO_PREFERENCE_PIN: "wrong" }, { DEMO_PREFERENCE_WORKSPACE: "Other" },
+    { DEMO_PREFERENCE_MIRA_API_KEY: "invalid key" }, { DEMO_PREFERENCE_MIRA_API_KEY: settings.DEMO_MEMORY_API_KEY },
+    { DEMO_PREFERENCE_RILEY_API_KEY: "private-reader" }, { DEMO_PREFERENCE_RILEY_API_KEY: "private-mira" },
+  ]) assert.throws(() => demoConfig({ ...settings, ...change }), /Check the demo preference/);
+  const logs = [];
+  const request = await serveDemo(t, { ...demoConfig(settings), log: event => logs.push(event) }, "private");
+  const mira = await openPreferenceSession(request);
+  const riley = await openPreferenceSession(request, "Riley");
+  for (const action of ["resolve", "apply"]) {
+    const blocked = await request("/api/memory/v1/assistant/" + action, mira);
+    assert.equal(blocked.status, 404);
+    assert.equal(blocked.data.error.code, "not_found");
+  }
+  assert.equal(calls.length, 0);
+  const resolve = (user, key) => ["POST", "/v1/assistant/resolve", "Bearer " + key, {
+    user_id: user, namespace: "preferences", key: preferenceKey(directory, workspace, pin, user),
+  }];
+  const miraCall = resolve(actor, "private-mira");
+  const rileyCall = resolve("demo-riley", "private-riley");
+  assert.deepEqual((await request(preferenceRoute, mira)).data, reply);
+  reply = { state: "retired" };
+  assert.deepEqual((await request(preferenceRoute, riley)).data, reply);
+  reply = { ...live, extra: "private" };
+  assert.equal((await request(preferenceRoute, mira)).status, 503);
+  reply = live;
+  assert.deepEqual((await request(preferenceRoute, mira)).data, { ...live, text: "Synthetic preference" });
+  const principals = { DEMO_PREFERENCE_MIRA_PRINCIPAL_ID: "private-1", DEMO_PREFERENCE_RILEY_PRINCIPAL_ID: "private-2" };
+  for (const name of Object.keys(principals)) {
+    for (const invalid of [undefined, "", "bad id", "x".repeat(129)]) {
+      assert.throws(() => demoConfig({ ...settings, ...principals, [name]: invalid }), /Check the demo preference/);
+    }
+    assert.throws(() => demoConfig({ ...syntheticDemoEnv, [name]: principals[name] }), /Check the demo preference/);
+  }
+  for (const route of [preparePreference, cancelPreference, previewDelete, prepareDelete]) assert.equal((await request(route, mira)).status, 404);
+  const configured = demoConfig({ ...settings, ...principals });
+  const review = await serveDemo(t, { ...configured, log: event => logs.push(event) }, "private");
+  const prepare = async alias => review(preparePreference, {
+    ...await openPreferenceSession(review, alias), body: { text: "Synthetic proposal" },
+  });
+  assert.equal((await prepare("Mira")).status, 200);
+  for (const path of [previewDelete, prepareDelete]) {
+    assert.equal((await review(path, { ...await openPreferenceSession(review), body: { id, revision: id } })).status, 200);
+  }
+  reply = { state: "absent" };
+  assert.equal((await prepare("Riley")).status, 200);
+  assert.ok(isDeepStrictEqual(configured.preferenceScope(actor), {
+    workspace, principal: "private-1", key: miraCall[3].key,
+  }));
+  assert.ok(isDeepStrictEqual(configured.preferenceScope("demo-riley"), {
+    workspace, principal: "private-2", key: rileyCall[3].key,
+  }));
+  for (const route of [confirmPreference, reconcilePreference]) assert.equal((await review(route, mira)).status, 404);
+  const enabled = { ...settings, ...principals, DEMO_PREFERENCE_CONFIRM: "true" };
+  for (const invalid of [
+    { ...settings, DEMO_PREFERENCE_CONFIRM: "true" }, { ...enabled, DEMO_PREFERENCE_CONFIRM: "yes" },
+    { ...syntheticDemoEnv, DEMO_PREFERENCE_CONFIRM: "true" },
+    { ...syntheticDemoEnv, DEMO_PREFERENCE_DELETE_CONFIRM: "true" },
+    { ...settings, DEMO_PREFERENCE_DELETE_CONFIRM: "true" },
+    { ...enabled, DEMO_PREFERENCE_DELETE_CONFIRM: "false" },
+  ]) assert.throws(() => demoConfig(invalid), /Check the demo preference/);
+  const writer = await serveDemo(t, { ...demoConfig(enabled), log: event => logs.push(event) }, "private");
+  const applied = [];
+  for (const [alias, lookup, reviewer] of [["Mira", miraCall, "reviewer-1"], ["Riley", rileyCall, "reviewer-2"]]) {
+    const auth = await openPreferenceSession(writer, alias);
+    reply = { state: "absent" };
+    const text = "Synthetic proposal";
+    const { data } = await writer(preparePreference, { ...auth, body: { text } });
+    reply = createdPreference;
+    const result = await writer(confirmPreference, { ...auth, body: { handle: data.handle } });
+    assert.deepEqual(result.data, reply);
+    assert.ok(schemas.IdempotencyKey.safeParse(keys.at(-1)).success && keys.at(-1) !== data.handle);
+    applied.push(lookup, ["POST", "/v1/assistant/apply", lookup[2], {
+      ...lookup[3], action: "put", actor: reviewer, text, expected: "absent", expires_at: data.expires_at,
+    }]);
+  }
+  const deletion = { ...settings, ...principals, DEMO_PREFERENCE_DELETE_CONFIRM: "true" };
+  const remover = await serveDemo(t, { ...demoConfig(deletion), log: event => logs.push(event) }, "private");
+  for (const path of [confirmDelete, reconcileDelete]) {
+    assert.equal((await writer(path, { method: "POST" })).status, 404);
+    assert.equal((await review(path, { method: "POST" })).status, 404);
+  }
+  for (const path of [confirmPreference, reconcilePreference]) {
+    assert.equal((await remover(path, { method: "POST" })).status, 404);
+  }
+  const login = await openPreferenceSession(remover);
+  assert.equal((await remover(sessionUrl, { token: login.token })).data.session.preferenceConfirm, undefined);
+  reply = live;
+  const expected = { id, revision: id };
+  const { handle, expires_at } = (await remover(prepareDelete, { ...login, body: expected })).data;
+  reply = { ...expected, outcome: "deleted", sequence: "2" };
+  for (const path of [confirmDelete, reconcileDelete]) {
+    assert.deepEqual((await remover(path, { ...login, body: { handle } })).data, reply);
+  }
+  assert.equal(new Set(keys).size, 3);
+  assert.ok(keys.at(-1) !== handle);
+  await rename(join(directory, "bound"), join(directory, "backup"));
+  assert.equal((await request(preferenceRoute, mira)).status, 503);
+  assert.equal((await prepare("Mira")).status, 503);
+  const get = ["GET", "/v1/memories/" + id + "?user_id=" + actor, "Bearer private-reader", ""];
+  assert.ok(isDeepStrictEqual(calls, [
+    miraCall, rileyCall, miraCall, miraCall, get, miraCall, get, miraCall, get, miraCall, get, rileyCall, ...applied,
+    miraCall, get, ["POST", "/v1/assistant/apply", miraCall[2], {
+      ...miraCall[3], action: "delete", actor: "reviewer-1", expected, expires_at,
+    }],
+  ]), "Only the subject writers and scoped reader receive requests");
+  for (const value of ["private", "Synthetic preference", "Synthetic proposal", ...keys, pin, miraCall[3].key, rileyCall[3].key]) {
+    assert.ok(!JSON.stringify(logs).includes(value));
+  }
+});
+
+const previewDelete = preferenceRoute + "/preview-delete";
+const prepareDelete = preferenceRoute + "/prepare-delete";
+const confirmDelete = preferenceRoute + "/confirm-delete";
+const reconcileDelete = preferenceRoute + "/reconcile-delete";
+const preparePreference = preferenceRoute + "/prepare";
+const cancelPreference = preferenceRoute + "/cancel";
+const reviewOptions = {
+  assistant: async () => assert.fail("Review never runs the graph"),
+  assistantReader: {},
+  resolvePreference: async () => ({ state: "absent" }),
+  preferenceScope: () => ({ workspace: "Demo.1", principal: "private-principal", key: id }),
+};
+
+test("deletion preview verifies the live response style without approving or replacing a review", async t => {
+  const body = { id, revision: crypto.randomUUID() };
+  const target = { state: "live", ...body };
+  const text = "Synthetic response style";
+  const calls = [];
+  let sources = {};
+  const request = await serveDemo(t, {
+    ...reviewOptions,
+    resolvePreference: async userId => { calls.push(userId); return target; },
+    assistantReader: {
+      get: async input => { calls.push(input); return { ...body, userId: input.userId, text, ...sources }; },
+      history: async () => calls.push("history"),
+    },
+    assistant: async () => calls.push("graph"),
+    applyPreference: async () => calls.push("apply"),
+    client: { delete: async () => calls.push("delete") },
+  }, "private");
+  for (const [alias, userId] of [["Mira", actor], ["Riley", "demo-riley"]]) {
+    const auth = await openPreferenceSession(request, alias);
+    sources = {};
+    const { handle } = (await request(preparePreference, { ...auth, body: { text: "New draft" } })).data;
+    sources = { sourceRef: "private", evidenceRefs: ["private"] };
+    calls.length = 0;
+    const preview = await request(previewDelete, { ...auth, body });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.data, {
+      ...body, text,
+      warning: "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This preview does not check holds, reserve the revision or authorize deletion.",
+    });
+    assert.equal((await request(confirmPreference, { ...auth, body: preview.data })).status, 400);
+    assert.equal((await request(cancelPreference, { ...auth, body: { handle } })).status, 204);
+    assert.deepEqual(calls, [userId, { id, userId }]);
+  }
+});
+
+for (const path of [previewDelete, prepareDelete]) {
+  test(path === previewDelete ? "deletion preview rejects stale targets, changed authority and failed reads"
+    : "deletion review rejects stale targets, changed authority and failed reads", async t => {
+    const body = { id, revision: crypto.randomUUID() };
+    const live = { ...body, state: "live" };
+    let target = live;
+    let record;
+    let drift;
+    let resolves = 0;
+    let reads = 0;
+    const scope = reviewOptions.preferenceScope();
+    const request = await serveDemo(t, {
+      ...reviewOptions,
+      preferenceScope: () => scope,
+      resolvePreference: async () => { resolves++; return target; },
+      assistantReader: { get: async () => {
+        reads++;
+        if (drift) scope[drift] = crypto.randomUUID();
+        if (record instanceof Error) throw record;
+        return record;
+      } },
+    }, "private");
+    const auth = await openPreferenceSession(request);
+    const check = (input = body) => request(path, { ...auth, body: input });
+    for (const invalid of [null, [], {}, { id }, { revision: id }, { id, revision: "bad" },
+      ...["key", "user_id", "workspace", "principal", "action", "handle", "text", "actor", "expires_at"].map(field => ({ ...body, [field]: id }))]) {
+      assert.equal((await check(invalid)).status, 400);
+    }
+    assert.equal(resolves, 0);
+    for (target of [{ state: "absent" }, { state: "retired" }, { ...live, revision: id }, { ...live, id: body.revision }]) {
+      assert.equal((await check()).status, 404);
+    }
+    target = { ...live, extra: "private" };
+    assert.equal((await check()).status, 503);
+    assert.equal(reads, 0);
+    target = live;
+    const current = { ...body, userId: actor, text: "private" };
+    for (const mismatch of [{ userId: "demo-riley" }, { id: body.revision }, { revision: id }]) {
+      record = { ...current, ...mismatch };
+      assert.equal((await check()).status, 404);
+    }
+    for (record of [{ ...current, text: null }, new MemoryApiError("http", { status: 403 }), new Error("private")]) {
+      assert.equal((await check()).status, 503);
+    }
+    record = current;
+    for (drift of ["key", "workspace", "principal"]) assert.equal((await check()).status, 503);
+  });
+}
+
+test("review controls require every host dependency at sign-in and refresh", async t => {
+  const enabled = { ...reviewOptions, applyPreference: async () => assert.fail("Session lookup must not write") };
+  for (const missing of [undefined, ...Object.keys(enabled)]) {
+    const options = { ...enabled };
+    if (missing) delete options[missing];
+    const request = await serveDemo(t, options, "private");
+    const login = await request(sessionUrl, { method: "POST", from: origin, body: { alias: "Riley" } });
+    if (missing) assert.equal(Object.hasOwn(login.data.session, "preferenceConfirm"), false);
+    else assert.equal(login.data.session.preferenceConfirm, true);
+    for (const feature of ["preferenceReview", "preferenceDeletePreview", "preferenceDeleteReview"]) {
+      if (missing && missing !== "applyPreference") assert.equal(Object.hasOwn(login.data.session, feature), false);
+      else assert.equal(login.data.session[feature], true);
+    }
+    const token = login.cookie.split(";")[0];
+    assert.deepEqual((await request(sessionUrl, { token })).data.session, login.data.session);
+  }
+});
+
+test("preparing and cancelling one response style is private, session-bound and temporary", async t => {
+  let now = Date.parse(date);
+  const logs = [];
+  const options = { ...reviewOptions, now: () => now, log: event => logs.push(event) };
+  const request = await serveDemo(t, options, "private");
+  const a = await openPreferenceSession(request);
+  const b = await openPreferenceSession(request);
+  const other = await openPreferenceSession(request, "Riley");
+  const text = "  Synthetic 🚀\nwith whitespace  ";
+  const prepare = session => request(preparePreference, { ...session, body: { text } });
+  const cancel = (session, handle) => request(cancelPreference, { ...session, body: { handle } });
+  for (const path of [preparePreference, cancelPreference, previewDelete, prepareDelete]) {
+    assert.equal((await request(path, { ...a, token: undefined })).status, 401);
+    assert.equal((await request(path, { ...a, csrf: undefined })).status, 403);
+    assert.equal((await request(path, { ...a, from: "https://other.test" })).status, 403);
+    assert.equal((await request(path + "?scope=x", a)).status, 400);
+    assert.equal((await request(path, { ...a, extra: { Authorization: "Bearer private" } })).status, 400);
+  }
+  for (const body of [null, [], {}, { text: null }, { text: " " }, { text: "\0" }, { text: "🔥".repeat(8193) },
+    ...["user_id", "key", "workspace", "principal", "actor", "action", "expires_at", "expected", "handle"]
+      .map(field => ({ text, [field]: "private" }))]) {
+    assert.equal((await request(preparePreference, { ...a, body })).status, 400);
+  }
+  // The proposal fits the host body limit but the complete v1 payload would exceed it.
+  assert.equal((await request(preparePreference, { ...a, body: { text: "x" + "\t".repeat(32690) } })).status, 413);
+  const first = await prepare(a);
+  const { handle } = first.data;
+  assert.equal(first.status, 200);
+  assert.ok(schemas.AssistantResolveInput.shape.key.safeParse(handle).success && handle !== id);
+  assert.ok(isDeepStrictEqual(first.data, {
+    current: { state: "absent" }, text, handle, expires_at: new Date(now + 300_000).toISOString(),
+  }));
+  assertBoundaryLog(logs, first, "POST", preparePreference);
+  assert.equal((await cancel(b, handle)).status, 404);
+  assert.equal((await cancel(other, handle)).status, 404);
+  assert.equal((await cancel(a, "invalid")).status, 400);
+  assert.equal((await cancel(a, crypto.randomUUID())).status, 404);
+  assert.equal((await request(cancelPreference, { ...a, body: { handle, text } })).status, 400);
+  assert.equal((await request(preferenceRoute, a)).data.state, "absent");
+  const replacement = (await prepare(a)).data;
+  assert.notEqual(replacement.handle, handle);
+  assert.equal((await cancel(a, handle)).status, 404);
+  assert.deepEqual((await Promise.all([cancel(a, replacement.handle), cancel(a, replacement.handle)]))
+    .map(result => result.status).sort(), [204, 404]);
+  const expired = await prepare(other);
+  now += 300_000;
+  assert.equal((await cancel(other, expired.data.handle)).status, 404);
+  now += 1_480_000;
+  const limited = await prepare(a);
+  assert.equal(Date.parse(limited.data.expires_at), now + 20_000);
+  const restarted = await serveDemo(t, options, "private");
+  assert.equal((await restarted(cancelPreference, { ...a, body: { handle: limited.data.handle } })).status, 401);
+  const switched = await request(sessionUrl, { ...a, body: { alias: "Riley" } });
+  assert.equal((await cancel(a, limited.data.handle)).status, 401);
+  assert.equal((await cancel({ ...a, token: switched.cookie.split(";")[0], csrf: switched.data.session.csrf },
+    limited.data.handle)).status, 404);
+  const log = JSON.stringify(logs);
+  for (const marker of ["private", handle, replacement.handle, id, "Synthetic", actor, a.csrf]) assert.ok(!log.includes(marker));
+});
+
+function assertSourceReviewRequired(response) {
+  assert.equal(response.status, 409);
+  assert.ok(schemas.RequestId.safeParse(response.requestId).success);
+  assert.ok(isDeepStrictEqual(response.data, { error: {
+    code: "source_review_required",
+    message: "Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.",
+    request_id: response.requestId,
+  } }), "The host returns only source review guidance and correlation details");
+}
+
+test("preference preparation stops on stale, retired, unchanged, sourced or unsafe targets", async t => {
+  const revision = crypto.randomUUID();
+  const target = { state: "live", id, revision };
+  const current = { id, revision, userId: actor, text: "Original", metadata: { private: true } };
+  let record = current;
+  let resolution = target;
+  const request = await serveDemo(t, {
+    ...reviewOptions, resolvePreference: async () => resolution, assistantReader: { get: async () => record },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const prepare = (text = "Revised") => request(preparePreference, { ...auth, body: { text } });
+  const saved = await prepare();
+  assert.deepEqual(saved.data.current, { ...target, text: current.text });
+  const unchanged = await prepare(current.text);
+  assert.equal(unchanged.status, 409);
+  assert.equal(unchanged.data.error.code, "unchanged");
+  assert.equal((await request(cancelPreference, { ...auth, body: { handle: saved.data.handle } })).status, 404);
+  for (const evidence of [{ sourceRef: "private" }, { evidenceRefs: ["private"] }]) {
+    record = { ...current, ...evidence };
+    assertSourceReviewRequired(await prepare());
+  }
+  record = { ...current, revision: id };
+  assert.equal((await prepare()).status, 404);
+  resolution = { state: "retired" };
+  assert.equal((await prepare()).status, 404);
+  resolution = { state: "absent", extra: "private" };
+  assert.equal((await prepare()).status, 503);
+});
+
+test("preference preparation checks authority at completion and clears abandoned reviews", async t => {
+  let now = 0;
+  let lookups = 0;
+  let change;
+  const scope = reviewOptions.preferenceScope();
+  const request = await serveDemo(t, {
+    ...reviewOptions, now: () => now, preferenceScope() {
+      if (++lookups % 2 === 0) change?.();
+      return scope;
+    },
+  }, "private");
+  const auth = await openPreferenceSession(request);
+  const prepare = () => request(preparePreference, { ...auth, body: { text: "Draft" } });
+  for (const field of ["principal", "workspace", "key"]) {
+    change = () => { scope[field] = crypto.randomUUID(); };
+    assert.equal((await prepare()).status, 503);
+  }
+  change = undefined;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const temporary = await prepare();
+  assert.equal(temporary.status, 200);
+  t.mock.timers.tick(300_000);
+  assert.equal((await request(cancelPreference, { ...auth, body: { handle: temporary.data.handle } })).status, 404);
+  change = () => { now = 1_800_000; };
+  assert.equal((await prepare()).status, 401);
+});
+
+test("a late preference preparation cannot supersede a newer request or a session switch", async t => {
+  let port;
+  const streaming = Promise.withResolvers();
+  let pending;
+  let started;
+  const request = await serveDemo(t, {
+    ...reviewOptions, resolvePreference: async () => {
+      started?.resolve();
+      return pending?.promise ?? { state: "absent" };
+    },
+  }, "private", incoming => {
+    port = incoming.socket.localPort;
+    if (incoming.headers["x-streaming"]) streaming.resolve();
+  });
+  const auth = await openPreferenceSession(request);
+  const prepare = () => request(preparePreference, { ...auth, body: { text: "Draft" } });
+  const slow = socketRequest("http://127.0.0.1:" + port + preparePreference, {
+    method: "POST", signal: AbortSignal.timeout(5_000), headers: {
+      Cookie: auth.token, Origin: origin, "X-Memory-CSRF": auth.csrf, "Content-Type": "application/json", "X-Streaming": "1",
+    },
+  });
+  t.after(() => slow.destroy());
+  const received = once(slow, "response");
+  slow.write('{"text":');
+  await demoObservation(streaming.promise, "stream started");
+  const latest = await prepare();
+  slow.end('"Older"}');
+  const [response] = await received;
+  response.resume();
+  assert.equal(response.statusCode, 404);
+  assert.equal((await request(cancelPreference, { ...auth, body: { handle: latest.data.handle } })).status, 204);
+
+  for (const switchUser of [false, true]) {
+    started = Promise.withResolvers();
+    const late = pending = Promise.withResolvers();
+    const older = prepare();
+    await demoObservation(started.promise, "resolver started");
+    pending = undefined;
+    if (switchUser) await request(sessionUrl, { ...auth, body: { alias: "Riley" } });
+    else assert.equal((await prepare()).status, 200);
+    late.resolve({ state: "absent" });
+    assert.equal((await older).status, switchUser ? 401 : 404);
+  }
+});
+
+const confirmPreference = preferenceRoute + "/confirm";
+const reconcilePreference = preferenceRoute + "/reconcile";
+const createdPreference = { outcome: "created", id, revision: id, sequence: "1" };
+
+async function confirmationFixture(t, applyPreference, changes = {}) {
+  const request = await serveDemo(t, { ...reviewOptions, applyPreference, ...changes }, "private");
+  const auth = await openPreferenceSession(request);
+  const prepare = () => request(preparePreference, { ...auth, body: { text: "Synthetic proposal" } });
+  const send = (route, handle, session = auth) => request(route, { ...session, body: { handle } });
+  return { request, auth, prepare, send };
+}
+
+async function deletionFixture(t, applyPreferenceDelete, changes = {}) {
+  const guard = { id, revision: crypto.randomUUID() };
+  const receipt = { ...guard, outcome: "deleted", sequence: "3" };
+  const fixture = await confirmationFixture(t, async () => ({
+    outcome: "corrected", id, revision: crypto.randomUUID(), sequence: "2",
+  }), {
+    resolvePreference: async () => ({ ...guard, state: "live" }),
+    assistantReader: { get: async ({ userId }) => ({ ...guard, userId, text: "Synthetic style" }) },
+    applyPreferenceDelete: input => applyPreferenceDelete(input, receipt),
+    ...changes,
+  });
+  const deletion = () => fixture.request(prepareDelete, { ...fixture.auth, body: guard });
+  return { ...fixture, guard, receipt, deletion };
+}
+
+test("deletion confirmation binds session, review action and cached receipt", async t => {
+  let calls = 0;
+  const logs = [];
+  const { request, auth, prepare, send, deletion, receipt } = await deletionFixture(t, async (_, result) => {
+    calls++;
+    return result;
+  }, { log: entry => logs.push(entry) });
+  const put = (await prepare()).data.handle;
+  assert.equal((await send(confirmDelete, put)).status, 404);
+  assert.equal((await send(confirmPreference, put)).status, 200);
+  assert.equal((await send(reconcileDelete, put)).status, 404);
+  const { handle } = (await deletion()).data;
+  const sibling = await openPreferenceSession(request);
+  const other = await openPreferenceSession(request, "Riley");
+  for (const path of [confirmDelete, reconcileDelete]) {
+    assert.equal((await request(path, { method: "POST" })).status, 401);
+    assert.equal((await send(path, handle, { ...auth, from: "https://other.test" })).status, 403);
+    assert.equal((await send(path, handle, { ...auth, csrf: undefined })).status, 403);
+    assert.equal((await send(path + "?extra=1", handle)).status, 400);
+    assert.equal((await request(path, { ...auth, body: { handle, action: "delete" } })).status, 400);
+    assert.equal((await send(path, handle, sibling)).status, 404);
+    assert.equal((await send(path, handle, other)).status, 404);
+  }
+  assert.equal((await send(confirmPreference, handle)).status, 404);
+  assert.equal((await send(reconcileDelete, handle)).status, 404);
+  assert.equal(calls, 0);
+  assert.deepEqual((await send(confirmDelete, handle)).data, receipt);
+  assert.equal((await send(confirmDelete, handle)).status, 404);
+  assert.equal((await send(reconcilePreference, handle)).status, 404);
+  assert.equal((await send(reconcileDelete, handle, sibling)).status, 404);
+  assert.deepEqual((await send(reconcileDelete, handle)).data, receipt);
+  assert.equal(calls, 1);
+  assert.ok(!JSON.stringify(logs).includes(handle));
+});
+
+test("deletion recovery retries only the original guarded request after a lost reply", async t => {
+  let now = Date.parse(date);
+  const scope = reviewOptions.preferenceScope();
+  const attempts = [];
+  const started = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const { auth, request, send, prepare, deletion, receipt, guard } = await deletionFixture(t, async (input, result) => {
+    attempts.push(structuredClone(input));
+    input.expected.revision = id;
+    if (attempts.length === 1) {
+      started.resolve();
+      return reply.promise;
+    }
+    if (attempts.length === 2) throw new MemoryApiError("http", { status: 403, code: "forbidden" });
+    if (attempts.length === 3) return { ...result, revision: id };
+    if (attempts.length === 4) return { ...result, outcome: "corrected", revision: id };
+    return result;
+  }, { now: () => now, preferenceScope: () => scope });
+  const expired = (await deletion()).data.handle;
+  now += 300_000;
+  assert.equal((await send(confirmDelete, expired)).status, 404);
+  const cancelled = (await deletion()).data.handle;
+  assert.equal((await send(cancelPreference, cancelled)).status, 204);
+  assert.equal((await send(confirmDelete, cancelled)).status, 404);
+  const changed = (await deletion()).data.handle;
+  scope.principal = "replacement";
+  assert.equal((await send(confirmDelete, changed)).status, 503);
+  const { handle, expires_at } = (await deletion()).data;
+  const pending = send(confirmDelete, handle);
+  await demoObservation(started.promise, "delete started");
+  assert.equal((await send(confirmDelete, handle)).status, 404);
+  assert.equal((await send(reconcileDelete, handle)).status, 409);
+  assert.equal((await send(reconcilePreference, handle)).status, 404);
+  assert.equal((await prepare()).status, 409);
+  reply.reject(new MemoryApiError("timeout"));
+  assert.equal((await pending).data.error.code, "outcome_unknown");
+  assert.equal((await send(reconcilePreference, handle)).status, 404);
+  assert.equal((await deletion()).status, 409);
+  scope.key = crypto.randomUUID();
+  assert.equal((await send(reconcileDelete, handle)).data.error.code, "outcome_unknown");
+  assert.equal(attempts.length, 1);
+  scope.key = id;
+  now += 300_001;
+  for (let i = 0; i < 3; i++) assert.equal((await send(reconcileDelete, handle)).data.error.code, "outcome_unknown");
+  assert.deepEqual((await send(reconcileDelete, handle)).data, receipt);
+  assert.equal(attempts.length, 5);
+  const { idempotencyKey } = attempts[0];
+  assert.ok(idempotencyKey !== handle && schemas.IdempotencyKey.safeParse(idempotencyKey).success);
+  assert.ok(attempts.every(input => isDeepStrictEqual(input, {
+    action: "delete", userId: actor, actor: "reviewer-1", namespace: "preferences", key: id,
+    expected: guard, expiresAt: expires_at, idempotencyKey,
+  })));
+  await request(sessionUrl, { ...auth, method: "DELETE" });
+  assert.equal((await send(reconcileDelete, handle)).status, 401);
+});
+
+test("a hold or early expiry on replay cannot settle an uncertain deletion", async t => {
+  for (const code of ["history_hold", "review_expired"]) {
+    const attempts = [];
+    let now = Date.parse(date);
+    const { deletion, prepare, send, receipt } = await deletionFixture(t, async (input, result) => {
+      attempts.push(structuredClone(input));
+      if (attempts.length === 1) throw new MemoryApiError("timeout");
+      if (attempts.length === 2) {
+        // An early rejection can arrive after the deadline.
+        now += 300_001;
+        throw new MemoryApiError("http", { status: 409, code });
+      }
+      return result;
+    }, { now: () => now });
+    const { handle } = (await deletion()).data;
+    assert.equal((await send(confirmDelete, handle)).data.error.code, "outcome_unknown");
+    assert.equal((await send(reconcileDelete, handle)).data.error.code, "outcome_unknown");
+    assert.equal((await prepare()).data.error.code, "preference_pending");
+    assert.equal((await deletion()).data.error.code, "preference_pending");
+    assert.deepEqual((await send(reconcileDelete, handle)).data, receipt);
+    assert.equal(attempts.length, 3);
+    assert.ok(attempts.every(input => isDeepStrictEqual(input, attempts[0])));
+  }
+});
+
+test("deletion conflicts reject confirmation and definitive replays end recovery", async t => {
+  for (const code of ["history_hold", "revision_conflict", "review_expired"]) {
+    const requestId = crypto.randomUUID();
+    let timeout = false;
+    let now = Date.parse(date);
+    const { deletion, send } = await deletionFixture(t, async () => {
+      if (timeout) throw new MemoryApiError("timeout");
+      throw new MemoryApiError("http", { status: 409, code, requestId });
+    }, { now: () => now });
+    for (const retry of [false, true]) {
+      if (retry && code === "history_hold") continue;
+      const { handle } = (await deletion()).data;
+      if (retry) {
+        timeout = true;
+        assert.equal((await send(confirmDelete, handle)).status, 503);
+        timeout = false;
+        if (code === "review_expired") now += 300_001;
+      }
+      const conflict = await send(retry ? reconcileDelete : confirmDelete, handle);
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.data.error.code, code);
+      assert.equal(conflict.requestId, requestId);
+      if (code === "history_hold") assert.match(conflict.data.error.message, /history hold prevents deletion/);
+      assert.equal((await send(reconcileDelete, handle)).status, 404);
+    }
+  }
+});
+
+test("deletion reviews are private, cancellable and never dispatch through put confirmation", async t => {
+  const body = { id, revision: crypto.randomUUID() };
+  const live = { state: "live", ...body };
+  const text = "Synthetic style";
+  const logs = [];
+  let now = Date.parse(date);
+  let calls = 0;
+  const options = {
+    ...reviewOptions, now: () => now, log: event => logs.push(event),
+    resolvePreference: async () => live,
+    assistantReader: { get: async ({ userId }) => ({ ...body, userId, text, sourceRef: "private", evidenceRefs: ["private"] }) },
+    applyPreference: async () => calls++,
+    client: { delete: async () => calls++ },
+  };
+  const request = await serveDemo(t, options, "private");
+  const auth = await openPreferenceSession(request);
+  const prepare = () => request(prepareDelete, { ...auth, body });
+  const cancel = (handle, session = auth) => request(cancelPreference, { ...session, body: { handle } });
+  const first = await prepare();
+  assert.equal(first.status, 200);
+  const { handle } = first.data;
+  assert.ok(schemas.AssistantResolveInput.shape.key.safeParse(handle).success && handle !== id);
+  assert.ok(isDeepStrictEqual(first.data, {
+    current: { ...live, text }, action: "delete", handle, expires_at: new Date(now + 300_000).toISOString(),
+    warning: "Deleting this response style would remove its text, evidence and retained history and permanently retire its key. This review does not check holds, reserve the revision or authorize deletion.",
+  }));
+  assertBoundaryLog(logs, first, "POST", prepareDelete);
+  for (const alias of ["Mira", "Riley"]) assert.equal((await cancel(handle, await openPreferenceSession(request, alias))).status, 404);
+  for (const path of [confirmPreference, reconcilePreference]) {
+    assert.equal((await request(path, { ...auth, body: { handle } })).status, 404);
+  }
+  assert.equal((await request(previewDelete, { ...auth, body })).status, 200);
+  assert.equal((await cancel(handle)).status, 204);
+  assert.equal((await cancel(handle)).status, 404);
+  const second = (await prepare()).data;
+  assert.ok(second.handle !== handle);
+  now += 300_000;
+  assert.equal((await cancel(second.handle)).status, 404);
+  now += 1_480_000;
+  const last = (await prepare()).data;
+  assert.equal(Date.parse(last.expires_at), now + 20_000);
+  const restarted = await serveDemo(t, options, "private");
+  assert.equal((await restarted(cancelPreference, { ...auth, body: { handle: last.handle } })).status, 401);
+  await request(sessionUrl, { ...auth, method: "DELETE" });
+  assert.equal((await cancel(last.handle)).status, 401);
+  assert.equal(calls, 0);
+});
+
+test("put and deletion reviews share one ordered slot across lookup and reconciliation", async t => {
+  const body = { id, revision: crypto.randomUUID() };
+  const live = { state: "live", ...body };
+  const receipt = { outcome: "corrected", id, revision: crypto.randomUUID(), sequence: "2" };
+  let pause;
+  let calls = 0;
+  const { request, auth, prepare, send } = await confirmationFixture(t, async () => {
+    if (++calls === 1) throw new MemoryApiError("network");
+    return receipt;
+  }, {
+    resolvePreference: async () => live,
+    assistantReader: { get: async () => {
+      const wait = pause;
+      if (wait) {
+        wait.started.resolve();
+        await wait.finish.promise;
+      }
+      return { ...body, userId: actor, text: "Earlier" };
+    } },
+  });
+  const deletion = () => request(prepareDelete, { ...auth, body });
+  for (const [older, newer] of [[deletion, prepare], [prepare, deletion]]) {
+    const wait = pause = { started: Promise.withResolvers(), finish: Promise.withResolvers() };
+    const pending = older();
+    await demoObservation(wait.started.promise, "reader started");
+    pause = undefined;
+    const latest = await newer();
+    wait.finish.resolve();
+    assert.equal((await pending).status, 404);
+    assert.equal((await send(cancelPreference, latest.data.handle)).status, 204);
+  }
+  const put = (await prepare()).data;
+  const remove = (await deletion()).data;
+  assert.equal((await send(confirmPreference, put.handle)).status, 404);
+  const next = (await prepare()).data;
+  assert.equal((await send(cancelPreference, remove.handle)).status, 404);
+  assert.equal((await send(confirmPreference, next.handle)).status, 503);
+  assert.equal((await deletion()).data.error.code, "preference_pending");
+  assert.deepEqual((await send(reconcilePreference, next.handle)).data, receipt);
+  const last = (await deletion()).data;
+  assert.deepEqual((await send(reconcilePreference, next.handle)).data, receipt);
+  assert.equal((await send(cancelPreference, last.handle)).status, 204);
+  assert.equal(calls, 2);
+});
+
+test("confirmation requires all host dependencies, the original session and an exact review handle", async t => {
+  const options = { ...reviewOptions, applyPreference: async () => assert.fail("Disabled approval") };
+  for (const missing of Object.keys(options)) {
+    const request = await serveDemo(t, { ...options, [missing]: undefined }, "private");
+    assert.equal((await request(confirmPreference, { method: "POST" })).status, 404);
+  }
+  let calls = 0;
+  const logs = [];
+  const { request, auth, prepare, send } = await confirmationFixture(t, async () => {
+    calls++;
+    return createdPreference;
+  }, { log: value => logs.push(value) });
+  const other = await openPreferenceSession(request, "Riley");
+  const sibling = await openPreferenceSession(request);
+  const { handle } = (await prepare()).data;
+  for (const path of [confirmPreference, reconcilePreference]) {
+    assert.equal((await request(path, { method: "POST" })).status, 401);
+    assert.equal((await send(path, handle, { ...auth, from: "https://other.test" })).status, 403);
+    assert.equal((await send(path, handle, { ...auth, csrf: undefined })).status, 403);
+    assert.equal((await send(path + "?extra=1", handle)).status, 400);
+    assert.equal((await send(path, handle, other)).status, 404);
+    assert.equal((await send(path, handle, sibling)).status, 404);
+    assert.equal((await send(path, crypto.randomUUID())).status, 404);
+    for (const body of [{}, { handle: "bad" }, { handle, text: "Changed" }, { handle, user_id: actor }]) {
+      assert.equal((await request(path, { ...auth, body })).status, 400);
+    }
+  }
+  assert.equal((await send(reconcilePreference, handle)).status, 404);
+  assert.equal(calls, 0);
+  assert.deepEqual((await send(confirmPreference, handle)).data, createdPreference);
+  assert.equal((await send(confirmPreference, handle)).status, 404);
+  assert.deepEqual((await send(reconcilePreference, handle)).data, createdPreference);
+  assert.equal(calls, 1);
+  assert.equal((await prepare()).status, 200);
+  await request(sessionUrl, { ...auth, body: { alias: "Riley" } });
+  assert.equal((await send(reconcilePreference, handle)).status, 401);
+  assert.ok(!JSON.stringify(logs).includes(handle));
+});
+
+test("confirmation rechecks expiry and scope and consumes a refused review", async t => {
+  let now = 0;
+  let change = {};
+  let calls = 0;
+  const { prepare, send } = await confirmationFixture(t, async () => {
+    calls++;
+    throw new MemoryApiError("http", { status: 409, code: "revision_conflict" });
+  }, {
+    now: () => now, preferenceScope: () => ({ ...reviewOptions.preferenceScope(), ...change }),
+  });
+  for (const field of ["workspace", "principal", "key"]) {
+    const { handle } = (await prepare()).data;
+    change = { [field]: crypto.randomUUID() };
+    assert.equal((await send(confirmPreference, handle)).status, 503);
+    change = {};
+    assert.equal((await send(confirmPreference, handle)).status, 404);
+  }
+  const expired = (await prepare()).data.handle;
+  now = 300_000;
+  assert.equal((await send(confirmPreference, expired)).status, 404);
+  const cancelled = (await prepare()).data.handle;
+  assert.equal((await send(cancelPreference, cancelled)).status, 204);
+  assert.equal((await send(confirmPreference, cancelled)).status, 404);
+  assert.equal(calls, 0);
+  const { handle } = (await prepare()).data;
+  const conflict = await send(confirmPreference, handle);
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.data.error.code, "revision_conflict");
+  assert.equal((await send(reconcilePreference, handle)).status, 404);
+  assert.equal((await send(confirmPreference, handle)).status, 404);
+  assert.equal(calls, 1);
+});
+
+test("a service source conflict gives the same guidance on confirmation and reconciliation", async t => {
+  const revision = crypto.randomUUID();
+  for (const retry of [false, true]) {
+    const requestId = crypto.randomUUID();
+    let timeout = retry;
+    const { prepare, send } = await confirmationFixture(t, async () => {
+      if (timeout) {
+        timeout = false;
+        throw new MemoryApiError("timeout");
+      }
+      throw new MemoryApiError("http", { status: 409, code: "source_review_required", requestId });
+    }, {
+      resolvePreference: async () => ({ state: "live", id, revision }),
+      assistantReader: { get: async () => ({ id, revision, userId: actor, text: "Earlier" }) },
+    });
+    const { handle } = (await prepare()).data;
+    if (retry) assert.equal((await send(confirmPreference, handle)).status, 503);
+    const conflict = await send(retry ? reconcilePreference : confirmPreference, handle);
+    assertSourceReviewRequired(conflict);
+    assert.equal(conflict.requestId, requestId);
+    assert.equal((await send(reconcilePreference, handle)).status, 404);
+  }
+});
+
+test("reconciliation preserves one guarded correction through uncertainty, denial and expiry", async t => {
+  const attempts = [];
+  let now = 0;
+  let unavailable = false;
+  const revision = crypto.randomUUID();
+  const corrected = { outcome: "corrected", id, revision: crypto.randomUUID(), sequence: "2" };
+  const failures = [
+    new MemoryApiError("timeout"), new MemoryApiError("http", { status: 403, code: "forbidden" }),
+    new MemoryApiError("http", { status: 503 }), new MemoryApiError("http", { status: 409, code: "idempotency_conflict" }),
+    new Error("private"), { ...corrected, extra: "private" }, createdPreference,
+  ];
+  const { prepare, send } = await confirmationFixture(t, async input => {
+    attempts.push(structuredClone(input));
+    input.expected.revision = id;
+    const reply = failures.shift();
+    if (reply instanceof Error) throw reply;
+    return reply ?? corrected;
+  }, {
+    now: () => now,
+    preferenceScope() {
+      if (unavailable) throw new Error("private");
+      return reviewOptions.preferenceScope();
+    },
+    resolvePreference: async () => ({ state: "live", id, revision }),
+    assistantReader: { get: async () => ({ id, revision, userId: actor, text: "Earlier" }) },
+  });
+  const { handle, expires_at } = (await prepare()).data;
+  const unknown = result => {
+    assert.equal(result.status, 503);
+    assert.equal(result.data.error.code, "outcome_unknown");
+  };
+  unknown(await send(confirmPreference, handle));
+  assert.equal((await send(confirmPreference, handle)).status, 404);
+  assert.equal((await send(cancelPreference, handle)).status, 404);
+  assert.equal((await prepare()).status, 409);
+  unavailable = true;
+  unknown(await send(reconcilePreference, handle));
+  assert.equal(attempts.length, 1);
+  unavailable = false;
+  now = 300_001;
+  while (failures.length) unknown(await send(reconcilePreference, handle));
+  assert.deepEqual((await send(reconcilePreference, handle)).data, corrected);
+  assert.deepEqual((await send(reconcilePreference, handle)).data, corrected);
+  assert.equal(attempts.length, 8);
+  const { idempotencyKey } = attempts[0];
+  assert.ok(idempotencyKey !== handle && schemas.IdempotencyKey.safeParse(idempotencyKey).success);
+  assert.ok(attempts.every(value => isDeepStrictEqual(value, {
+    userId: actor, actor: "reviewer-1", expiresAt: expires_at, namespace: "preferences", key: id,
+    expected: { id, revision }, action: "put", text: "Synthetic proposal", idempotencyKey,
+  })));
+});
+
+test("an authorized review expiry conflict resolves an unknown attempt without a new write", async t => {
+  let first = true;
+  const { prepare, send } = await confirmationFixture(t, async () => {
+    if (first) {
+      first = false;
+      throw new MemoryApiError("http", { status: 503 });
+    }
+    throw new MemoryApiError("http", { status: 409, code: "review_expired" });
+  });
+  const { handle } = (await prepare()).data;
+  assert.equal((await send(confirmPreference, handle)).status, 503);
+  assert.equal((await send(reconcilePreference, handle)).data.error.code, "review_expired");
+  assert.equal((await send(reconcilePreference, handle)).status, 404);
+  assert.equal((await prepare()).status, 200);
+});
+
+test("one preference dispatch at a time survives neither session loss nor late completion", async t => {
+  for (const retry of [false, true]) {
+    const started = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    let calls = 0;
+    const { request, auth, prepare, send } = await confirmationFixture(t, async () => {
+      calls++;
+      if (retry && calls === 1) throw new MemoryApiError("network");
+      started.resolve();
+      return reply.promise;
+    });
+    const { handle } = (await prepare()).data;
+    if (retry) assert.equal((await send(confirmPreference, handle)).status, 503);
+    const pending = send(retry ? reconcilePreference : confirmPreference, handle);
+    await demoObservation(started.promise, "dispatch started");
+    assert.equal((await send(confirmPreference, handle)).status, 404);
+    assert.equal((await send(reconcilePreference, handle)).status, 409);
+    assert.equal((await prepare()).status, 409);
+    assert.equal((await request(prepareDelete, { ...auth, body: { id, revision: id } })).status, 409);
+    await request(sessionUrl, { ...auth, body: { alias: "Riley" } });
+    if (retry) reply.reject(new Error("private"));
+    else reply.resolve(createdPreference);
+    assert.equal((await pending).status, 401);
+    assert.equal(calls, retry ? 2 : 1);
+  }
+});
+
+test("an unresolved dispatch expires with the session even without further traffic", async t => {
+  const { prepare, send } = await confirmationFixture(t, async () => {
+    throw new MemoryApiError("timeout");
+  }, { now: () => 0 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { handle } = (await prepare()).data;
+  assert.equal((await send(confirmPreference, handle)).status, 503);
+  t.mock.timers.tick(1_800_000);
+  assert.equal((await send(reconcilePreference, handle)).status, 401);
+});
+
+test("a session expiring during the final scope check cannot confirm", async t => {
+  let now = 0;
+  let expire = false;
+  const { prepare, send } = await confirmationFixture(t, async () => assert.fail("Expired session"), {
+    now: () => now,
+    preferenceScope() {
+      if (expire) now = 1_800_000;
+      return reviewOptions.preferenceScope();
+    },
+  });
+  const { handle } = (await prepare()).data;
+  expire = true;
+  assert.equal((await send(confirmPreference, handle)).status, 401);
+});
+
+test("incomplete service errors leave confirmation unresolved", async t => {
+  let retry = false;
+  const { prepare, send } = await confirmationFixture(t, async () => {
+    throw new MemoryApiError("http", retry ? { status: 409 } : {});
+  });
+  const { handle } = (await prepare()).data;
+  assert.equal((await send(confirmPreference, handle)).data.error.code, "outcome_unknown");
+  retry = true;
+  assert.equal((await send(reconcilePreference, handle)).data.error.code, "outcome_unknown");
+  assert.equal((await prepare()).status, 409);
+});

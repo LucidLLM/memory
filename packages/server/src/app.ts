@@ -19,6 +19,10 @@ const messages: Record<ErrorCode, string> = {
   evidence_withdrawal_scope_too_large: "This evidence ID affects more records than can be reviewed in one withdrawal.",
   evidence_revoked: "This evidence ID has been withdrawn in this scope.",
   revision_conflict: "This memory changed before the edit could be applied.",
+  key_taken: "This preference key has already been allocated.",
+  review_expired: "The review is outside its allowed time window.",
+  source_review_required: "Use a separately authorized read to review source_ref and evidence_refs on this revision before editing.",
+  unchanged: "The proposed text matches the current text.",
   invalid_cursor: "The page cursor is invalid for this scope.",
   unauthenticated: "A valid bearer credential is required.",
   forbidden: "This credential cannot perform the requested operation.",
@@ -199,7 +203,7 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
     next();
   });
 
-  for (const prefix of ["/v1/memories", "/v1/audit"]) {
+  for (const prefix of ["/v1/memories", "/v1/audit", "/v1/assistant"]) {
     app.use(prefix, (request: Request, response: Response, next: NextFunction) => {
       response.locals.route = prefix;
       try {
@@ -240,7 +244,8 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         if (operation.protected) {
           const role = authenticated?.role === undefined ? "admin" : authenticated.role;
           const required = operation.permission;
-          if (role === "auditor" || required === "auditor") {
+          if (role === "assistant_writer" || required === "assistant_writer" ||
+              role === "auditor" || required === "auditor") {
             if (role !== required) throw forbidden();
           } else if (memoryRoles.indexOf(role) < memoryRoles.indexOf(required)) {
             throw forbidden();
@@ -256,6 +261,36 @@ export function createMemoryApp(options: MemoryAppOptions | MemoryAppCredentialO
         }
         const authority = requireAuthority(workspaceValue);
         switch (operation.id) {
+          case "resolveAssistantKey": {
+            const body = parse(schemas.AssistantResolveInput, await readJson(request, response));
+            if (body.user_id !== authenticated?.user || body.namespace !== authenticated.namespace) throw forbidden();
+            await requireReady();
+            const result = await store.resolveAssistantKey({ workspace: authority, user: body.user_id }, body.namespace, body.key);
+            response.status(200).json(result);
+            return;
+          }
+          case "applyAssistantWrite": {
+            const key = idempotencyKey(request);
+            const body = parse(schemas.AssistantApplyInput, await readJson(request, response));
+            if (body.user_id !== authenticated?.user || body.namespace !== authenticated.namespace) throw forbidden();
+            await requireReady();
+            const result = await store.applyAssistantWrite(() => {
+              // A reload during body parsing or readiness must not reassign this request.
+              const current = principal(request);
+              if (current.workspace !== authority || current.id !== principalId) throw forbidden();
+              return current;
+            }, key, body);
+            if (typeof result === "string") {
+              const statuses = {
+                validation_error: 400, unauthenticated: 401, forbidden: 403, not_found: 404,
+                idempotency_conflict: 409, review_expired: 409, key_taken: 409, revision_conflict: 409,
+                source_review_required: 409, unchanged: 409, history_hold: 409,
+              };
+              throw new HttpError(statuses[result], result);
+            }
+            response.status(200).json(result);
+            return;
+          }
           case "getAuditEventRange": {
             const { user_id } = parse(schemas.UserQuery, { user_id: query.user_id });
             if (user_id !== authenticated?.user) throw forbidden();

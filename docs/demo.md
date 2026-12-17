@@ -93,7 +93,58 @@ Use only a trusted interpreter and checkout. With the frontend running, sign in 
 
 Each search starts a fresh graph with the active session's user ID, the configured Memory URL and the reader credential. The host accepts only a nonblank query of up to 1,024 UTF-8 bytes. It allows two concurrent graph runs and stops each after 25 seconds. An unavailable interpreter, a failed read or a busy host shows an error. Restore service readiness, check the interpreter and reader, then resubmit. [Lexical receipts](operations.md#enable-lexical-recall-receipts) may be recorded for successful searches.
 
-Stop the local processes with Ctrl+C. To return to the regular dashboard, unset both assistant settings and restart the host.
+Stop the local processes with Ctrl+C. To return to the regular dashboard, unset any preference settings and both assistant settings, then restart the host.
+
+### Check response style
+
+For this optional read, follow the [host configuration steps](../demo/server/README.md#read-the-current-preference) on a synthetic workspace. Sign in as **Mira** and choose **Check response style** under **Memory Assistant**. Older hosts and search-only sessions omit this button. The host checks the active user's preference directly without starting the graph.
+
+- On a fresh key, expect **No response style saved.** A regular dashboard save does not assign the key.
+- A live preference shows the saved text, record ID and revision at the time of the check. A retired preference cannot reuse its key. The graph and MCP reader cannot confirm or apply changes.
+- If the record changed during lookup or the service lacks support, check the service version and try again. For an unavailable read, verify the host configuration and restore service access before retrying. Neither failure establishes that the key is unused.
+
+Switch to **Riley** and check again to read a separate preference. Each check clears the previous result. Switching sessions, signing out or saving a dashboard change also clears it. Check again after an external edit.
+
+### Prepare a response style review
+
+To try a proposal without saving it, [enable preparation on the host](../demo/server/README.md#prepare-and-cancel-a-response-style-review) and sign in as **Mira**. Read-only sessions omit the proposal controls.
+
+1. Under **Memory Assistant**, enter “Use short paragraphs.” in **Proposed response style** and choose **Prepare review**. The host checks the current preference again. Compare the exact proposal with the saved text, ID and revision, or look for **No response style saved.** on a fresh key.
+2. Check the UTC deadline. Reviews last up to five minutes and end with the session. Choose **Cancel review** and expect **Review cancelled. No changes saved.** Use **Check response style** to verify the original state. Leave `DEMO_PREFERENCE_CONFIRM` unset for this walkthrough. The dashboard then omits confirmation.
+
+Editing the draft, saving another dashboard change or reloading clears the displayed review and drops its handle. Only **Cancel review** explicitly cancels it on the host. If cancellation is unconfirmed or the page closes, the host may retain the review until another valid proposal replaces it, the session ends or the deadline passes. Expiry clears the displayed comparison. Prepare a new review to check the latest revision.
+
+For an unchanged proposal, edit the draft. For a preference with sources, check **Source reference at creation** in **Memory details**. Use [Inspect evidence](#inspect-a-match) on the matching assistant result to review evidence IDs. The ordinary editor can clear those IDs. If you cannot verify the sources, consult the operator before editing. If preparation fails, check the current preference and the host configuration before retrying. A failed lookup never establishes absence. To return to read-only access, stop the host with Ctrl+C, unset both principal settings and any confirmation setting, then restart.
+
+### Confirm and recover a response style
+
+Use a private loopback demo with disposable data. Follow the [host confirmation setup](../demo/server/README.md#confirm-a-reviewed-response-style), restart with `DEMO_PREFERENCE_CONFIRM=true` and sign in again. The host uses the selected alias as a synthetic reviewer. The graph has no write access.
+
+1. [Prepare a review](#prepare-a-response-style-review). Verify the signed-in alias, saved text and revision or absence, exact proposal and UTC deadline. Cancel if anything differs.
+2. Choose **Confirm response style** once. The dashboard sends the review handle to the host and locks other writes and identity changes while waiting. A successful save shows **Response style created.** or **Response style corrected.** under **Last response style receipt** with the record ID, committed revision and audit sequence. **Check response style** reads the current value separately. Another edit may have followed the receipt.
+3. If the review expired or no longer matches, check the latest value before preparing a new review. If the outcome is uncertain, keep this page open. Choose **Reconcile response style** in the same session. This can still apply the approved change before expiry. After expiry it can recover an existing receipt. There is no automatic retry. A current value alone cannot establish which request saved it.
+
+If **Prepare review** reports a pending confirmation in another tab or after a reload, wait for the earlier request to finish. Return to the original page and choose **Reconcile response style** if offered. A new page cannot recover the handle. If you closed or reloaded the original page, consult the operator before approving another change.
+
+**Refresh memories** and ordinary dashboard saves preserve pending recovery. Reloading the page, switching identity, signing out, session expiry or restarting the host loses access to recovery without cancelling a dispatched write. If the review is unavailable, check the current value and consult the operator before another approval. Never use a new review to retry an uncertain save. Stop the host with Ctrl+C and unset `DEMO_PREFERENCE_CONFIRM` to disable confirmation.
+
+### Preview response style deletion
+
+Use a synthetic user with a saved response style. For a fresh key, first [save a response style](#confirm-and-recover-a-response-style). The preview needs only [review preparation](../demo/server/README.md#prepare-and-cancel-a-response-style-review). You can stop the host with Ctrl+C, unset `DEMO_PREFERENCE_CONFIRM`, restart and sign in again.
+
+1. Under **Memory Assistant**, choose **Check response style**. Verify the signed-in alias, saved text, ID and revision. Older hosts, missing or retired preferences and pending save recovery omit the preview button.
+2. Choose **Preview response style deletion**. The [host](../demo/server/README.md#preview-response-style-deletion) checks the same revision again. The warning explains that deleting it would remove its text, evidence and retained history and permanently retire its key. The preview cannot authorize deletion, reserve a revision or check history holds.
+3. Choose **Check response style** again. The warning clears and the saved style should still be present. If a preview fails or the record changes, check the latest style before trying again. Editing the proposal, saving a dashboard change or switching users also clears the warning.
+
+### Prepare and cancel a deletion review
+
+Use a private demo with a synthetic response style and [review preparation enabled](../demo/server/README.md#prepare-and-cancel-a-deletion-review). Leave `DEMO_PREFERENCE_DELETE_CONFIRM` unset. The dashboard can prepare and cancel a deletion review even when saving is disabled. It offers no approval for this deletion.
+
+1. Choose **Check response style** and then [**Preview response style deletion**](#preview-response-style-deletion). While the warning is visible, choose **Prepare deletion review**. Older hosts may support preview alone. Preparation replaces any earlier review in this session, including one open in another tab.
+2. Verify the alias, saved text, ID, revision, deletion warning and UTC deadline. Deletion would remove the text, evidence and retained history and permanently retire the key. The review neither checks holds nor reserves the revision.
+3. Choose **Cancel review**. Expect **Review cancelled. No changes saved.** Choose **Check response style** to verify that the saved revision remains intact.
+
+If preparation fails or the record changes, check the latest style before previewing again. For a pending confirmation, return to the original page or consult the operator. Reviews last at most five minutes. Editing the proposal, saving another dashboard change or reloading drops the local review without cancelling it on the host. If cancellation is unconfirmed, the review may remain until replacement, session loss or expiry. Stop the demo processes with Ctrl+C.
 
 ### Inspect a match
 

@@ -173,7 +173,24 @@ For a focused run after building, set `LUCID_TEST_DOCKER_SOCKET` to the local Un
 
 The [native engine eligibility tests](../tests/transaction.test.mjs) use query doubles for the PostgreSQL 16 UTF-8 version boundaries, PostgreSQL 15 and 17, LATIN1 and a missing engine result. Status issues one probe for the unsupported engines and for a supported database with no migration ledger. Migration rejects unsupported results, rolls back and releases the client without attempting an advisory lock, schema write or ledger operation. The live PostgreSQL 16 fixture checks that a rejected LATIN1 migration leaves no application schema and that the UTF-8 database reaches readiness after migration.
 
-For an eligible engine, the native status test checks the ordered migration ledger and runtime read probes. Invalid ledger rows are incompatible, a valid partial ledger is unmigrated and a read-only session is unavailable. A current ledger and writable session must pass both schema read probes before status reports ready.
+For an eligible engine, the native status test checks the ordered migration ledger and runtime read probes. Invalid ledger rows are incompatible, a valid partial ledger is unmigrated and a read-only session is unavailable. A current ledger and writable session must pass all schema read probes before status reports ready.
+
+The [assistant storage fixture](../tests/integration/assistant-storage.mjs) upgrades populated schema 26 with duplicate metadata, forces a failure during table creation, retries the migration and replays the original HTTP create receipts. It checks the runtime grant script, readiness on missing grants and columns, scope and namespace constraints, event uniqueness and key retention after deletion. It inserts synthetic bindings and receipts directly.
+
+The [assistant apply fixture](../tests/integration/assistant-apply.mjs) sends shared write vectors through HTTP v1, revokes the bearer during an audit lock wait and verifies rollback. It checks concurrent replay, scoped denials, corrections, source and hold conflicts, deletion, log redaction and replay after expiry and rotation.
+
+The [internal assistant create fixture](../tests/integration/assistant-create.mjs) races logical keys and request keys, checks ordinary recall and point-in-time reads, and verifies the event and receipt together. It injects failures at receipt insertion and commit, revokes a credential during an audit lock wait, and recovers a lost result through a new connection pool after expiry, rotation and ordinary deletion. The [transaction tests](../tests/transaction.test.mjs) also change the request and authorization during dispatch and suppress individual inserts.
+
+The [internal assistant correction fixture](../tests/integration/assistant-correction.mjs) races two reviews and an ordinary guarded edit, checks metadata, retained versions, lexical recall and embedding invalidation, and joins the receipt to its attributed patch event. It verifies rollback on a suppressed receipt, exact replay after deletion and refusal of stale, unchanged, sourced and out-of-scope changes.
+
+The [internal assistant deletion fixture](../tests/integration/assistant-deletion.mjs) checks hold and revision conflicts, rollback at commit, concurrent replay and a competing correction. It verifies the attributed deletion event, permanent key retirement, sibling survival and removal from history, evidence lookup, profile refresh and both lexical and semantic search.
+
+After the [locked build](development.md#install-and-build), run the focused checks with Docker and PostgreSQL 16. For system Docker use `/var/run/docker.sock`.
+
+```sh
+LUCID_TEST_DOCKER_SOCKET="/run/user/$(id -u)/docker.sock" \
+  node --test --test-name-pattern='assistant storage|assistant create|assistant correction|assistant deletion|assistant apply|assistant write limits' tests/integration/service.test.mjs
+```
 
 The supported migration comparison begins with every revision except the latest. It takes the transaction advisory lock, applies only the pending SQL, records its version and checksum, and commits.
 

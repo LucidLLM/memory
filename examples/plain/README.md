@@ -87,7 +87,7 @@ The service returns the scoped revision at that instant, or `404 not_found` if c
 
 ## Correlate a lexical recall receipt with a model invocation
 
-Start a direct standalone service against a fresh disposable PostgreSQL 16 database. Apply schema 26, [refresh the runtime grants](../../docs/operations.md#enable-lexical-recall-receipts), and enable `MEMORY_LEXICAL_RECALL_RECEIPTS=true` and `MEMORY_POINT_IN_TIME_READS=true` before starting the service.
+Start a direct standalone service against a fresh disposable PostgreSQL 16 database. Apply the current schema, [refresh the runtime grants](../../docs/operations.md#enable-lexical-recall-receipts), and enable `MEMORY_LEXICAL_RECALL_RECEIPTS=true` and `MEMORY_POINT_IN_TIME_READS=true` before starting the service.
 
 Configure two principals in one synthetic workspace using a [credential file](../../docs/operations.md#rotate-bearers-with-a-credential-file). Give the calling principal the `write` role to seed and search the fixture. Give the separate erasure principal the `admin` role to perform the guarded erase. Supply their raw bearers through private environment variables in the example terminal. Set `MEMORY_API_KEY` for the caller, `MEMORY_ERASE_API_KEY` for the erasure principal, and `MEMORY_BASE_URL` for the service.
 

@@ -30,6 +30,9 @@ BEGIN
   IF to_regclass('lucid_memory.history_prune_receipts') IS NOT NULL THEN
     GRANT SELECT, INSERT ON lucid_memory.history_prune_receipts TO memory_runtime;
   END IF;
+  IF to_regclass('lucid_memory.assistant_keys') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON lucid_memory.assistant_keys, lucid_memory.assistant_receipts TO memory_runtime;
+  END IF;
   IF to_regclass('lucid_memory.lexical_recall_receipts') IS NOT NULL THEN
     GRANT INSERT ON lucid_memory.lexical_recall_receipts TO memory_runtime;
   END IF;

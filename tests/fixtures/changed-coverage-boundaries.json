@@ -178,5 +178,11 @@
     "tests": "tests/integration/service.test.mjs",
     "acceptance": "Opt-in lexical search commits the exact revision IDs in response order with the scoped authority and request ID. The default lexical path stores no receipt. Receipts survive restart and erased content remains unavailable.",
     "fault": "Reject a deferred receipt write at commit and expect HTTP 503 with no response items or persisted receipt. PostgreSQL rejects oversized, multidimensional and null-containing receipt arrays."
+  },
+  "packages/server/migrations/027_assistant_storage.sql": {
+    "sha256": "c7f5184519fc5e5d0355836d3c951a5cc714cccd8b88040f80fcb8d58d778e3a",
+    "tests": "tests/integration/assistant-storage.mjs",
+    "acceptance": "Upgrade populated schema 26 without inferring keys. Preserve original create replay and enforce scoped uniqueness, namespace ownership and one receipt per event.",
+    "fault": "Force a migration table collision and verify rollback and retry. Reject a cross-namespace receipt, duplicate request hash and missing scoped event. Revoke each required runtime grant and require unavailable status."
   }
 }

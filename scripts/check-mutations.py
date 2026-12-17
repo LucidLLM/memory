@@ -109,7 +109,7 @@ TRANSACTION_MUTANTS = (
 )
 PY_READ_PATHS = ('self.path in (\n'
                  '            _ROOT + "/search", _ROOT + "/evidence/lookup", _ROOT + "/semantic-index/coverage",\n'
-                 '            _WITHDRAWAL_PATH + "/preview",\n'
+                 '            _WITHDRAWAL_PATH + "/preview", _ASSISTANT_RESOLVE,\n'
                  '        )')
 PY_MUTANTS = (
     Variant("trust-uncorrelated-header", "request_id if _UUID.fullmatch(request_id) else None", "request_id",

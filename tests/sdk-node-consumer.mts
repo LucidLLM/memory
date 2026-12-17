@@ -1,8 +1,18 @@
 import {
-  createMemoryClient, MemoryApiError, type AddOptions, type AuditEvent, type AuditEventHeader, type HistoryHoldInput, type HistoryHoldReceipt, type HistoryPruneInput, type MemoryEraseInput, type HistoryPruneReceipt, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
+  createMemoryClient, MemoryApiError, type AddOptions, type AssistantApplyInput, type AssistantApplyReceipt, type MemoryAssistantClient, type AssistantResolveInput, type AssistantResolveResult, type AuditEvent, type AuditEventHeader, type HistoryHoldInput, type HistoryHoldReceipt, type HistoryPruneInput, type MemoryEraseInput, type HistoryPruneReceipt, type ConsolidationCandidates, type ConsolidationDecisionReceipt, type ConsolidationPreview, type DerivedProfile, type RetentionApplyReceipt, type RetentionPreview, type JsonObject, type Memory, type MetadataEquals, type Page, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage,
 } from "@lucidllm/memory";
 
 const client = createMemoryClient({ baseUrl: "http://127.0.0.1:8787", apiKey: "synthetic" });
+export function resolvePreference(input: AssistantResolveInput): Promise<AssistantResolveResult> {
+  return client.resolveAssistantKey(input);
+}
+
+export const resolutionOnly: "applyAssistantWrite" extends keyof MemoryAssistantClient ? never : true = true;
+
+export function applyPreference(input: AssistantApplyInput): Promise<AssistantApplyReceipt> {
+  return client.applyAssistantWrite(input);
+}
+
 export function eraseReviewedMemory(input: MemoryEraseInput): Promise<void> {
   return client.eraseMemory(input);
 }

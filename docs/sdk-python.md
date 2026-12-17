@@ -20,6 +20,8 @@ A downstream app reads service URL and key from its secret configuration, author
 | --- | --- | --- |
 | `health()` | Optional per-call deadline options. | Typed process liveness response. |
 | `ready()` | Optional per-call deadline options. | Typed service readiness response. |
+| `resolve_assistant_key(...)` | Keyword-only `user_id`, `namespace` and lowercase UUIDv4 `key` with an `assistant_writer` credential. | [`AssistantResolveResult`](api.md#resolve-an-assistant-key) with state `absent`, `retired` or `live`. |
+| `apply_assistant_write(...)` | [Reviewed change](#apply-a-reviewed-preference) with an explicit `idempotency_key`. | `AssistantApplyReceipt` with outcome, ID, revision and decimal sequence string. |
 | `get_audit_event_range(...)` | Keyword-only `user_id`, exclusive `start_sequence` and inclusive `end_sequence` as decimal strings and a subject-bound auditor bearer. | Ordered `list[AuditEvent]` with header fields, approval digest and content-free effects. [HTTP contract](api.md#read-a-bounded-audit-event-range) |
 | `get_audit_event_header(...)` | Keyword-only `user_id`, `sequence` as a positive decimal string and a subject-bound auditor bearer on the client. | `AuditEventHeader` with scope, UTC `occurred_at`, mutation principal, operation and hashes. [HTTP contract](api.md#read-one-audit-event-header) |
 | `add(...)` | Keyword-only `user_id`, `text`, optional `metadata`, `source_ref`, `evidence_refs` and `idempotency_key`. | Typed receipt with `id` and `created_at`. |
@@ -51,6 +53,32 @@ Inspect an audit range with the subject-bound client. The async client accepts t
 ```python
 events = auditor_client.get_audit_event_range(user_id="example-user", start_sequence="0", end_sequence="3")
 ```
+
+## Resolve an assistant key
+
+On the development service with schema 27, configure a separate client for the exact user and namespace. Both clients send one request, reject extra response fields and propagate an unsupported route as an error. Only a live result supplies an ID and revision. Both fields are `None` otherwise.
+
+```python
+result = assistant_client.resolve_assistant_key(user_id=user_id, namespace="preferences", key=key)
+```
+
+Use `await` with the same arguments on `AsyncMemoryClient`.
+
+## Apply a reviewed preference
+
+Use the development SDK and a schema 27 service that supports [apply](api.md#apply-a-reviewed-preference). Keep the dedicated writer credential in the trusted host. After [explicit confirmation](decisions/0003-reviewed-assistant-writes.md#who-can-approve-a-change), dispatch the saved fields. For a correction, use the exact reviewed `AssistantTarget` mapping.
+
+```python
+receipt = assistant_client.apply_assistant_write(
+    user_id=user_id, namespace="preferences", key=key, actor=actor,
+    expires_at=expires_at, idempotency_key=idempotency_key, action="put",
+    expected={"id": record_id, "revision": revision}, text=text,
+)
+```
+
+Use `await` with the same arguments on `AsyncMemoryClient`. Keep the logical `key` stable and save a separate fresh request key per review. Pass expiry as a UTC string with milliseconds ending in `Z`. To create, use `expected="absent"` with a put. To delete, use `action="delete"` with the exact ID and revision and omit `text` entirely.
+
+Both clients make one attempt and check the receipt against the action and guard. A timeout, lost reply, cancellation after dispatch, invalid receipt or 5xx leaves the outcome uncertain. [Recover](decisions/0003-reviewed-assistant-writes.md#transaction-and-recovery) only with current authority in the same session and all the original arguments, including the request key and expiry. An expired review can still recover a committed receipt. An older service may return 404. Never fall back to ordinary memory writes.
 
 ## Explain a search
 

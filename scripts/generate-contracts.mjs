@@ -33,6 +33,7 @@ function parameters(name, location) {
 }
 
 const conflictDescriptions = {
+  applyAssistantWrite: "Review expired, key allocated, stale revision, source review required, unchanged text, history hold or idempotency conflict",
   applyEvidenceWithdrawal: "Withdrawal review conflict, scope too large or active history hold",
   applyRetention: "Retention review conflict or active history hold",
   decideConsolidation: "Consolidation review conflict or active history hold",
@@ -64,7 +65,9 @@ for (const operation of operations) {
     ...(operation.protected ? {
       description: operation.permission === "auditor"
         ? "Requires the auditor credential role for the requested user scope."
-        : `Minimum Memory credential role: ${operation.permission}.`,
+        : operation.permission === "assistant_writer"
+          ? "Requires the assistant_writer credential role for the requested user and namespace."
+          : `Minimum Memory credential role: ${operation.permission}.`,
     } : {}),
     ...(params.length ? { parameters: params } : {}),
     ...(operation.body ? { requestBody: { required: true, content: json(operation.body) } } : {}),

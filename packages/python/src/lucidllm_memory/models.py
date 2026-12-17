@@ -20,6 +20,26 @@ class Status:
 
 
 @dataclass(frozen=True, slots=True)
+class AssistantResolveResult:
+    state: Literal["absent", "retired", "live"]
+    id: str | None = None
+    revision: str | None = None
+
+
+class AssistantTarget(TypedDict):
+    id: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class AssistantApplyReceipt:
+    outcome: Literal["created", "corrected", "deleted"]
+    id: str
+    revision: str
+    sequence: str
+
+
+@dataclass(frozen=True, slots=True)
 class AuditEventHeader:
     workspace_id: str
     user_id: str

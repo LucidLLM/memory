@@ -1,8 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { limits, type Add, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
+import { limits, schemas, type Add, type AssistantApplyReceipt, type AssistantResolveResult, type ConsolidationCandidates, type ConsolidationDecisionInput, type ConsolidationDecisionReceipt, type ConsolidationLineage, type ConsolidationPreview, type DerivedProfile, type EvidenceMatch, type EvidenceWithdrawalApplyInput, type EvidenceWithdrawalItem, type EvidenceWithdrawalPreview, type EvidenceWithdrawalReceipt, type HistoryVersion, type JsonObject, type Memory, type MetadataEquals, type Patch, type PreviousResult,
   type PreviousVersion, type ProfileAttribute, type Receipt, type RetentionApplyInput, type RetentionApplyReceipt, type RetentionPreviewInput, type RetentionPreview, type RevisionHistoryResult, type FilteredSemanticIndexCoverage, type SemanticIndexCoverage, type HistoryHoldReceipt, type HistoryPruneReceipt } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, planConsolidation } from "@lucidllm/memory-core";
 import type { Pool, PoolClient } from "pg";
+import type { AuthenticatedPrincipal } from "./credentials.js";
 import { transaction } from "./database.js";
 import { appendConsolidationAudit, appendCreateAudit, appendDeleteAudit, appendHistoryHoldAudit, appendIndexAudit, appendPatchAudit,
   appendEraseAudit, appendHistoryPruneAudit, appendRetentionAudit, appendWithdrawalAudit, type WithdrawalEffect } from "./withdrawal-audit.js";
@@ -139,11 +140,169 @@ async function hasHistoryHold(client: PoolClient, scope: Scope): Promise<boolean
   return state?.held === true;
 }
 
+type AssistantFailure = "unauthenticated" | "forbidden" | "validation_error" | "idempotency_conflict" | "review_expired" | "key_taken"
+  | "not_found" | "revision_conflict" | "source_review_required" | "unchanged" | "history_hold";
+type AssistantReceiptRow = AssistantApplyReceipt & { principal_id: string; namespace: string; fingerprint: string };
+
+class AssistantRejection extends Error {
+  constructor(readonly code: AssistantFailure) { super(code); }
+}
+
+async function reviewTime(client: PoolClient, expiry: string): Promise<Date> {
+  const { rows: [clock] } = await client.query<{ stamp: Date }>(`
+    SELECT stamp FROM (SELECT pg_catalog.clock_timestamp() AS stamp) AS review
+    WHERE $1::timestamptz > stamp AND $1::timestamptz <= stamp + interval '5 minutes'
+  `, [expiry]);
+  if (!clock) throw new AssistantRejection("review_expired");
+  return clock.stamp;
+}
+
 export class MemoryStore {
   constructor(
     private readonly pool: Pool, private readonly cursorSecret: string, private readonly pointInTimeReads = false,
     private readonly historyRetentionDays?: number,
   ) {}
+
+  async resolveAssistantKey(scope: Scope, namespace: string, key: string): Promise<AssistantResolveResult> {
+    const { rows: [binding] } = await this.pool.query<{ id: string; revision: string; retired: boolean }>(`
+      SELECT m.id, coalesce(m.edit_revision, m.id) AS revision, m.deleted_at IS NOT NULL AS retired
+      FROM lucid_memory.assistant_keys AS k
+      JOIN lucid_memory.memories AS m
+        ON (m.workspace_id, m.user_id, m.id) = (k.workspace_id, k.user_id, k.memory_id)
+      WHERE k.workspace_id = $1 AND k.user_id = $2 AND k.namespace = $3 AND k.key = $4
+    `, [scope.workspace, scope.user, namespace, key]);
+    if (!binding) return { state: "absent" };
+    if (binding.retired) return { state: "retired" };
+    return { state: "live", id: binding.id, revision: binding.revision };
+  }
+
+  private async insertMemory(client: PoolClient, scope: Scope, id: string, createdAt: Date, input: Add) {
+    const { rowCount } = await client.query(`
+      INSERT INTO lucid_memory.memories
+        (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs, history_at, history_tracked)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, CASE WHEN $9 THEN greatest($7, ${historyClock}) END, $9)
+    `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
+      input.source_ref ?? null, createdAt, input.evidence_refs ?? null, this.pointInTimeReads]);
+    if (rowCount !== 1) throw new Error("The memory could not be stored.");
+  }
+
+  async applyAssistantWrite(
+    authenticate: () => AuthenticatedPrincipal | undefined, requestKey: string, body: unknown,
+  ): Promise<AssistantApplyReceipt | AssistantFailure> {
+    const authority = authenticate();
+    if (!authority) return "unauthenticated";
+    if (authority.role !== "assistant_writer") return "forbidden";
+    const parsed = schemas.AssistantApplyInput.safeParse(body);
+    if (!parsed.success || !schemas.IdempotencyKey.safeParse(requestKey).success) return "validation_error";
+    const input = parsed.data;
+    const { workspace, user, namespace, id: principal } = authority;
+    if (user !== input.user_id || namespace !== input.namespace) return "forbidden";
+    if (input.expected !== "absent") {
+      input.expected.id = input.expected.id.toLowerCase();
+      input.expected.revision = input.expected.revision.toLowerCase();
+    }
+    const scope = { workspace, user };
+    const reauthorize = () => {
+      const current = authenticate();
+      if (!current) throw new AssistantRejection("unauthenticated");
+      if (current.role !== "assistant_writer" || current.workspace !== workspace || current.id !== principal ||
+          current.user !== user || current.namespace !== namespace) throw new AssistantRejection("forbidden");
+    };
+    const keyHash = withdrawalHash(requestKey);
+    const fingerprint = withdrawalHash("lucid-memory:assistant:v1\0" + canonicalJson(input));
+    try {
+      return await transaction(this.pool, async (client) => {
+        await lockEvidenceScope(client, scope, true);
+        reauthorize();
+        // Read after the lock in a fresh snapshot, including receipts from other namespaces.
+        const { rows: [prior] } = await client.query<AssistantReceiptRow>(`
+          SELECT principal_id, namespace, fingerprint, outcome, memory_id AS id, revision, sequence::text
+          FROM lucid_memory.assistant_receipts WHERE workspace_id = $1 AND user_id = $2 AND request_key_hash = $3
+        `, [workspace, user, keyHash]);
+        reauthorize();
+        if (prior) {
+          if (prior.principal_id !== principal || prior.namespace !== namespace) return "forbidden";
+          if (prior.fingerprint !== fingerprint) return "idempotency_conflict";
+          const { outcome, id, revision, sequence } = prior;
+          return schemas.AssistantApplyReceipt.parse({ outcome, id, revision, sequence });
+        }
+        const stamp = await reviewTime(client, input.expires_at);
+        const target = [workspace, user, namespace, input.key];
+        let result: AssistantApplyReceipt;
+        const text = input.action === "put" ? input.text : null;
+        if (input.expected === "absent") {
+          const allocated = await client.query(`
+            SELECT 1 FROM lucid_memory.assistant_keys WHERE workspace_id = $1 AND user_id = $2 AND namespace = $3 AND key = $4
+          `, target);
+          reauthorize();
+          if (allocated.rowCount) return "key_taken";
+
+          const id = randomUUID();
+          // Only a validated put can claim an absent key.
+          await this.insertMemory(client, scope, id, stamp, { user_id: user, text: text! });
+          const binding = await client.query(`
+            INSERT INTO lucid_memory.assistant_keys (workspace_id, user_id, namespace, key, memory_id)
+            VALUES ($1, $2, $3, $4, $5)
+          `, [...target, id]);
+          if (binding.rowCount !== 1) throw new Error("The assistant key could not be stored.");
+          const sequence = await appendCreateAudit(client, scope, principal, { id, created_at: stamp.toISOString() });
+          result = { outcome: "created", id, revision: id, sequence };
+        } else {
+          const { id, revision } = input.expected;
+          const { rows: [live] } = await client.query<{ revision: string; sourced: boolean; unchanged: boolean | null }>(`
+            SELECT coalesce(m.edit_revision, m.id) AS revision,
+              m.source_ref IS NOT NULL OR m.evidence_refs IS NOT NULL AS sourced, m.text COLLATE "C" = $6 AS unchanged
+            FROM lucid_memory.assistant_keys AS k
+            JOIN lucid_memory.memories AS m
+              ON (m.workspace_id, m.user_id, m.id) = (k.workspace_id, k.user_id, k.memory_id)
+            WHERE k.workspace_id = $1 AND k.user_id = $2 AND k.namespace = $3 AND k.key = $4
+              AND m.id = $5 AND m.deleted_at IS NULL FOR UPDATE OF m
+          `, [...target, id, text]);
+          reauthorize();
+          await reviewTime(client, input.expires_at);
+          if (!live) return "not_found";
+          if (live.revision !== revision) return "revision_conflict";
+          if (input.action === "delete") {
+            if (await hasHistoryHold(client, scope)) return "history_hold";
+            const [deleted] = await this.deleteMemories(client, scope, [id]);
+            if (deleted?.live_revision !== revision) throw new Error("The assistant deletion could not be stored.");
+            const sequence = await appendDeleteAudit(client, scope, principal, id, revision, deleted.deleted_at);
+            result = { outcome: "deleted", id, revision, sequence };
+          } else {
+            if (live.sourced) return "source_review_required";
+            if (live.unchanged) return "unchanged";
+            const held = await hasHistoryHold(client, scope);
+            const updated = await this.applyPatch(client, scope, id, {
+              text: input.text, if_revision: revision, retain_history: true,
+            }, held);
+            if (!updated || updated.revision === revision) throw new Error("The assistant correction could not be stored.");
+            const sequence = await appendPatchAudit(client, scope, principal, revision, updated);
+            result = { outcome: "corrected", id, revision: updated.revision, sequence };
+          }
+        }
+        const { outcome, id, revision, sequence } = result;
+        const operation = { created: "memory.created", corrected: "memory.patched", deleted: "memory.deleted" }[outcome];
+        const effect = input.action === "put" && input.expected !== "absent"
+          ? [id, input.expected.revision, revision] : [id, revision];
+        const stored = await client.query(`
+          INSERT INTO lucid_memory.assistant_receipts
+            (workspace_id, user_id, request_key_hash, fingerprint, namespace, principal_id, actor, outcome, memory_id, revision, sequence)
+          SELECT workspace_id, user_id, $3, $4, $5, principal_id, $7, $8, $9, $10, sequence
+          FROM lucid_memory.withdrawal_audit_events WHERE workspace_id = $1 AND user_id = $2 AND principal_id = $6
+            AND sequence = $11 AND format_version = 2 AND operation = $12 AND effects = $13::jsonb
+        `, [workspace, user, keyHash, fingerprint, namespace, principal, input.actor, outcome, id, revision,
+          sequence, operation, JSON.stringify([effect])]);
+        if (stored.rowCount !== 1) throw new Error("The assistant receipt could not be stored.");
+        // A wait on the audit chain or receipt insert can outlive the review or the credential.
+        await reviewTime(client, input.expires_at);
+        reauthorize();
+        return schemas.AssistantApplyReceipt.parse(result);
+      });
+    } catch (error) {
+      if (error instanceof AssistantRejection) return error.code;
+      throw error;
+    }
+  }
 
   async add(scope: Scope, principalId: string, key: string, input: Add): Promise<Receipt | "evidence_revoked" | undefined> {
     const fingerprint = addFingerprint(input);
@@ -158,13 +317,7 @@ export class MemoryStore {
         RETURNING memory_id, created_at, fingerprint
       `, [scope.workspace, scope.user, key, fingerprint, id]);
       if (inserted) {
-        const { rowCount } = await client.query(`
-          INSERT INTO lucid_memory.memories
-            (workspace_id, user_id, id, text, metadata, source_ref, created_at, updated_at, evidence_refs, history_at, history_tracked)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, CASE WHEN $9 THEN greatest($7, ${historyClock}) END, $9)
-        `, [scope.workspace, scope.user, id, input.text, canonicalJson(input.metadata ?? {}),
-          input.source_ref ?? null, inserted.created_at, input.evidence_refs ?? null, this.pointInTimeReads]);
-        if (rowCount !== 1) throw new Error("The memory could not be stored.");
+        await this.insertMemory(client, scope, id, inserted.created_at, input);
         const created = receipt(inserted);
         await appendCreateAudit(client, scope, principalId, created);
         return created;
@@ -774,7 +927,7 @@ export class MemoryStore {
     const keep = patch.retain_history === true ? limits.maxHistory : Number(patch.retain_previous === true);
     const legacyHistoryLimit = this.historyRetentionDays === undefined && !held ? keep : null;
     const savePredecessor = legacyHistoryLimit !== 0;
-    // Both callers already hold the parent lock. Read the replaced revision and
+    // Callers already hold the parent lock. Read the replaced revision and
     // write its snapshot only when the live update returns a row.
     const { rows: [row] } = await connection.query<MemoryRow & { retained: number }>(`
       WITH updated AS (

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { createHostMemoryClient, MemoryApiError, type JsonObject, type Memory, type MetadataEquals, type PreviousResult } from "@lucidllm/memory/browser";
 import { MemoryProvider, useMemoryClient, useMemorySearch } from "@lucidllm/memory-react";
-import { Assistant } from "./assistant.js";
+import { Assistant, sendApproval, type Approval, type ApprovalResult } from "./assistant.js";
 import { focusControl } from "./focus.js";
 
 type Alias = "Mira" | "Riley";
-type Session = { alias: Alias; userId: string; csrf: string; generation: string; assistant?: boolean };
+type Session = { alias: Alias; userId: string; csrf: string; generation: string; assistant?: boolean; preference?: boolean; preferenceReview?: boolean; preferenceDeletePreview?: boolean; preferenceDeleteReview?: boolean; preferenceConfirm?: boolean };
 type Notice = { message: string; requestId?: string };
 type Intent = { text: string; metadata: string; sourceRef: string; key: string };
 type ApprovedMemory = { id: string; revision: string };
@@ -142,7 +142,10 @@ export function App() {
       {writePending && <p role="status">Waiting for the write to finish…</p>}
       {session && !pending && <MemoryProvider client={client} sessionKey={session.generation}>
         <Workspace key={session.generation} userId={session.userId} onExpired={expire} onWritePending={setWritePending}
-          assistantCsrf={session.assistant === true ? session.csrf : undefined} />
+          assistantCsrf={session.assistant === true ? session.csrf : undefined}
+          preference={session.preference === true} preferenceReview={session.preferenceReview === true}
+          preferenceDeletePreview={session.preferenceDeletePreview === true} preferenceDeleteReview={session.preferenceDeleteReview === true}
+          preferenceConfirm={session.preferenceConfirm === true} />
       </MemoryProvider>}
     </main>
   </>;
@@ -171,8 +174,8 @@ function SearchResults({ userId, term, sourceRef, createdFrom, metadataEquals, e
   return null;
 }
 
-function Workspace({ userId, onExpired, onWritePending, assistantCsrf }: {
-  assistantCsrf: string | undefined;
+function Workspace({ userId, onExpired, onWritePending, assistantCsrf, preference, preferenceReview, preferenceDeletePreview, preferenceDeleteReview, preferenceConfirm }: {
+  assistantCsrf: string | undefined; preference: boolean; preferenceReview: boolean; preferenceDeletePreview: boolean; preferenceDeleteReview: boolean; preferenceConfirm: boolean;
   userId: string; onExpired: () => void; onWritePending: (pending: boolean) => void;
 }) {
   const client = useMemoryClient();
@@ -180,6 +183,8 @@ function Workspace({ userId, onExpired, onWritePending, assistantCsrf }: {
   const [listLoading, setListLoading] = useState(true);
   const [listNotice, setListNotice] = useState<Notice>();
   const [revision, setRevision] = useState(0);
+  // Recovery belongs to the session, even when refreshing memories remounts the assistant.
+  const [approvalResult, setApprovalResult] = useState<ApprovalResult>();
   const [query, setQuery] = useState("");
   const [searchSource, setSearchSource] = useState("");
   const [searchDate, setSearchDate] = useState("");
@@ -264,6 +269,22 @@ function Workspace({ userId, onExpired, onWritePending, assistantCsrf }: {
   }
 
   function reload() { setRevision((value) => value + 1); }
+
+  function approve(approval: Approval, retry: boolean) {
+    void run("write", (signal) => {
+      setApprovalResult({ state: "sending" });
+      return sendApproval(assistantCsrf!, approval, retry, signal);
+    }, (result) => {
+      if (result.state === "expired") return onExpired();
+      setApprovalResult(result);
+      if (approval.target) {
+        unselect(approval.target.id);
+        markEditorStale(approval.target.id);
+      }
+      setItems([]);
+      reload();
+    });
+  }
 
   function retryList() {
     focusControl(refreshButton.current);
@@ -514,7 +535,9 @@ function Workspace({ userId, onExpired, onWritePending, assistantCsrf }: {
   return <>
     {feedback && <p className="feedback" role="status">{feedback}</p>}
     {notice && <NoticeBox notice={notice} />}
-    {assistantCsrf && <Assistant key={revision} csrf={assistantCsrf} onExpired={onExpired} />}
+    {assistantCsrf && <Assistant key={revision} csrf={assistantCsrf} onExpired={onExpired}
+      preference={preference} preferenceReview={preferenceReview} preferenceDeletePreview={preferenceDeletePreview} preferenceDeleteReview={preferenceDeleteReview}
+      confirmation={{ enabled: preferenceConfirm, busy, result: approvalResult, approve, clear: () => setApprovalResult(undefined) }} />}
     <div className="grid">
       <div className="stack">
         <section className="panel" aria-labelledby="recall">

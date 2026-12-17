@@ -3,8 +3,9 @@ import { memoryRoles, schemas, type MemoryRole } from "@lucidllm/memory-contract
 
 export type Principal = { key: string; workspace: string };
 export type AuthenticatedPrincipal = Readonly<{ id: string; workspace: string } & (
-  | { role?: MemoryRole; user?: never }
-  | { role: "auditor"; user: string }
+  | { role?: MemoryRole; user?: never; namespace?: never }
+  | { role: "auditor"; user: string; namespace?: never }
+  | { role: "assistant_writer"; user: string; namespace: string }
 )>;
 export type CredentialRegistry = {
   readonly authenticate: (key: string) => AuthenticatedPrincipal | undefined;
@@ -16,7 +17,8 @@ const identifier = /^[A-Za-z0-9._~-]{1,128}$/;
 const bearer = /^[A-Za-z0-9._~-]{32,512}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const utcTimestamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/;
-const fields = new Set(["key_sha256", "principal_id", "workspace_id", "not_after", "role", "user_id"]);
+const fields = new Set(["key_sha256", "principal_id", "workspace_id", "not_after", "role", "user_id", "namespace"]);
+const assistantBinding = schemas.AssistantResolveInput.pick({ user_id: true, namespace: true });
 const noExpiry = Number.POSITIVE_INFINITY;
 const invalidConfiguration = () => new Error("Invalid principal configuration.");
 const hash = (key: string) => createHash("sha256").update(key, "utf8").digest();
@@ -73,7 +75,7 @@ export function createCredentialRegistry(configuration: unknown, cursorSecret: s
     return Array.from(value, (entry: unknown) => {
       if (entry === null || typeof entry !== "object" || Array.isArray(entry) ||
           Object.keys(entry).some((field) => !fields.has(field))) throw invalidConfiguration();
-      const { key_sha256: digest, principal_id: id, workspace_id: workspace, not_after: expiry, role, user_id } =
+      const { key_sha256: digest, principal_id: id, workspace_id: workspace, not_after: expiry, role, user_id, namespace } =
         entry as Record<string, unknown>;
       if (typeof digest !== "string" || !digestPattern.test(digest) || seen.has(digest) ||
           typeof id !== "string" || !identifier.test(id) ||
@@ -81,6 +83,16 @@ export function createCredentialRegistry(configuration: unknown, cursorSecret: s
       seen.add(digest);
       const expiryTime = expiresAt(expiry);
       const fingerprint = Buffer.from(digest, "hex");
+      if (role === "assistant_writer") {
+        const binding = assistantBinding.safeParse({ user_id, namespace });
+        if (!Object.hasOwn(entry, "user_id") || !Object.hasOwn(entry, "namespace") || !binding.success) {
+          throw invalidConfiguration();
+        }
+        return credential(fingerprint, expiryTime, {
+          id, workspace, role, user: binding.data.user_id, namespace: binding.data.namespace,
+        });
+      }
+      if (Object.hasOwn(entry, "namespace")) throw invalidConfiguration();
       if (role === "auditor") {
         const subject = schemas.UserQuery.safeParse({ user_id });
         if (!Object.hasOwn(entry, "user_id") || !subject.success) throw invalidConfiguration();

@@ -17,11 +17,11 @@ For ordinary support, email [support@lucidllm.dev](mailto:support@lucidllm.dev).
 
 ## Releases and compatibility
 
-The 1.2.0 source supports self-hosted deployments with Node.js 24.24.0, PostgreSQL 16, HTTP v1, and schema revision 26. The Python SDK uses Python 3.12. Choose a version from the [published releases](https://github.com/LucidLLM/memory/releases) and follow its tagged installation instructions. See the [release maintenance policy](SECURITY.md#release-maintenance).
+The tagged 1.2.0 source supports self-hosted deployments with Node.js 24.24.0, PostgreSQL 16, HTTP v1, and schema revision 26. The Python SDK uses Python 3.12. Choose a version from the [published releases](https://github.com/LucidLLM/memory/releases) and follow its tagged installation instructions. See the [release maintenance policy](SECURITY.md#release-maintenance).
 
 [Try reviewed source withdrawal](docs/source-withdrawal-walkthrough.md) to preview which facts depend on an evidence ID, approve the reviewed changes, and verify that independently supported facts remain in recall.
 
-The service defaults to loopback. Its bearer credential determines the workspace. Your application authenticates the end user and supplies the authorized user ID. To move an existing deployment to 1.2.0, follow the [schema upgrade and recovery procedure](docs/operations.md#upgrade-and-rollback). See [security and data boundaries](docs/security.md).
+The service defaults to loopback. Its bearer credential determines the workspace. Your application authenticates the end user and supplies the authorized user ID. The current development source requires schema 27. Before upgrading, follow the [schema upgrade and recovery procedure](docs/operations.md#upgrade-and-rollback). See [security and data boundaries](docs/security.md).
 
 Other capabilities include [bounded revision history](docs/api.md#bounded-revision-history), [revision evidence](docs/api.md#revision-evidence), [reviewable exact-duplicate consolidation](docs/api.md#preview-exact-duplicate-consolidation), [optional semantic search](docs/api.md#optional-semantic-search), [reviewed scoped retention](docs/api.md#preview-scoped-retention), and [evidence-linked profiles](docs/api.md#refresh-a-derived-profile).
 

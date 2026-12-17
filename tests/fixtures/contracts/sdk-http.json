@@ -1,6 +1,9 @@
 {
   "request_id": "f5d16d2b-b99e-4871-ba0f-74885843ddcf",
   "vectors": [
+    {"call":"resolve_assistant_key","args":{"user_id":"fixture +/青","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"},"request":{"method":"POST","path":"/v1/assistant/resolve","protected":true,"query":{},"idempotency_key":null,"body":{"user_id":"fixture +/青","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"}},"response":{"status":200,"body":{"state":"absent"}}},
+    {"call":"resolve_assistant_key","args":{"user_id":"fixture +/青","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"},"request":{"method":"POST","path":"/v1/assistant/resolve","protected":true,"query":{},"idempotency_key":null,"body":{"user_id":"fixture +/青","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"}},"response":{"status":200,"body":{"state":"retired"}}},
+    {"call":"resolve_assistant_key","args":{"user_id":"fixture +/青","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"},"request":{"method":"POST","path":"/v1/assistant/resolve","protected":true,"query":{},"idempotency_key":null,"body":{"user_id":"fixture +/青","namespace":"preferences","key":"32a83e50-9636-4331-807e-34ab7abe2e42"}},"response":{"status":200,"body":{"state":"live","id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf","revision":"755afbd0-56d9-4524-894d-9947e685f47d"}}},
     {"call":"erase_memory","args":{"user_id":"fixture +/青","if_revision":"755afbd0-56d9-4524-894d-9947e685f47d","id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf","idempotency_key":"fixture-erase"},"request":{"method":"POST","path":"/v1/memories/f5d16d2b-b99e-4871-ba0f-74885843ddcf/erase","protected":true,"query":{},"idempotency_key":"fixture-erase","body":{"user_id":"fixture +/青","if_revision":"755afbd0-56d9-4524-894d-9947e685f47d"}},"response":{"status":204,"body":null}},
     {"call":"prune_history","args":{"user_id":"fixture +/青","idempotency_key":"fixture-prune-batch"},"request":{"method":"POST","path":"/v1/memories/history/prune","protected":true,"query":{},"idempotency_key":"fixture-prune-batch","body":{"user_id":"fixture +/青"}},"response":{"status":200,"body":{"pruned_count":100,"future":true}}},
     {"call":"get_audit_event_range","args":{"user_id":"fixture +/青","start_sequence":"0","end_sequence":"12"},"request":{"method":"GET","path":"/v1/audit/events","protected":true,"query":{"user_id":"fixture +/青","start_sequence":"0","end_sequence":"12"},"idempotency_key":null,"body":null},
@@ -1002,6 +1005,16 @@
     }
   },
   "errors": [
+    {"status":409,"body":{"error":{"code":"key_taken","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"key_taken","retryable":false},
+    {"status":409,"body":{"error":{"code":"review_expired","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"review_expired","retryable":false},
+    {"status":409,"body":{"error":{"code":"source_review_required","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"source_review_required","retryable":false},
+    {"status":409,"body":{"error":{"code":"unchanged","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"unchanged","retryable":false},
+    {"status":409,"body":{"error":{"code":"history_hold","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"history_hold","retryable":false},
+    {"status":409,"body":{"error":{"code":"idempotency_conflict","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"idempotency_conflict","retryable":false},
+    {"status":400,"body":{"error":{"code":"validation_error","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"validation_error","retryable":false},
+    {"status":404,"body":{"error":{"code":"not_found","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"not_found","retryable":false},
+    {"status":413,"body":{"error":{"code":"payload_too_large","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"payload_too_large","retryable":false},
+    {"status":415,"body":{"error":{"code":"unsupported_media_type","message":"Synthetic upstream private detail","request_id":"f5d16d2b-b99e-4871-ba0f-74885843ddcf"}},"kind":"http","code":"unsupported_media_type","retryable":false},
     {
       "status": 409,
       "body": {

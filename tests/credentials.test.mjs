@@ -77,6 +77,43 @@ test("auditor credentials require one explicit bounded subject and preserve vali
   assert.equal(registry.authenticate(nextKey)?.user, "Other subject");
 });
 
+test("assistant writer rotation preserves an exact subject and namespace or rejects the whole snapshot", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(expiry) - 1 });
+  const role = "assistant_writer";
+  const user_id = "Synthetic Subject é";
+  const namespace = "a_-1".repeat(16);
+  const binding = { role, user_id, namespace };
+  const original = { ...oldEntry, ...binding, not_after: expiry };
+  const replacement = { ...newEntry, ...binding };
+  const authorized = { id: oldEntry.principal_id, workspace: oldEntry.workspace_id, role, user: user_id, namespace };
+  const registry = createCredentialRegistry([original, replacement], cursorSecret);
+  const admitted = registry.authenticate(oldKey);
+  assert.deepEqual(admitted, authorized);
+  assert.ok(Object.isFrozen(admitted));
+  assert.deepEqual(registry.authenticate(nextKey), authorized);
+  for (const invalid of [
+    { role, namespace }, { role, user_id }, { ...binding, key: "extra-field" },
+    ...[undefined, null, [], "", " leading", "trailing ", "é".repeat(129), "\ud800"].map((user_id) => ({ ...binding, user_id })),
+    ...[undefined, null, ["a"], "", "A", "a.b", "a\n", "a".repeat(65)].map((namespace) => ({ ...binding, namespace })),
+    ...[undefined, "read", "write", "admin"].map((role) => ({ role, namespace })),
+    { ...binding, role: "auditor" }, { role: "auditor", user_id, namespace: undefined },
+  ]) {
+    assert.throws(() => registry.replace([oldEntry, { ...newEntry, ...invalid }]), {
+      message: "Invalid principal configuration.",
+    });
+    assert.deepEqual(registry.authenticate(oldKey), authorized);
+    assert.deepEqual(registry.authenticate(nextKey), authorized);
+  }
+  t.mock.timers.tick(1);
+  assert.equal(registry.authenticate(oldKey), undefined);
+  assert.deepEqual(registry.authenticate(nextKey), authorized);
+  registry.replace([{ ...replacement, user_id: "Other subject", namespace: "b" }]);
+  assert.deepEqual(registry.authenticate(nextKey), { ...authorized, user: "Other subject", namespace: "b" });
+  assert.deepEqual(admitted, authorized);
+  registry.replace([]);
+  assert.equal(registry.authenticate(nextKey), undefined);
+});
+
 test("credential registry rejects invalid snapshots atomically with a fixed diagnostic", () => {
   const registry = createCredentialRegistry([oldEntry], cursorSecret);
   for (const invalid of [

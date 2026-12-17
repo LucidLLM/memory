@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
-import { errorCodes, limits, operations, schemas } from "@lucidllm/memory-contracts";
-import { MemoryApiError, type Memory, type MemoryClient, type MemoryRevisionClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
+import { errorCodes, limits, matchesAssistantApplyReceipt, operations, schemas, type AssistantApplyInput, type AssistantApplyReceipt } from "@lucidllm/memory-contracts";
+import { MemoryApiError, type AssistantResolveResult, type Memory, type MemoryAssistantWriteClient, type MemoryClient, type MemoryRevisionClient, type PreviousVersion, type SearchMode } from "@lucidllm/memory";
 
 function wireEvidence({ sourceRef, evidenceRefs }: { sourceRef?: string; evidenceRefs?: string[] }) {
   return {
@@ -19,7 +19,19 @@ function wireVersion(version: PreviousVersion) {
 
 const identities = { Mira: "demo-mira", Riley: "demo-riley" } as const;
 type Alias = keyof typeof identities;
-type Session = { alias: Alias; userId: string; csrf: string; generation: string; expires: number };
+type PreferenceScope = { workspace: string; principal: string; key: string };
+type Review = {
+  handle: string; scope: PreferenceScope; requestKey: string;
+  input: AssistantApplyInput; expires: number; timer: NodeJS.Timeout;
+};
+type Dispatch = Pick<Review, "handle" | "scope"> & Pick<AssistantApplyInput, "action"> & (
+  | { state: "sending" | "unknown"; review: Review }
+  | { state: "saved"; receipt: AssistantApplyReceipt }
+);
+type Session = {
+  alias: Alias; userId: string; csrf: string; generation: string; expires: number;
+  preparation?: number; review?: Review; dispatch?: Dispatch;
+};
 type SessionHit = { token: string; state: Session };
 type Event = { route: string; method: string; status: number; request_id: string; duration_ms: number };
 export type DemoOptions = {
@@ -27,6 +39,10 @@ export type DemoOptions = {
   origin: string;
   assistant?: (userId: string, query: string) => Promise<unknown>;
   assistantReader?: Pick<MemoryRevisionClient, "get" | "history">;
+  resolvePreference?: (userId: string) => Promise<AssistantResolveResult>;
+  preferenceScope?: (userId: string) => PreferenceScope;
+  applyPreference?: MemoryAssistantWriteClient["applyAssistantWrite"];
+  applyPreferenceDelete?: MemoryAssistantWriteClient["applyAssistantWrite"];
   sessionTtlMs?: number;
   now?: () => number;
   log?: (event: Event) => void;
@@ -47,8 +63,15 @@ const messages: Record<string, string> = {
   retention_conflict: "A reviewed memory no longer matches the retention selector.",
   consolidation_conflict: "This consolidation cannot be applied to the reviewed pair.",
   revision_conflict: "This memory changed before the edit could be applied.",
+  history_hold: "A history hold prevents deletion. Check with the operator before reviewing again.",
   invalid_cursor: "The page cursor is no longer valid.",
   unavailable: "The Memory service is unavailable.",
+  source_review_required: "Before editing, check the creation source in Memory details and use Inspect evidence for evidence IDs. If you need help, consult the operator.",
+  unchanged: "The proposed text already matches the saved preference.",
+  preference_pending: "Wait for the previous confirmation or reconcile its outcome.",
+  outcome_unknown: "The change may have taken effect. Reconcile the same review in this session.",
+  key_taken: "This response style is no longer available for creation.",
+  review_expired: "The review expired. Check the current response style again.",
   semantic_unavailable: "Semantic retrieval is unavailable.",
   semantic_scope_too_large: "Use search filters to narrow the indexed collection.",
   not_found: "This record is unavailable in the current scope.",
@@ -147,9 +170,13 @@ function wire(item: Memory, userId: string) {
   };
 }
 
-function actor(state: Session, assistant: DemoOptions["assistant"]) {
+function actor(state: Session, { assistant, assistantReader, resolvePreference, preferenceScope, applyPreference }: DemoOptions) {
+  const preference = assistant && assistantReader && resolvePreference;
   return { alias: state.alias, userId: state.userId, csrf: state.csrf, generation: state.generation,
-    ...(assistant ? { assistant: true } : {}) };
+    ...(assistant ? { assistant: true } : {}),
+    ...(preference ? { preference: true } : {}),
+    ...(preference && preferenceScope ? { preferenceReview: true, preferenceDeletePreview: true, preferenceDeleteReview: true } : {}),
+    ...(preference && preferenceScope && applyPreference ? { preferenceConfirm: true } : {}) };
 }
 
 function sessionToken(request: Request): string | undefined {
@@ -172,13 +199,25 @@ export function createDemoApp(options: DemoOptions) {
   app.enable("strict routing");
   app.set("query parser", false);
 
+  function discard(state: Session) {
+    clearTimeout(state.review?.timer);
+    delete state.review;
+  }
+
+  function remove(token: string, state: Session) {
+    discard(state);
+    if (state.dispatch && state.dispatch.state !== "saved") clearTimeout(state.dispatch.review.timer);
+    delete state.dispatch;
+    sessions.delete(token);
+  }
+
   function find(request: Request): SessionHit | undefined {
     const token = sessionToken(request);
     if (!token) return;
     const state = sessions.get(token);
     if (!state) return;
     if (state.expires <= clock()) {
-      sessions.delete(token);
+      remove(token, state);
       return;
     }
     return { token, state };
@@ -236,7 +275,7 @@ export function createDemoApp(options: DemoOptions) {
   endpoint("get", "/api/demo/session", (request, response) => {
     noQuery(request);
     const hit = find(request);
-    response.json({ session: hit ? actor(hit.state, options.assistant) : null });
+    response.json({ session: hit ? actor(hit.state, options) : null });
   });
   endpoint("post", "/api/demo/session", async (request, response) => {
     noQuery(request);
@@ -246,24 +285,24 @@ export function createDemoApp(options: DemoOptions) {
     const alias = body.alias;
     if (Object.keys(body).length !== 1 || (alias !== "Mira" && alias !== "Riley")) throw badInput();
     const now = clock();
-    for (const [token, state] of sessions) if (state.expires <= now) sessions.delete(token);
+    for (const [token, state] of sessions) if (state.expires <= now) remove(token, state);
     if (previous) {
       if (sessions.get(previous.token) !== previous.state) throw noSession();
-      sessions.delete(previous.token);
+      remove(previous.token, previous.state);
     }
     if (sessions.size >= cap) throw new HostError(503, "sessions_full");
     const token = randomBytes(32).toString("hex");
     const state = { alias, userId: identities[alias], csrf: randomBytes(32).toString("hex"),
       generation: randomUUID(), expires: now + sessionTtl } satisfies Session;
     sessions.set(token, state);
-    response.cookie(cookie, token, { ...cookiePolicy, maxAge: sessionTtl }).json({ session: actor(state, options.assistant) });
+    response.cookie(cookie, token, { ...cookiePolicy, maxAge: sessionTtl }).json({ session: actor(state, options) });
   });
   endpoint("delete", "/api/demo/session", (request, response) => {
     noQuery(request);
     const hit = find(request);
     if (!hit) throw noSession();
     sameOrigin(request, hit.state);
-    sessions.delete(hit.token);
+    remove(hit.token, hit.state);
     response.clearCookie(cookie, cookiePolicy).status(204).end();
   });
 
@@ -285,6 +324,194 @@ export function createDemoApp(options: DemoOptions) {
     response.json(result);
   });
 
+  let sequence = 0;
+  const preference = "/api/demo/assistant/preference";
+  const revisionGuard = schemas.Memory.pick({ id: true, revision: true }).required().strict();
+  const deletionEffect = "Deleting this response style would remove its text, evidence and retained history and permanently retire its key.";
+  const proposal = schemas.Memory.pick({ text: true }).strict();
+  const reviewHandle = proposal.omit({ text: true }).extend({ handle: schemas.AssistantResolveInput.shape.key });
+
+  const putConflicts = new Set(["key_taken", "revision_conflict", "source_review_required", "unchanged", "review_expired"]);
+  for (const [path, action, retry] of [
+    ["/confirm", "put", false], ["/reconcile", "put", true],
+    ["/confirm-delete", "delete", false], ["/reconcile-delete", "delete", true],
+  ] as const) {
+    endpoint("post", preference + path, async (request, response) => {
+      const { assistant, assistantReader, resolvePreference, preferenceScope } = options;
+      const applyPreference = action === "delete" ? options.applyPreferenceDelete : options.applyPreference;
+      if (!assistant || !assistantReader || !resolvePreference || !preferenceScope || !applyPreference) throw missing();
+      const hit = find(request);
+      if (!hit) throw noSession();
+      const session = hit.state;
+      sameOrigin(request, session);
+      noQuery(request);
+      const { handle } = validate(reviewHandle, await readProtectedJson(request, response, session));
+      const saved = retry ? session.dispatch : session.review;
+      if (saved?.handle !== handle) throw missing();
+      // Keep the action bound to the handle even after dropping the reviewed payload.
+      if (("input" in saved ? saved.input.action : saved.action) !== action) throw missing();
+      const { scope } = saved;
+      try {
+        const current = preferenceScope(session.userId);
+        if (scope.key !== current.key || scope.workspace !== current.workspace || scope.principal !== current.principal) {
+          throw new Error();
+        }
+      } catch {
+        if (!retry) discard(session);
+        throw new HostError(503, retry ? "outcome_unknown" : "unavailable");
+      }
+      if (find(request)?.state !== session) throw noSession();
+      let review: Review;
+      if ("state" in saved) {
+        if (saved.state === "sending") throw new HostError(409, "preference_pending");
+        if (saved.state === "saved") {
+          response.json(saved.receipt);
+          return;
+        }
+        review = saved.review;
+      } else {
+        // Consume before the first asynchronous call. Never reuse this handle for a new approval.
+        discard(session);
+        const now = clock();
+        if (saved.expires <= now) throw missing();
+        review = saved;
+        review.timer = setTimeout(() => remove(hit.token, session), session.expires - now).unref();
+      }
+      const pastDeadline = clock() >= review.expires;
+      session.dispatch = { state: "sending", handle, scope, action, review };
+      let receipt: AssistantApplyReceipt;
+      try {
+        const { user_id, expires_at, ...change } = structuredClone(review.input);
+        receipt = schemas.AssistantApplyReceipt.parse(await applyPreference({
+          ...change, userId: user_id, expiresAt: expires_at, idempotencyKey: review.requestKey,
+        }));
+        if (!matchesAssistantApplyReceipt(review.input, receipt)) throw new Error();
+      } catch (error) {
+        if (find(request)?.state !== session) throw noSession();
+        // A retry can overtake the original. Holds can lift, and an early expiry
+        // can mean the deadline is still too far ahead of the service clock.
+        if (error instanceof MemoryApiError && error.kind === "http" && (
+          (!retry && [400, 401, 403, 404, 409, 413, 415].includes(error.status ?? 0)) ||
+          (error.status === 409 && (action === "put"
+            ? putConflicts.has(error.code ?? "")
+            : error.code === "revision_conflict" || (error.code === "review_expired" && pastDeadline)))
+        )) {
+          clearTimeout(review.timer);
+          delete session.dispatch;
+          throw error;
+        }
+        session.dispatch.state = "unknown";
+        throw new HostError(503, "outcome_unknown");
+      }
+      if (find(request)?.state !== session) throw noSession();
+      clearTimeout(review.timer);
+      session.dispatch = { state: "saved", handle, scope, action, receipt };
+      response.json(receipt);
+    });
+  }
+
+  for (const action of ["", "/prepare", "/cancel", "/preview-delete", "/prepare-delete"]) {
+    endpoint("post", preference + action, async (request, response) => {
+      const { assistant, assistantReader, resolvePreference, preferenceScope } = options;
+      if (!assistant || !assistantReader || !resolvePreference || (action && !preferenceScope)) throw missing();
+      const hit = find(request);
+      if (!hit) throw noSession();
+      const session = hit.state;
+      sameOrigin(request, session);
+      noQuery(request);
+      // Order by arrival, even when the older request body finishes streaming last.
+      const order = ++sequence;
+      const body = await readProtectedJson(request, response, session);
+      if (action === "/cancel") {
+        const { handle } = validate(reviewHandle, body);
+        if (session.review?.handle !== handle) throw missing();
+        const expired = session.review.expires <= clock();
+        discard(session);
+        if (expired) throw missing();
+        response.status(204).end();
+        return;
+      }
+      const guard = action === "/preview-delete" || action === "/prepare-delete" ? validate(revisionGuard, body) : undefined;
+      const text = action === "/prepare" ? validate(proposal, body).text : undefined;
+      const preparing = action === "/prepare" || action === "/prepare-delete";
+      if (preparing) {
+        if (session.dispatch && session.dispatch.state !== "saved") throw new HostError(409, "preference_pending");
+        if (order < (session.preparation ?? 0)) throw missing();
+        discard(session);
+        session.preparation = order;
+      } else if (!guard && Object.keys(object(body)).length) throw badInput();
+
+      const { userId } = session;
+      function checkSession() {
+        if (find(request)?.state !== session) throw noSession();
+        if (preparing && session.preparation !== order) throw missing();
+      }
+      try {
+        const scope = action ? { ...preferenceScope!(userId) } : undefined;
+        const target = schemas.AssistantResolveResult.parse(await resolvePreference(userId));
+        checkSession();
+        let current;
+        if (target.state === "live") {
+          const { id, revision } = target;
+          if (guard && (id !== guard.id || revision !== guard.revision)) throw missing();
+          const record = await assistantReader.get({ userId, id });
+          checkSession();
+          if (record.userId !== userId || record.id !== id || record.revision !== revision) throw missing();
+          current = { ...target, text: schemas.Memory.shape.text.parse(record.text) };
+          if (text !== undefined && (record.sourceRef !== undefined || record.evidenceRefs?.length)) {
+            throw new HostError(409, "source_review_required");
+          }
+          if (current.text === text) throw new HostError(409, "unchanged");
+        } else {
+          current = target;
+        }
+        if (!scope) {
+          response.json(current);
+          return;
+        }
+        if (target.state === "retired") throw missing();
+        const { key, workspace, principal } = preferenceScope!(userId);
+        if (key !== scope.key || workspace !== scope.workspace || principal !== scope.principal) {
+          throw new HostError(503, "unavailable");
+        }
+        const now = clock();
+        if (now >= session.expires) throw noSession();
+        if (guard) {
+          if (current.state !== "live") throw missing();
+          if (action === "/preview-delete") {
+            response.json({
+              id: current.id, revision: current.revision, text: current.text,
+              warning: deletionEffect + " This preview does not check holds, reserve the revision or authorize deletion.",
+            });
+            return;
+          }
+        }
+        const expires = Math.min(now + 300_000, session.expires);
+        const input = schemas.AssistantApplyInput.parse({
+          user_id: userId, namespace: "preferences", key, actor: session.alias === "Mira" ? "reviewer-1" : "reviewer-2",
+          ...(guard ? { action: "delete" } : { action: "put", text }),
+          expires_at: new Date(expires).toISOString(),
+          expected: target.state === "live" ? { id: target.id, revision: target.revision } : "absent",
+        });
+        if (Buffer.byteLength(JSON.stringify(input)) > limits.body) throw new HostError(413, "payload_too_large");
+        const handle = randomUUID();
+        session.review = {
+          handle, scope, input, expires, requestKey: randomUUID(),
+          timer: setTimeout(() => discard(session), expires - now).unref(),
+        };
+        const proposalDetails = input.action === "delete" ? {
+          action: input.action,
+          warning: deletionEffect + " This review does not check holds, reserve the revision or authorize deletion.",
+        } : { text };
+        response.json({ current, ...proposalDetails, handle, expires_at: input.expires_at });
+      } catch (error) {
+        if (error instanceof HostError) throw error;
+        if (error instanceof MemoryApiError && error.kind === "http" && error.status === 404) throw missing();
+        throw new HostError(503, "unavailable");
+      }
+    });
+  }
+
   endpoint("post", "/api/demo/assistant/inspect", async (request, response) => {
     const reader = options.assistantReader;
     if (!options.assistant || !reader) throw missing();
@@ -293,7 +520,7 @@ export function createDemoApp(options: DemoOptions) {
     sameOrigin(request, hit.state);
     noQuery(request);
     const body = await readProtectedJson(request, response, hit.state);
-    const { id, revision } = validate(schemas.Memory.pick({ id: true, revision: true }).required().strict(), body);
+    const { id, revision } = validate(revisionGuard, body);
     const scope = { id, userId: hit.state.userId };
     try {
       const current = await reader.get(scope);
@@ -327,6 +554,7 @@ export function createDemoApp(options: DemoOptions) {
   });
 
   for (const operation of operations) {
+    if (operation.protected && operation.permission === "assistant_writer") continue;
     endpoint(operation.method, "/api/memory" + operation.path, async (request, response) => {
       const session = response.locals.session as Session;
       const userId = session.userId;

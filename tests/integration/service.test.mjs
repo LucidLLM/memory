@@ -25,6 +25,11 @@ import { exerciseEvidenceWithdrawal } from "./evidence-withdrawal.mjs";
 import { proveHistoryHold, proveHoldRollback } from "./history-hold.mjs";
 import { proveMemoryErase, proveMemoryEraseRollback } from "./memory-erase.mjs";
 import { proveHistoryPrune, proveHistoryPruneRollback } from "./history-prune.mjs";
+import { proveAssistantStorage } from "./assistant-storage.mjs";
+import { proveAssistantCreate } from "./assistant-create.mjs";
+import { proveAssistantCorrection } from "./assistant-correction.mjs";
+import { proveAssistantDeletion } from "./assistant-deletion.mjs";
+import { proveAssistantApply } from "./assistant-apply.mjs";
 import { proveAssistantWriteLimits } from "./assistant-writes.mjs";
 import { proveAuditConformance } from "./audit-conformance.mjs";
 import { proveAuditRecallFaults } from "./audit-recall-faults.mjs";
@@ -1274,6 +1279,15 @@ const serviceTimeout = 270_000;
 const browserAllowance = 180_000;
 const timeout = serviceTimeout + (runBrowser ? browserAllowance : 0);
 
+test("assistant storage upgrades schema 26 and enforces scoped bindings and receipts", { timeout }, proveAssistantStorage);
+
+test("assistant create serializes scoped claims and commits one replayable audited result", { timeout }, proveAssistantCreate);
+
+test("assistant correction guards one live revision and replays its attributed result", { timeout }, proveAssistantCorrection);
+test("assistant deletion retires one bound revision and replays its attributed result", { timeout }, proveAssistantDeletion);
+
+test("assistant apply binds reviewed HTTP writes and replay to current authority", { timeout }, proveAssistantApply);
+
 test("assistant write limits cover keyed creates, correction retries and direct deletion", { timeout }, proveAssistantWriteLimits);
 
 test("reviewed memory erasure removes active and historical projections and preserves authorized replay", { timeout }, proveMemoryErase);
@@ -1553,7 +1567,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   await runCommand("status", 0, '"status":"ready"');
   await readinessStatus(200, "the monitor to observe explicit migrations");
   const { rows: schema } = await database.query("SELECT version FROM lucid_memory.schema_migrations ORDER BY version");
-  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.deepEqual(schema.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   report("fresh and repeat migrations, readiness and invalid startup");
   await assertDeleteUsesOneTimestamp({ database, workspace });
 
@@ -1737,7 +1751,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     await runCommand("migrate", 0, '"status":"ready"', legacyEnv);
     status(await request(legacyBase, "/ready"), 200, "Status");
     const ledger = (await legacy.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+    assert.deepEqual(ledger.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
     assert.deepEqual(ledger[0], { version: 1, checksum: expectedChecksum, applied_at: new Date(time) });
     const { rows: [checks] } = await legacy.query(`
       SELECT count(*) = 2 AND bool_and(NOT convalidated) AS no_legacy_scan
@@ -2089,7 +2103,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
       await runCommand("migrate", 0, '"status":"ready"', previousEnv);
       status(await request(previousBase, "/ready"), 200, "Status");
       const ledgerAfter = (await previous.query("SELECT * FROM lucid_memory.schema_migrations ORDER BY version")).rows;
-      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+      assert.deepEqual(ledgerAfter.map((row) => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
       assert.deepEqual(ledgerAfter.slice(0, baselineVersion), ledgerBefore);
       if (baselineVersion === 21) {
         const { rows: [history] } = await previous.query(`
@@ -3672,6 +3686,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     GRANT SELECT, INSERT ON lucid_memory.history_hold_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.memory_erase_receipts TO phase1a_runtime_grants;
     GRANT SELECT, INSERT ON lucid_memory.history_prune_receipts TO phase1a_runtime_grants;
+    GRANT SELECT, INSERT ON lucid_memory.assistant_keys, lucid_memory.assistant_receipts TO phase1a_runtime_grants;
     GRANT INSERT ON lucid_memory.lexical_recall_receipts TO phase1a_runtime_grants;
     REVOKE EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION lucid_memory.valid_history_prune_audit_effects(jsonb) TO phase1a_runtime_grants;
@@ -3717,6 +3732,10 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
              has_table_privilege('lucid_memory.memory_erase_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.history_prune_receipts', 'SELECT') AND
              has_table_privilege('lucid_memory.history_prune_receipts', 'INSERT') AND
+             has_table_privilege('lucid_memory.assistant_keys', 'SELECT') AND
+             has_table_privilege('lucid_memory.assistant_keys', 'INSERT') AND
+             has_table_privilege('lucid_memory.assistant_receipts', 'SELECT') AND
+             has_table_privilege('lucid_memory.assistant_receipts', 'INSERT') AND
              has_table_privilege('lucid_memory.lexical_recall_receipts', 'INSERT') AND
              NOT has_table_privilege('lucid_memory.lexical_recall_receipts', 'SELECT,UPDATE,DELETE,TRUNCATE') AND
              has_function_privilege('lucid_memory.valid_history_prune_audit_effects(jsonb)', 'EXECUTE') AND
@@ -4027,12 +4046,17 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const overlapBearer = randomBytes(32).toString("hex");
   const expiredBearer = randomBytes(32).toString("hex");
   const readerBearer = randomBytes(32).toString("hex");
+  const assistantBearer = randomBytes(32).toString("hex");
   const credential = (key, workspaceId = workspace, principalId = "legacy") => ({
     key_sha256: createHash("sha256").update(key).digest("hex"), workspace_id: workspaceId, principal_id: principalId,
   });
   const oldCredential = credential(replacementBearer);
   const newCredential = { ...credential(overlapBearer), role: "write" };
   const readerCredential = { ...credential(readerBearer), role: "read" };
+  const assistantCredential = {
+    ...credential(assistantBearer, workspace, "synthetic-review-host"),
+    role: "assistant_writer", user_id: drainOwner, namespace: "synthetic-preferences",
+  };
   const expiredCredential = { ...credential(expiredBearer), not_after: "2000-01-01T00:00:00Z" };
   const otherCredential = credential(workspaceBKey, "fixture-workspace-b", "synthetic-other-host");
   const privateInvalidFile = "{synthetic-private-credential-file-marker";
@@ -4059,11 +4083,14 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
     status(await request(service, "/ready"), 200, "Status");
   }
 
-  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential, readerCredential];
+  const overlapping = [oldCredential, newCredential, expiredCredential, otherCredential, readerCredential, assistantCredential];
   const stillServing = Promise.all(Array.from({ length: 12 }, () => byId(service, replacementBearer, drainOwner, drainedReceipt.id)));
   void stillServing.catch(() => {});
   await reloadCredentials(JSON.stringify(overlapping), "credentials_reloaded");
   assert.ok((await stillServing).every((result) => result.status === 200));
+  error(await byId(service, assistantBearer, drainOwner, drainedReceipt.id), 403, "forbidden");
+  await reloadCredentials(JSON.stringify([{ ...assistantCredential, namespace: "Invalid" }]), "credentials_reload_failed");
+  error(await add(service, assistantBearer, drainOwner, drainKey, drainText), 403, "forbidden");
   const overlappingReceipts = await Promise.all([replacementBearer, overlapBearer].map((key) =>
     add(service, key, drainOwner, drainKey, drainText)));
   assert.ok(overlappingReceipts.every((result) => isDeepStrictEqual(status(result, 201, "Receipt"), drainedReceipt)));
@@ -4094,6 +4121,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const demoted = { ...newCredential, role: "read" };
   const demotedSnapshot = [oldCredential, demoted, expiredCredential, otherCredential, readerCredential];
   await reloadCredentials(JSON.stringify(demotedSnapshot), "credentials_reloaded");
+  error(await byId(service, assistantBearer, drainOwner, drainedReceipt.id), 401, "unauthenticated");
   status(await byId(service, overlapBearer, drainOwner, drainedReceipt.id), 200, "Memory");
   error(await add(service, overlapBearer, drainOwner, drainKey, drainText), 403, "forbidden");
   await reloadCredentials(JSON.stringify([{ ...newCredential, role: "synthetic-invalid-role" }]), "credentials_reload_failed");
@@ -4113,6 +4141,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   const retiredPid = child.pid;
   await restartWith(fileEnv);
   assert.notEqual(child.pid, retiredPid, "Persisted replacement is usable on a fresh start.");
+  error(await byId(service, assistantBearer, drainOwner, drainedReceipt.id), 403, "forbidden");
   assert.ok(isDeepStrictEqual(status(await add(service, overlapBearer, drainOwner, drainKey, drainText), 201, "Receipt"), drainedReceipt));
   await assertDrainedCreate("File rotation, restart and replay must keep one linked record and receipt.");
   assert.deepEqual((await database.query(bootQuery)).rows[0].started, databaseBeforeRotation);
@@ -4123,6 +4152,7 @@ test("compiled service and migration commands use a real isolated PostgreSQL 16 
   assert.ok(logged.includes("service_stopped"));
   assert.ok(logged.includes('"error_code":"unavailable"'));
   const rotationPrivate = [overlapBearer, expiredBearer, readerBearer, keysFile, privateInvalidFile, otherCredential.principal_id,
+    assistantBearer, assistantCredential.principal_id, assistantCredential.namespace,
     "synthetic-invalid-role", "service:fixture-rotated-assertion",
     ...overlapping.map(({ key_sha256 }) => key_sha256)];
   for (const privateValue of [...rotationPrivate, ...evaluationPrivate, ...browserReplayPrivate, ...payloads, conflictingKey, conflictingOwner, cutoff, dateTerm, dateSource, metaKey, metaValue, metaTerm, apiKey, replacementBearer, workspaceBKey, cursorSecret, dbPassword, content, replacement, rollbackText,

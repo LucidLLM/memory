@@ -5,7 +5,7 @@ import test from "node:test";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { limits, operations, schemas } from "@lucidllm/memory-contracts";
+import { errorCodes, limits, matchesAssistantApplyReceipt, operations, schemas } from "@lucidllm/memory-contracts";
 import { addFingerprint, canonicalJson, embeddingSimilarity, normalizeEmbedding, planConsolidation } from "@lucidllm/memory-core";
 import { databaseUrl, readSettings } from "../services/memory/dist/config.js";
 import { ollamaEmbedding } from "../services/memory/dist/embedding.js";
@@ -16,6 +16,7 @@ import { listCursors, readCursorPosition } from "../packages/server/dist/cursor.
 
 const load = async (path) => JSON.parse(await readFile(path, "utf8"));
 const fixtures = await load("tests/fixtures/contracts/phase-1a.json");
+const assistant = await load("tests/fixtures/contracts/assistant.json");
 const reference = await load("docs/schemas/memory.schema.json");
 const api = await load("docs/schemas/openapi.json");
 
@@ -28,6 +29,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.deepEqual(route.security, op.protected ? [{ bearer: [] }] : []);
     assert.equal(route.description, op.protected
       ? (op.permission === "auditor" ? "Requires the auditor credential role for the requested user scope."
+        : op.permission === "assistant_writer" ? "Requires the assistant_writer credential role for the requested user and namespace."
         : `Minimum Memory credential role: ${op.permission}.`)
       : undefined);
     assert.ok(route.responses[op.success].headers["X-Request-Id"]);
@@ -35,7 +37,7 @@ test("generated OpenAPI validates and describes every runtime operation", async 
     assert.deepEqual(Object.keys(route.responses).map(Number).sort(), [op.success, ...op.errors].sort());
   }
   for (const schema of [
-    "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
+    "AssistantResolveInput", "Add", "Search", "ConsolidationPreviewInput", "RetentionPreviewInput", "RetentionApplyInput",
     "EvidenceWithdrawalPreviewInput", "EvidenceWithdrawalApplyInput", "RefreshProfileInput", "ListQuery", "UserQuery", "AuditEventRangeQuery",
   ]) {
     assert.equal(reference.$defs[schema].properties.user_id["x-maxUtf8Bytes"], limits.user);
@@ -52,7 +54,7 @@ test("shared vectors agree with runtime and generated JSON schemas", async () =>
   });
   const sdkFixtures = await load("tests/fixtures/contracts/sdk-http.json");
   const auditRange = sdkFixtures.vectors.find(({ call }) => call === "get_audit_event_range");
-  for (const vector of [...fixtures.schemas, {
+  for (const vector of [...fixtures.schemas, ...assistant.schemas, {
     schema: "AuditEventRange", input: auditRange.response.body, valid: true,
   }]) {
     assert.equal(schemas[vector.schema].safeParse(vector.input).success, vector.valid, JSON.stringify(vector));
@@ -60,6 +62,43 @@ test("shared vectors agree with runtime and generated JSON schemas", async () =>
       const validate = ajv.compile({ $defs: reference.$defs, $ref: `#/$defs/${vector.schema}` });
       assert.equal(validate(vector.input), vector.valid, JSON.stringify(vector));
     }
+  }
+});
+
+test("assistant conflicts extend the known codes while v1 accepts unfamiliar errors", async () => {
+  const { errors } = await load("tests/fixtures/contracts/sdk-http.json");
+  const conflicts = errors.filter(({ status, kind }) => status === 409 && kind === "http");
+  for (const code of ["key_taken", "review_expired", "source_review_required", "unchanged"]) {
+    assert.ok(errorCodes.includes(code), code);
+    assert.ok(conflicts.some((vector) => vector.code === code && !vector.retryable), code);
+  }
+  assert.ok(!errorCodes.includes("future_safe_code"));
+  assert.ok(conflicts.some(({ code }) => code === "future_safe_code"));
+  const apply = api.paths["/v1/assistant/apply"].post;
+  assert.equal(apply.operationId, "applyAssistantWrite");
+  assert.deepEqual(apply.parameters, [{
+    name: "Idempotency-Key", in: "header", required: true, schema: { $ref: "#/components/schemas/IdempotencyKey" },
+  }]);
+  assert.equal(apply.requestBody.content["application/json"].schema.$ref, "#/components/schemas/AssistantApplyInput");
+  assert.equal(apply.responses[200].content["application/json"].schema.$ref, "#/components/schemas/AssistantApplyReceipt");
+  const ajv = new Ajv2020({ strictSchema: false });
+  addFormats(ajv);
+  assert.deepEqual(api.components.schemas.Error, reference.$defs.Error);
+  assert.deepEqual(reference.$defs.Error.properties.error.properties.code["x-knownCodes"], errorCodes);
+  const validate = ajv.compile(reference.$defs.Error);
+  for (const { kind, code, body } of errors) {
+    if (kind !== "http") continue;
+    assert.equal(schemas.Error.parse(body).error.code, code);
+    assert.ok(validate(body), code);
+  }
+});
+
+test("reviewed assistant receipts match the requested action, target and revision", () => {
+  const inputs = new Map(assistant.schemas.map(({ name, input }) => [name, input]));
+  for (const { request, receipt, matches } of assistant.pairs) {
+    const change = schemas.AssistantApplyInput.parse(inputs.get(request));
+    const result = schemas.AssistantApplyReceipt.parse(inputs.get(receipt));
+    assert.equal(matchesAssistantApplyReceipt(change, result), matches, request + " / " + receipt);
   }
 });
 
